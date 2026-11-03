@@ -41,6 +41,7 @@ llm-d-diagnostic-drilldown-dashboard              1      30s
 llm-d-router                                      1      30s
 llm-d-router-fairness-ids                         1      30s
 llm-d-single-model-overview                       1      30s
+llm-d-routing-sidecar                             1      30s
 llm-d-performance-kv-cache                        1      30s
 llm-d-kv-cache-index                              1      30s
 llm-d-pd-coordinator-metrics                      1      30s
@@ -66,6 +67,7 @@ Or import individual dashboard JSON files manually from `guides/recipes/observab
 | `llm-d-router.json` | llm-d Router (EPP) metrics: inference pool, inference objective, and flow control |
 | `llm-d-router-fairness-ids.json` | One row per router (EPP) fairness ID, a tenant or a session: requests, TTFT, prompt, uncached and cached tokens, and errors |
 | `llm-d-single-model-overview.json` | One llm-d deployment on one page, picked by namespace: router latency and flow control, vLLM load, latency and throughput, prefix reuse, balance across pods, GPUs, speculative decoding, the KV offload tier, and the router's prefix index |
+| `llm-d-routing-sidecar.json` | Routing sidecar metrics on P/D decode pods (`llm_d_disagg_sidecar_*`, `moriio_dns_*`): request rate by API type, disaggregated requests by type, encode/prefill/decode latency with trace exemplars on p99, stage errors, tool-calling field outcomes, and MoRI-IO peer DNS |
 | `llm-d-batch-gateway-apiserver.json` | Batch Gateway API server request rate, latency, and in-flight requests |
 | `llm-d-batch-gateway-processor.json` | Batch Gateway job throughput, queue wait, worker saturation, and token usage |
 | `llm-d-batch-gateway-gc.json` | Batch Gateway GC reconciler cycles, orphan recovery, and errors |
@@ -86,6 +88,8 @@ The KV-Cache Index dashboard is only populated when the router runs the `precise
 The dashboard's index panels also need `indexerConfig.kvBlockIndexConfig.enableMetrics: true` on that producer. The precise guide sets it; the [P2P KV-cache sharing](../../../guides/p2p-kv-cache-sharing/README.md) and [GLM-5.2](../../../guides/models/glm-5-2/README.md) router values do not, so add it there to use those panels. Without it the index counters stay at zero and the ratio panels show no data, while the KV-events and render panels still report.
 
 A few of its panels need more than the router's own metrics: EPP Restarts needs kube-state-metrics, and the model servers' hit-rate line needs the vLLM model servers to be scraped (see [Collect Metrics](./metrics.md)). The memory and goroutine panels use the EPP's standard Go process metrics.
+
+The Routing Sidecar dashboard only has data when the sidecar runs with `--metrics-port` and its `sc-metrics` port is scraped, which the prefill/decode guides' decode `PodMonitor` does.
 
 For the metrics behind these panels, see [Model Server Metrics](./model-server-metrics.md), [Router (EPP) Metrics](./router-metrics.md), [Batch Gateway Metrics](./batch-gateway-metrics.md), [Async Processor metrics](https://github.com/llm-d/llm-d-async/blob/main/README.md#prometheus-metrics), and [Track Inference Cost](./inference-cost.md).
 
