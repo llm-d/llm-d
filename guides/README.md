@@ -16,6 +16,7 @@ We currently offer the following:
 
 * [Precise Prefix Cache Routing](./precise-prefix-cache-routing/README.md) - Enhance optimized baseline with precise global indexing of the vLLM KV cache state.
 * [Tiered Prefix Cache](./tiered-prefix-cache/README.md) - Offload KV caches beyond accelerator memory (e.g. to CPU or disk), increasing the "KV-working set size" for multi-turn inference request patterns.
+* [Precise CPU KV-cache Offloading with SGLang](./precise-cpu-offloading/README.md) (Experimental) - Exercise event-based prefix routing with a small GPU KV pool and a HiCache CPU tier.
 * [P2P KV Cache Sharing](./p2p-kv-cache-sharing/README.md) (Experimental) - Pull cached prefix KV blocks from a peer's CPU offload tier instead of recomputing them on the scheduled model server.
 * [Hyperconverged CephFS KV-Cache Offloading](./hyperconverged-cephfs/README.md) - Share offloaded KV cache across GPU nodes through a CephFS filesystem that Rook runs on the nodes' own NVMe drives, so a prefix computed on one node is not recomputed on another.
 
