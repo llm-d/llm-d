@@ -1,0 +1,48 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Native CPU KV offloading on the prefill role: the KV connector becomes
+# MultiConnector[OffloadingConnector, MoRIIOConnector (WRITE-mode producer)].
+#
+# KV_OFFLOAD_CPU_BYTES is the pool of the whole TP=8 engine (split across the ranks).
+# Blocks are written through to CPU, so the pool only adds capacity once it exceeds the
+# HBM KV: 2 TB is about 13M tokens at about 153 KB/token (fp8 MLA KV stored once per
+# rank, the FP8 indexer cache and the KDA state snapshots), about 7x the HBM KV at
+# KV_CACHE_MEMORY_BYTES=38e9 (about 1.9M tokens).
+#
+# On ROCm the pool is pinned host memory per rank, counted in the pod memory limit. The
+# prefill pod's memory must hold the engine (about 100 GiB) plus the pool plus headroom:
+# 2300Gi for the 2 TB pool (the pod peaks at about 2.2 TiB during startup), on a node
+# with that much allocatable host memory. The checkpoint prefetch into the page cache
+# (common/) gives way to the pool. PyTorch rounds each rank's pinned allocation up to a
+# power of two unless pinned_max_round_threshold_mb is set (250 GB per rank would pin
+# 256 GiB), so the pool would take more than requested. When you change the pool, change
+# the memory below and lruCapacityPerServer in the router values.
+patches:
+  - target:
+      kind: DisaggregatedSet
+    patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: any
+      spec:
+        roles:
+          - name: prefill
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    containers:
+                      - name: modelserver
+                        env:
+                          - name: OFFLOADING_MODE
+                            value: "cpu"
+                          - name: KV_OFFLOAD_CPU_BYTES
+                            value: "2000000000000"
+                          - name: PYTORCH_ALLOC_CONF
+                            value: "pinned_max_round_threshold_mb:1024"
+                        resources:
+                          limits:
+                            memory: 2300Gi
+                          requests:
+                            memory: 2300Gi

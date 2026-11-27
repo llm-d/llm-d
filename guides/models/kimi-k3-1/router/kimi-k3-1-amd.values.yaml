@@ -1,0 +1,74 @@
+## Kimi-K3.1-Pro 1P3D router values (AMD MI355X). Layer on top of: recipes/router/base.values.yaml
+##
+## The pd-disaggregation plugin chain, with the prefix index sized for the GPU and CPU
+## KV tiers of the prefill engine.
+router:
+  extraServicePorts:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+
+  epp:
+    # Single EPP replica: the inflight-load-producer's in-flight token accounting
+    # (which the token-load-scorer and affinity filter consume) is local to each
+    # EPP process, so multiple replicas would each see only a fraction of the
+    # per-endpoint load and incorrectly gate the affinity filter.
+    replicas: 1
+    pluginsConfigFile: "pd-config.yaml"
+    pluginsCustomConfig:
+      pd-config.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+        - type: always-disagg-pd-decider
+        - type: disagg-profile-handler
+          parameters:
+            deciders:
+              prefill: always-disagg-pd-decider
+        - type: prefill-filter
+        - type: decode-filter
+        # One index per engine covering both tiers, so autoTune (GPU blocks only) is
+        # off. vLLM sizes the attention block so one block row holds a KDA state page
+        # (1024 tokens at TP=8 with an fp32 state):
+        #   GPU: 1,892 blocks (KV_CACHE_MEMORY_BYTES=38e9: about 1,937,788 tokens)
+        #   CPU: 12,880 blocks (KV_OFFLOAD_CPU_BYTES=2e12: cpu_num_chunks in
+        #        vllm:kv_offload_config_info, one block per chunk; about 6.44 per GB)
+        # Recompute if you change either, or the TP size; without offloading use 1892.
+        # maxPrefixTokensToMatch follows MAX_MODEL_LEN.
+        - type: approx-prefix-cache-producer
+          parameters:
+            autoTune: false
+            blockSizeTokens: 1024
+            maxPrefixTokensToMatch: 262144
+            lruCapacityPerServer: 14772
+        - type: inflight-load-producer
+        - type: prefix-cache-affinity-filter
+          parameters:
+            # One TP=8 Kimi-K3.1-Pro prefill engine recomputes about 13,000-17,000
+            # tokens/s (single requests, 16K-245K tokens); it matters once there are
+            # several prefill engines.
+            peakPrefillThroughput: 15000
+        - type: token-load-scorer
+        - type: active-request-scorer
+        - type: max-score-picker
+        schedulingProfiles:
+        # Prefill does the prompt pass: keep prefix groups on cache-warm pods
+        # (affinity filter) and pick by queued prefill token load.
+        - name: prefill
+          plugins:
+          - pluginRef: prefill-filter
+          - pluginRef: prefix-cache-affinity-filter
+          - pluginRef: token-load-scorer
+          - pluginRef: max-score-picker
+        # Pure decode is bound by concurrent in-flight requests, not prefill
+        # throughput: pick the least-busy endpoint.
+        - name: decode
+          plugins:
+          - pluginRef: decode-filter
+          - pluginRef: active-request-scorer
+          - pluginRef: max-score-picker
+
+  modelServers:
+    matchLabels:
+      llm-d.ai/guide: "kimi-k3-1"

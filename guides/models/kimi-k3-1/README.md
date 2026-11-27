@@ -16,7 +16,12 @@ This guide deploys [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/
   `tpu7x` `2x2x4` slice (4 hosts × 4 chips), as a LeaderWorkerSet of 4 pods (`modelserver/tpu/sglang/`).
   SGLang HiCache over TPU Sync keeps evicted prefixes (sparse-MLA / DSA pages and KDA recurrent-state slots)
   in a host-DRAM pool twice the size of the HBM pool.
+- **1P3D P/D disaggregated serving with CPU KV offloading (vLLM on AMD Instinct MI355X)**: Kimi-K3.1-Pro runs as one
+  `DisaggregatedSet` on 4 nodes (32× MI355X GPUs): one prefill engine and three decode engines, each `TP=8` on one 8-GPU node
+  (`modelserver/amd/vllm/`), with MoRI-IO KV transfer over RDMA (WRITE mode) and a 2 TB pinned host-memory KV pool on the
+  prefill engine (vLLM `OffloadingConnector`), so a session's prefix survives HBM eviction and is reloaded instead of recomputed.
 - **Precise & prefix-aware routing**: On GPU, the `llm-d` router (`kimi-k3-1-gpu.values.yaml`) runs `disagg-profile-handler` (`always-disagg-pd-decider`), `token-producer` (`:8089`), and `precise-prefix-cache-producer` (`blockSizeTokens=2048`, `hashSeed="42"`, ZMQ `:5557`) to route prefill turns to cache-warm replicas (`prefix-cache-scorer`) and balance decode across the 16 DP ranks. On TPU (`kimi-k3-1.values.yaml`), `approx-prefix-cache-producer` + `prefix-cache-affinity-filter` + `token-load-scorer` route turns to warm `tpu7x` slices.
+  On AMD (`kimi-k3-1-amd.values.yaml`), the same approximate prefix-cache chain runs behind `disagg-profile-handler`, with the index sized for the GPU and CPU KV tiers of the prefill engine.
 
 ## Default Configuration
 
@@ -60,6 +65,22 @@ This guide deploys [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/
 > without a manifest change once SGLang on TPU supports it; until then it has no effect.
 
 </details>
+<details>
+<summary><b>AMD Instinct MI355X (vLLM)</b></summary>
+
+| Parameter | Value |
+| --- | --- |
+| Model | [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) (MXFP4 experts, 1.56 TB; 69 KDA + 24 sparse-MLA layers with a DSA indexer) |
+| Topology (1P3D) | 4 nodes (32× AMD Instinct MI355X GPUs): one `DisaggregatedSet` (`pd-disagg-kimi-k3-1`) with a `prefill` role of 1 replica and a `decode` role of 3 replicas, each replica a `TP=8` engine on one 8-GPU node |
+| Accelerator | AMD Instinct MI355X (8 GPUs per node) with RDMA NICs that MoRI-IO can reach between the nodes |
+| Parallelism | `TP=8` per engine (`--kv-cache-dtype fp8 --mamba-ssm-cache-dtype float32`, fused KDA prefill, AITER sparse-MLA kernels, `--max-num-batched-tokens 16384`) |
+| Context length | 262,144 tokens (`MAX_MODEL_LEN`); `KV_CACHE_MEMORY_BYTES=38e9` per GPU holds about 1.9M tokens per engine |
+| KV cache transfer | MoRI-IO over RDMA in WRITE mode (`MoRIIOConnector`, `kv_producer` -> `kv_consumer`) behind `llm-d-router-disagg-sidecar` (`--moriio-write-mode --moriio-tp-size=8`, serial dispatch) |
+| CPU KV offloading | vLLM `OffloadingConnector` on the prefill engine (`MultiConnector` with MoRI-IO): a 2 TB pinned host-memory pool (`KV_OFFLOAD_CPU_BYTES`, about 13M tokens) in a 2300Gi prefill pod |
+| Routing | Disaggregated P/D (`always-disagg-pd-decider`) + `approx-prefix-cache-producer` (`blockSizeTokens: 1024`, `lruCapacityPerServer: 14772`) with `prefix-cache-affinity-filter` and `token-load-scorer` for prefill and `active-request-scorer` for decode ([`kimi-k3-1-amd.values.yaml`](router/kimi-k3-1-amd.values.yaml)) |
+| Model server | vLLM ROCm nightly (`docker.io/vllm/vllm-openai-rocm`, pinned by digest) |
+
+</details>
 <!-- tabs:end -->
 
 ## Supported Accelerators and Model Servers
@@ -71,6 +92,7 @@ This guide includes configurations for the following accelerator and model serve
 | --- | --- | --- | --- | --- | --- |
 | NVIDIA GB300 NVL72 | `gpu` | `moonshotai/Kimi-K3.1-Pro` | 🟡 community | — | vLLM (`vllm/vllm-openai:kimi-k31`) · 3P1D P/D disaggregated LeaderWorkerSets on 10 nodes / 40× GB300 GPUs: 3× 2-node Prefill (`TP=8 × EP=8`) + 1× 4-node Decode (`DP=16 × EP=16`, MXFP8 projections, ReplaySSM) · MXFP4 experts, `nvfp4_ds_mla` KV cache, `Inferact/Kimi-K3.1-Pro-DSpark-preview` speculative decoding (`num_speculative_tokens=5`, `dspark`), fastsafetensors · NIXL + MooncakeStore RDMA KV cache sharing (`MultiConnector`) and ZMQ precise prefix-cache routing (`blockSizeTokens=2048`) |
 | Google TPU v7x | `tpu` | `moonshotai/Kimi-K3.1-Pro` | — | 🟡 community | GKE only · SGLang on Torch TPU · 2 replicas, each a LeaderWorkerSet of 4 pods on one `tpu7x` `2x2x4` slice (16 chips): TP=32 × EP=8, MXFP4 experts, sparse-MLA (DSA) attention, fp8 KV cache, 480K context, host-DRAM HiCache over TPU Sync (2× the HBM pool) · text only (`--grammar-backend=none` in this SGLang recipe; OpenAI `tools` requests are not yet enabled) · weights on a ReadOnlyMany Hyperdisk ML volume hydrated from GCS |
+| AMD Instinct MI355X | `amd` | `moonshotai/Kimi-K3.1-Pro` | 🟡 community | — | vLLM ROCm nightly · 4 nodes / 32 GPUs: 1P (TP=8) + 3D (TP=8), one `DisaggregatedSet` · MoRI-IO KV transfer (WRITE mode, serial dispatch) over RDMA · fp8 KV with an FP8 indexer cache, fp32 KDA state, about 35 GiB per GPU, 256K context · native CPU KV offloading on prefill (2 TB pinned host-memory pool) · `INFRA_PROVIDER`: `base`, `amd-ci` |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -88,6 +110,11 @@ This guide includes configurations for the following accelerator and model serve
     [Workload Identity Federation for GKE](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
     enabled. Each node needs about 800 GiB of allocatable host memory (weight loading peaks at about
     660 GiB per pod, plus the HiCache host pools).
+
+- **For AMD Instinct MI355X (`ACCELERATOR_TYPE=amd`, `MODEL_SERVER=vllm`)**:
+  - A Kubernetes cluster with 4× 8-GPU AMD Instinct MI355X nodes (32 GPUs: 1 prefill + 3 decode engines, `TP=8` each) and RDMA NICs that MoRI-IO can use between the nodes; the LWS controller must have the `DisaggregatedSet` API enabled (`--set enableDisaggregatedSet=true`, installed below).
+  - Allocatable host memory for the pods: 2300Gi on the prefill node (the engine plus the 2 TB pinned KV pool) and 1700Gi on each decode node (the checkpoint prefetch into the page cache).
+  - `INFRA_PROVIDER=amd-ci` only: a ReadWriteMany PVC `kimi-k3-model-pvc` in the target namespace that holds the checkpoint in Hugging Face cache layout (`hub/models--moonshotai--Kimi-K3.1-Pro/snapshots/80aff651e9b2d2f5b9f70f92a0a7a77054418e16`); the engines run with `HF_HUB_OFFLINE=1`. With `INFRA_PROVIDER=base` each engine downloads the 1.56 TB checkpoint from the Hub into its container filesystem; to mount a pre-populated volume instead, add the recipe `model-cache` component as `amd-ci/` does.
 
 - The [LeaderWorkerSet (LWS) controller](../../../docs/infrastructure/model-server-orchestration.md).
 
@@ -122,8 +149,9 @@ export GUIDE_NAME=kimi-k3-1
 export NAMESPACE=llm-d-kimi-k3-1
 export MONITORING=false # options: false, true
 export MONITORING_VALUES=
-export ACCELERATOR_TYPE=gpu # options: gpu, tpu
+export ACCELERATOR_TYPE=gpu # options: gpu, tpu, amd
 export MODEL_SERVER=vllm # options: vllm, sglang
+export INFRA_PROVIDER=base # options: base, amd-ci
 export MODEL=moonshotai/Kimi-K3.1-Pro # the served model name
 export MODEL_BUCKET=my-model-bucket # GCS bucket that holds the moonshotai/Kimi-K3.1-Pro copy
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
@@ -142,6 +170,10 @@ kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extens
 **Install the LeaderWorkerSet controller** (skip if your cluster already runs LWS):
 
 <!-- guide:prerequisites.lws start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 # helm upgrade never updates CRDs, so apply the chart's CRDs first (see LWS
@@ -154,6 +186,25 @@ helm upgrade --install lws oci://registry.k8s.io/lws/charts/lws \
   --wait --timeout 300s
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<details data-when="ACCELERATOR_TYPE=amd">
+<summary><b>AMD Instinct MI355X</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+helm pull oci://registry.k8s.io/lws/charts/lws --version=${LWS_VERSION} --untar
+kubectl apply --server-side --force-conflicts -f lws/crds
+helm upgrade --install lws oci://registry.k8s.io/lws/charts/lws \
+  --version=${LWS_VERSION} \
+  --namespace lws-system --create-namespace \
+  --set enableDisaggregatedSet=true \
+  --wait --timeout 300s
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.lws end -->
 
 **Create a target namespace for the installation:**
@@ -183,6 +234,10 @@ At 1.56 TB the checkpoint is far larger than a node's boot disk, and reading it 
 filesystem dominates start-up. Copy it once into `MODEL_BUCKET` (in the cluster's region):
 
 <!-- guide:prerequisites.model_bucket start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 # One-time copy of the 1.56 TB checkpoint and DSpark speculative drafter into a bucket in
@@ -193,6 +248,9 @@ HF_HOME=./hf-cache hf download Inferact/Kimi-K3.1-Pro-DSpark-preview
 gcloud storage cp -r ./Kimi-K3.1-Pro ./hf-cache gs://${MODEL_BUCKET}/moonshotai/
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.model_bucket end -->
 
 Then create the model volume: a `ReadOnlyMany`
@@ -202,6 +260,10 @@ hydrates from the bucket once. Every model-server pod mounts it read-only at `/m
 populator's transfer job read access to the bucket:
 
 <!-- guide:prerequisites.model_storage_access start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 # The GKE Volume Populator's transfer job reads the bucket as this Kubernetes ServiceAccount.
@@ -213,11 +275,18 @@ gcloud storage buckets add-iam-policy-binding gs://${MODEL_BUCKET} \
   --role=roles/storage.objectViewer
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.model_storage_access end -->
 
 **Create the StorageClass, data source and PVC.** The PVC hydrates when the first pod that mounts it is scheduled:
 
 <!-- guide:prerequisites.model_storage start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 # A ReadOnlyMany Hyperdisk ML volume that every model-server pod mounts at /models,
@@ -260,6 +329,9 @@ spec:
 EOF
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.model_storage end -->
 
 ## Installation Instructions
@@ -286,6 +358,17 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NA
 ```bash
 export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
 export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<details data-when="ACCELERATOR_TYPE=amd;MODEL_SERVER=vllm">
+<summary><b>AMD Instinct MI355X · vLLM</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
+export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NAME}-amd.values.yaml"
 ```
 <!-- llm-d-cicd:skip end -->
 
@@ -330,10 +413,28 @@ helm install ${GUIDE_NAME} \
 **Apply the Kustomize overlay** (`ACCELERATOR_TYPE=gpu` and `MODEL_SERVER=vllm` deploys the 3P1D P/D disaggregated `prefill` + `decode` LeaderWorkerSets and `mooncake-master`; `ACCELERATOR_TYPE=tpu` and `MODEL_SERVER=sglang` deploys the 4-host `tpu7x` `2x2x4` LeaderWorkerSet):
 
 <!-- guide:deploy.modelserver start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 ```bash
 kubectl apply -n ${NAMESPACE} \
   -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/
 ```
+
+</details>
+<details data-when="ACCELERATOR_TYPE=amd">
+<summary><b>AMD Instinct MI355X</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:deploy.modelserver end -->
 
 #### 3P1D Disaggregated GPU Architecture and GKE Overlay (`ACCELERATOR_TYPE=gpu`)
@@ -359,6 +460,39 @@ Wait for the model server to become ready:
 ```bash
 kubectl wait --for=condition=Available leaderworkerset/kimi-k3-1-${ACCELERATOR_TYPE}-${MODEL_SERVER}-decode -n ${NAMESPACE} --timeout=7200s
 ```
+
+#### 1P3D with CPU KV Offloading on AMD MI355X (`ACCELERATOR_TYPE=amd`)
+
+[`modelserver/amd/vllm/`](modelserver/amd/vllm/) deploys one `DisaggregatedSet` (`pd-disagg-kimi-k3-1`) with a `prefill` role of 1 replica and a `decode` role of 3 replicas, each replica a `TP=8` vLLM engine on one 8-GPU node:
+
+| Directory | Holds |
+| --- | --- |
+| [`common/`](modelserver/amd/vllm/common/) | The engines (`patch-prefill.yaml`, `patch-decode.yaml`), the routing sidecar in MoRI-IO WRITE mode with serial dispatch (`patch-sidecar.yaml`), and the image digests; CPU KV offloading is off |
+| [`components/offloading-cpu/`](modelserver/amd/vllm/components/offloading-cpu/) | Switches the prefill engine to `MultiConnector` (`OffloadingConnector` + MoRI-IO) with a 2 TB pinned host-memory pool and raises the prefill pod to 2300Gi |
+| [`components/amd-ci/`](modelserver/amd/vllm/components/amd-ci/) | The llm-d AMD CI cluster: 8 `amd.com/vnic` NICs per pod via `amd-host-device-nad`, the MoRI fabric settings, and the weights from the `kimi-k3-model-pvc` PVC |
+| [`base/`](modelserver/amd/vllm/base/), [`amd-ci/`](modelserver/amd/vllm/amd-ci/) | The `INFRA_PROVIDER` leaves: `common/` plus `offloading-cpu`; `amd-ci/` adds the model-cache and cluster components |
+
+The controller runs each role as a LeaderWorkerSet whose name carries the revision, so wait on both by label:
+
+```bash
+kubectl wait --for=condition=Available leaderworkerset -l disaggregatedset.x-k8s.io/name=pd-disagg-kimi-k3-1 -n ${NAMESPACE} --timeout=7200s
+```
+
+**Layouts measured.** Seven layouts of the same engines have been run with a coding-agent workload (256K-context multi-turn sessions). 1P3D with the CPU pool is the default; the others take a few field changes:
+
+| Layout | Nodes (GPUs) | `prefill` replicas | `decode` replicas | CPU KV pool on prefill |
+| --- | --- | --- | --- | --- |
+| 1P1D | 2 (16) | 1 | 1 | off |
+| 1P1D+CPU | 2 (16) | 1 | 1 | 2 TB |
+| 1P2D | 3 (24) | 1 | 2 | off |
+| 1P2D+CPU | 3 (24) | 1 | 2 | 2 TB |
+| 2P2D | 4 (32) | 2 | 2 | off |
+| 2P2D+CPU | 4 (32) | 2 | 2 | 2 TB per prefill engine |
+| 1P3D+CPU (default) | 4 (32) | 1 | 3 | 2 TB |
+
+- The replica counts are `replicas` under `spec.roles[].spec` of the `DisaggregatedSet` (`patch-prefill.yaml` and `patch-decode.yaml` in `common/`).
+- To drop the pool, set `OFFLOADING_MODE=off` on the prefill container, or build the leaf from `common/` without `components/offloading-cpu`. The prefill pod then needs no more memory than a decode pod; the engine alone fits in 512Gi, at the cost of the checkpoint prefetch described in `patch-prefill.yaml`.
+- `lruCapacityPerServer` in the router values sizes the prefix index per prefill engine (GPU blocks plus about 6.44 CPU blocks per GB of pool). It only changes routing with more than one prefill engine, so 2P2D is the only layout where it must follow the pool.
 
 **(Optional) Deploy the monitoring resources for model servers** (requires installing the monitoring stack mentioned in [Prerequisites](#prerequisites)):
 
@@ -411,6 +545,36 @@ kubectl run serve-check --rm -i --restart=Never \
 ```
 <!-- guide:verify.tests.served_model end -->
 
+**Check that requests flow through prefill and decode** (`ACCELERATOR_TYPE=amd`):
+
+<!-- guide:verify.tests.pd_requests start -->
+<!-- variants:start -->
+<details data-when="ACCELERATOR_TYPE=amd">
+<summary><b>AMD Instinct MI355X</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+# The same ~1.7K-token prompt 3 times: each request is prefilled on the
+# prefill pod, which writes its KV cache into the decode pod over MoRI-IO;
+# the repeats hit the prefix cache
+kubectl run pd-test --rm -i --restart=Never \
+  --image=${CURL_TEST_IMAGE} \
+  --namespace="${NAMESPACE}" \
+  --env="IP=${IP}" \
+  --env="MODEL=${MODEL}" \
+  -- /bin/sh -c 'P=$(for i in $(seq 1 100); do printf "The prefill pod computes the KV cache and writes it to the decode pod for generation. "; done)
+    for i in 1 2 3; do
+      curl -sS -o /dev/null -w "request ${i}: HTTP %{http_code}\n" -X POST "http://${IP}/v1/completions" \
+        -H "Content-Type: application/json" \
+        -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P} Question: what is llm-d?\", \"max_tokens\": 16}"
+    done'
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
+<!-- guide:verify.tests.pd_requests end -->
+
 ## Benchmarking
 
 This guide comes with an `inference-perf` benchmark preset (defined in [inference-perf.yaml](inference-perf.yaml)):
@@ -451,9 +615,26 @@ image digest and benchmark parameters of each run.
 To remove the deployed components:
 
 <!-- guide:cleanup.modelserver start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 ```bash
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/
 ```
+
+</details>
+<details data-when="ACCELERATOR_TYPE=amd">
+<summary><b>AMD Instinct MI355X</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:cleanup.modelserver end -->
 
 <!-- guide:cleanup.rest start -->
@@ -462,6 +643,10 @@ helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
 ```
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,tpu">
+<summary><b>NVIDIA GB300 NVL72 / Google TPU v7x</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 # The Hyperdisk ML volume holds a copy of the weights; delete it when you no longer need it.
@@ -474,7 +659,14 @@ export PROJECT_NUMBER=$(gcloud projects describe ${PROJECT_ID} --format='value(p
 gcloud storage buckets remove-iam-policy-binding gs://${MODEL_BUCKET} \
   --member="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${PROJECT_ID}.svc.id.goog/subject/ns/${NAMESPACE}/sa/kimi-k3-1-model-populator" \
   --role=roles/storage.objectViewer
+```
+<!-- llm-d-cicd:skip end -->
 
+</details>
+<!-- variants:end -->
+
+<!-- llm-d-cicd:skip start -->
+```bash
 kubectl delete namespace ${NAMESPACE}
 ```
 <!-- llm-d-cicd:skip end -->
