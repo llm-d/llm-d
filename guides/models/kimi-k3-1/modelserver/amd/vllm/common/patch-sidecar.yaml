@@ -1,0 +1,38 @@
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: pd-disagg
+spec:
+  roles:
+    - name: decode
+      spec:
+        leaderWorkerTemplate:
+          workerTemplate:
+            spec:
+              initContainers:
+                - name: routing-proxy
+                  args:
+                    - --port=8000
+                    - --model-server-port=8200
+                    - --kv-connector=nixlv2
+                    - --zap-log-level=1
+                    - --secure-serving=false
+                    # MoRI-IO WRITE mode: the prefill request carries the decode address
+                    # and ports, so prefill writes the KV straight into decode's blocks.
+                    - --moriio-write-mode
+                    # Must match --tensor-parallel-size of the engines.
+                    - --moriio-tp-size=8
+                    # Serial dispatch (no --moriio-parallel-dispatch): the decode leg is
+                    # sent once prefill has answered, so decode reserves KV blocks only for
+                    # computed prompts, not for requests waiting in prefill's queue. Decode
+                    # KV is the scarce resource with long agentic sessions; parallel
+                    # dispatch (as the vLLM AMD CI) overlaps decode's block allocation with
+                    # prefill but holds decode KV for every queued prefill, and aborts a
+                    # request whose prefill queue + compute exceeds
+                    # --moriio-parallel-decode-wait-timeout (default 30 s).
+                    - --moriio-local-pod-ip=$(POD_IP)
+                  env:
+                    - name: POD_IP
+                      valueFrom:
+                        fieldRef:
+                          fieldPath: status.podIP
