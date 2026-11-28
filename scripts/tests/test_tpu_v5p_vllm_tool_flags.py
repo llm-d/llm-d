@@ -2,7 +2,8 @@
 
 The v5p overlays serve Qwen3-32B with vLLM. Without ``--enable-auto-tool-choice``
 and the hermes and qwen3 parsers, vLLM rejects requests that carry ``tools`` and
-returns thinking text as plain content. The v6 and v7 overlays already set them.
+returns thinking text as plain content. The v6 overlays already set the same flags.
+v7 serves Qwen3.5 and uses ``qwen3_coder`` for tool calls instead.
 """
 
 from __future__ import annotations
