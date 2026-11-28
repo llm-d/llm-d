@@ -38,7 +38,9 @@ on:
       - "Nightly - Agentic API E2E (GKE GPU)"
       - "Nightly - Async Multi-Tenant Eviction E2E (GKE GPU)"
       - "Nightly - Async Multi-Tenant Holdback E2E (GKE GPU)"
+      - "Nightly - Fast Model Actuation + KEDA E2E (GKE GPU)"
       - "Nightly - Fast Model Actuation + KEDA E2E (OCP GPU)"
+      - "Nightly - Fast Model Actuation E2E (GKE GPU)"
       - "Nightly - Fast Model Actuation E2E (OCP GPU)"
       - "Nightly - Flow Control E2E (AMD ROCm)"
       - "Nightly - Flow Control E2E (GKE GPU)"
@@ -60,6 +62,8 @@ on:
       - "Nightly - PD Disaggregation E2E (GKE TPU)"
       - "Nightly - PD Disaggregation E2E (Intel XPU)"
       - "Nightly - PD Disaggregation E2E (OCP GPU)"
+      - "Nightly - Pod Snapshot E2E (GKE GPU SGLang)"
+      - "Nightly - Pod Snapshot E2E (GKE GPU vLLM)"
       - "Nightly - Precise Prefix Cache E2E (GKE TPU)"
       - "Nightly - Precise Prefix Cache Routing E2E (AMD ROCM)"
       - "Nightly - Precise Prefix Cache Routing E2E (CKS GPU)"
@@ -82,6 +86,7 @@ on:
       - "Nightly - Tiered Prefix Cache CPU Offloading LMCache E2E (GKE GPU)"
       - "Nightly - Tiered Prefix Cache CPU Offloading LMCache E2E (Intel XPU)"
       - "Nightly - Tiered Prefix Cache CPU Offloading LMCache E2E (OCP GPU)"
+      - "Nightly - Tiered Prefix Cache E2E (GKE TPU SGLang)"
       - "Nightly - Tiered Prefix Cache E2E (GKE TPU)"
       - "Nightly - Tiered Prefix Cache FS Offloading E2E (AMD ROCM, Native)"
       - "Nightly - Tiered Prefix Cache FS Offloading LMCache E2E (AMD ROCM)"
@@ -92,6 +97,7 @@ on:
       - "Nightly - Wide EP LWS E2E (OCP GPU)"
       - "Nightly - Workload Autoscaling KEDA+EPP E2E (OCP GPU)"
       - "Nightly - Workload Autoscaling KEDA+EPP Queue E2E (AMD ROCm)"
+      - "Nightly - Workload Autoscaling KEDA+EPP Queue E2E (GKE GPU)"
       # SLACK-WORKFLOWS-END
 
   # Replays an existing nightly run through the notifier. Because workflow_run
@@ -192,7 +198,7 @@ jobs:
         # Pinned by SHA: this is a third-party action in a job that holds
         # SLACK_BOT_TOKEN. Dependabot already tracks github-actions and will
         # propose bumps.
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d  # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
