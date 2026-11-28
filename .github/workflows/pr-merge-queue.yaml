@@ -13,11 +13,15 @@ on:
   workflow_run:
     workflows:
       - "CI - PR Checks"
+      - "CI - Dependency Review"
+      - "CI Async Processing E2E (kind)"
       - "CI Guides Check"
       - "CI Guide Dry Run"
       - "CI Site Preview"
       - "CI Verify Component Images"
       - "Check Signed Commits"
+      - "Check Typos"
+      - "Markdown Link Checker"
       - "Hold gate"
       - "PR Needs Rebase"
       - "PR Review Gate"
