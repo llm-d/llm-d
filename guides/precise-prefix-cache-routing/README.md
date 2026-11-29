@@ -42,6 +42,7 @@ This guide includes configurations for the following accelerator and model serve
 >
 > - **Block size.** vLLM `--block-size` and SGLang `--page-size` are `64`, matching the `precise-prefix-cache-producer`'s `tokenProcessorConfig.blockSizeTokens`; change them together. **TPU v6e** is the exception: `--block-size=64` runs out of SMEM on Torch TPU, so the `tpu/v6` overlay sets `--block-size=256` and [`router/tpu-v6e.values.yaml`](router/tpu-v6e.values.yaml) sets `blockSizeTokens: 256` to match.
 > - **Model.** The `token-producer` `modelName` in the [vLLM](router/precise-prefix-cache-routing.values.yaml) and [SGLang](router/precise-prefix-cache-routing.sglang.values.yaml) router values is `Qwen/Qwen3-32B`. On an accelerator that serves another model (e.g. Intel XPU's `Qwen/Qwen3-0.6B`), set it to `MODEL` in the values file you're deploying before installing the router: with vLLM the render call lands on the model servers themselves, so a mismatch is rejected outright rather than silently scoring against the wrong tokenizer.
+>   With SGLang on Intel XPU, [`router/xpu-sglang.values.yaml`](router/xpu-sglang.values.yaml) already sets it.
 
 For wide-EP LWS deployments (multi-port DP model servers), use the precise prefix-cache routing mode in the [GLM-5.2 guide](../models/glm-5-2/README.md#installation-instructions) instead of the manifests here.
 
@@ -166,8 +167,8 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.val
 ```
 
 </details>
-<details data-when="MODEL_SERVER=sglang">
-<summary><b>SGLang</b></summary>
+<details data-when="ACCELERATOR_TYPE=gpu;MODEL_SERVER=sglang">
+<summary><b>NVIDIA GPU · SGLang</b></summary>
 
 <!-- llm-d-cicd:skip start -->
 ```bash
@@ -175,6 +176,19 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.val
 export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
 export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
 export ENGINE_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.sglang.values.yaml"
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<details data-when="ACCELERATOR_TYPE=xpu;MODEL_SERVER=sglang">
+<summary><b>Intel XPU · SGLang</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+# Paths to values files
+export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
+export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
+export ENGINE_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.sglang.values.yaml -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/xpu-sglang.values.yaml"
 ```
 <!-- llm-d-cicd:skip end -->
 
@@ -554,7 +568,7 @@ On a fleet whose shared prefixes are older than the replay window, the index can
 
 SGLang serves replay the same way: `replay_endpoint` in its `--kv-events-config` binds the ROUTER socket, and its publisher keeps the last 10,000 event batches by default (`buffer_steps`). Its router values set the same `replaySocketPort: 5559`.
 The Intel XPU image is built from SGLang v0.5.20, whose replay replies leave out the topic frame that the router expects, so its overlay does not bind the replay socket.
-On Intel XPU, delete `replaySocketPort` from the SGLang router values, in the same edit where you set `modelName`.
+On Intel XPU the router install layers [`router/xpu-sglang.values.yaml`](router/xpu-sglang.values.yaml) on top of the SGLang values: it leaves `replaySocketPort` unset, so those pods are indexed from live events only, and sets `modelName` to the overlay's `Qwen/Qwen3-0.6B`.
 
 ## Optional Configuration
 
