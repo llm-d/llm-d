@@ -77,6 +77,12 @@ DRA (`gcu.gcu-dra.enflame.com`). It is recommended to use with HAMi-DRA. Set
 image is TopsRider 3.8.107 (`vllm` 0.20.2), running float16 in eager mode, and the
 host `enflame` driver must be the matching 1.9.2401 build.
 
+### CPU NUMA placement
+
+vLLM on CPU binds its memory to a single NUMA node, so the model weights and the KV cache have to fit in that node's free memory, not in the pod's memory limit or the host's total RAM. On a host whose first NUMA node is already busy the pod either fails to allocate the KV cache or stalls while loading weights.
+
+Pick hosts where one NUMA node has enough free memory for a replica, and keep the replicas apart: the CPU overlay prefers spreading the replicas across hosts with a pod anti-affinity on `kubernetes.io/hostname`; it is a soft rule so a single-node test cluster can still schedule both replicas.
+
 ## Prerequisites
 
 * Have the [proper client tools installed on your local system](../../helpers/client-setup/README.md) to use this guide.

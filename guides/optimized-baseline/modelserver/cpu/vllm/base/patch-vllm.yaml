@@ -6,6 +6,17 @@ spec:
   replicas: 2
   template:
     spec:
+      # vLLM on CPU binds its memory to a single NUMA node, so one host usually
+      # fits one replica. Keep the replicas on separate hosts.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    llm-d.ai/accelerator-variant: cpu
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: modelserver
           command: ["vllm", "serve"]
