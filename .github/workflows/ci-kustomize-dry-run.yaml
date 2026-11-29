@@ -51,6 +51,9 @@ jobs:
       - name: Test observability kubeconfig targeting
         run: guides/recipes/observability/tests/test-kubeconfig-targeting.sh
 
+      - name: Test observability install with an existing operator
+        run: guides/recipes/observability/tests/test-existing-operator.sh
+
       - name: Install client dependencies
         run: helpers/client-setup/install-deps.sh
 
