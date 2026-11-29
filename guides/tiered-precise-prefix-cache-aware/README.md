@@ -51,7 +51,7 @@ kubectl create secret generic llm-d-hf-token \
 
 ## Deploy
 
-1. Deploy the EPP and its Envoy proxy:
+Deploy the EPP and its Envoy proxy:
 
 <!-- guide:deploy.router start -->
 ```bash
@@ -62,7 +62,7 @@ helm upgrade --install ${GUIDE_NAME} ${ROUTER_STANDALONE_CHART} \
 ```
 <!-- guide:deploy.router end -->
 
-2. Deploy the renderer used by the EPP to tokenize requests:
+Deploy the renderer used by the EPP to tokenize requests:
 
 <!-- guide:deploy.renderer start -->
 ```bash
@@ -71,7 +71,7 @@ kubectl rollout status -n ${NAMESPACE} deployment/precise-prefix-cache-routing-r
 ```
 <!-- guide:deploy.renderer end -->
 
-3. Deploy the SGLang model servers and wait for them and the EPP to become ready:
+Deploy the SGLang model servers and wait for them and the EPP to become ready:
 
 <!-- guide:deploy.modelserver start -->
 ```bash

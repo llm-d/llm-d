@@ -133,6 +133,7 @@ area/kvcache:
       - any-glob-to-any-file:
           - "guides/precise-prefix-cache-routing/**"
           - "guides/tiered-prefix-cache/**"
+          - "guides/tiered-precise-prefix-cache-aware/**"
           - "guides/p2p-kv-cache-sharing/**"
           - "guides/hyperconverged-cephfs/**"
           - "docs/architecture/kv-management/**"
