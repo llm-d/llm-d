@@ -28,9 +28,10 @@ This script installs both Gateway API and Gateway API Inference Extension CRDs.
 
 ## Option 2: Manual Installation
 
-If you prefer to install manually, `guides/env.sh` turns `GATEWAY_API_VERSION` and `GAIE_VERSION` into the
-release URL fragments the guides use (`releases/latest/download` by default, `releases/download/<tag>` when
-pinned):
+If you prefer to install manually, use `guides/recipes/apply-release-manifest.sh`, which honors
+`GATEWAY_API_VERSION` and `GAIE_VERSION` from `guides/env.sh` (`latest` by default, or a pinned release
+tag). It fetches release assets through the `gh` CLI when available (falling back to `curl`) to avoid
+intermittent `618 jwt:expired` failures on GitHub's `releases/latest/download` redirects:
 
 ```bash
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
