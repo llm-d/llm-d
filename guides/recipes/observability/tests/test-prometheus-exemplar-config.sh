@@ -208,8 +208,14 @@ if rendered upgrade; then
   assert_common "${WORK_DIR}/upgrade.yaml"
   assert_linked "${WORK_DIR}/upgrade.yaml" tracing
   check_contains "upgrades the existing release" "${WORK_DIR}/upgrade.mutations" "args=[upgrade][llmd]"
-  # Without the pin, helm upgrade would move to the latest chart as a side effect.
-  check_contains "pins the installed chart version" "${WORK_DIR}/upgrade.mutations" "[--version][62.7.0]"
+  # Without the pin, helm upgrade would move to the latest chart as a side
+  # effect. The pin is either an explicit --version flag (repo reference) or
+  # the version-named local tarball the installer fetched via the gh CLI.
+  if grep -F -- "kube-prometheus-stack-62.7.0.tgz" "${WORK_DIR}/upgrade.mutations" >/dev/null; then
+    check_contains "pins the installed chart version" "${WORK_DIR}/upgrade.mutations" "kube-prometheus-stack-62.7.0.tgz"
+  else
+    check_contains "pins the installed chart version" "${WORK_DIR}/upgrade.mutations" "[--version][62.7.0]"
+  fi
   check_contains "keeps the rest of the release's values" "${WORK_DIR}/upgrade.mutations" "[--reuse-values]"
   check_lacks "does not install a second release" "${WORK_DIR}/upgrade.mutations" "args=[install]"
 fi

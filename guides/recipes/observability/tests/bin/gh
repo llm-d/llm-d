@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Minimal gh CLI stub so the installer's gh-based chart fetch is exercised
+# deterministically and without network access. Mimics an authenticated gh:
+#   gh auth status              -> success
+#   gh release download ...     -> materializes the requested asset under --dir
+#   anything else               -> success with no output
+case "${1:-}" in
+  auth)
+    exit 0
+    ;;
+  release)
+    shift
+    dir="" pattern=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --dir) dir="$2"; shift 2 ;;
+        --pattern) pattern="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [[ -n "$dir" && -n "$pattern" ]]; then
+      touch "${dir}/${pattern}"
+    fi
+    ;;
+esac
+exit 0
