@@ -6,9 +6,9 @@
 
 This guide serves the OpenAI-compatible **Responses API** (`/v1/responses`) with the state it implies: multi-turn conversations continued by `previous_response_id`, webhook tool loops, and WebSocket streaming. It is the well-lit path for agentic clients and coding harnesses that speak the Responses API, such as the OpenAI Codex CLI.
 
-The llm-d Router and vLLM are stateless: every request has to carry the whole conversation. [vLLM Agentic API](https://github.com/vllm-project/agentic-api) (`vllm/agentic-api`) sits in front of the router, persists each response in PostgreSQL, and rehydrates the conversation when a request names a `previous_response_id`, so the client sends only the new turn. Each inference round it sends on to the router is a stateless request that the router places with prefix-cache and load-aware scoring, as in the [Optimized Baseline](../optimized-baseline/README.md).
+The llm-d Router and the model server (vLLM or SGLang) are stateless: every request has to carry the whole conversation. [vLLM Agentic API](https://github.com/vllm-project/agentic-api) (`vllm/agentic-api`) sits in front of the router, persists each response in PostgreSQL, and rehydrates the conversation when a request names a `previous_response_id`, so the client sends only the new turn. Each inference round it sends on to the router is a stateless request that the router places with prefix-cache and load-aware scoring, as in the [Optimized Baseline](../optimized-baseline/README.md).
 
-The reference deployment reuses the Optimized Baseline router configuration and model servers (on NVIDIA GPU, two `Qwen/Qwen3-32B` replicas with tensor parallelism 2, started with vLLM's tool-calling flags) and adds:
+The reference deployment reuses the Optimized Baseline router configuration and model servers (on NVIDIA GPU, two `Qwen/Qwen3-32B` replicas with tensor parallelism 2, started with the engine's tool-calling flags) and adds:
 
 | Added | What it is |
 | --- | --- |
@@ -21,7 +21,7 @@ flowchart LR
     A["Service: agentic-api:9000"]
     PG[("PostgreSQL 17<br>agentic-api-postgres:5432")]
     R["Service: agentic-api-epp:80<br>(standalone Envoy + EPP)"]
-    V["vLLM model servers"]
+    V["vLLM / SGLang model servers"]
 
     C -->|"/v1/responses"| A
     A <-->|"rehydrate & persist"| PG
@@ -36,14 +36,14 @@ The router runs in [Standalone Mode](../../docs/architecture/router/proxy.md): t
 This guide includes configurations for the following accelerator and model server combinations (set `ACCELERATOR_TYPE` and `MODEL_SERVER` accordingly):
 
 <!-- guide:support start -->
-| Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | Notes |
-| --- | --- | --- | --- | --- |
-| NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | H100 80 GB reference · the Optimized Baseline model servers, 2 replicas × TP=2 (4 GPUs) · `INFRA_PROVIDER`: `base`, `gke` |
+| Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | SGLang | Notes |
+| --- | --- | --- | --- | --- | --- |
+| NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | 🟡 community | H100 80 GB reference · the Optimized Baseline model servers, 2 replicas × TP=2 (4 GPUs) · `INFRA_PROVIDER`: `base`, `gke` |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
 
-`agentic-api` owns conversation state and delegates each inference round to vLLM's own stateless Responses API, so the model server must expose `/v1/responses` ([`ARCHITECTURE.md`](https://github.com/vllm-project/agentic-api/blob/main/ARCHITECTURE.md), ADR-01 §1.1). SGLang and TensorRT-LLM model servers are therefore out of scope. Tool calls also need vLLM started with `--enable-auto-tool-choice` and the tool-call and reasoning parsers for its model; the Optimized Baseline NVIDIA GPU vLLM overlays are the ones that set them.
+`agentic-api` owns conversation state and delegates each inference round to the model server's own stateless Responses API, so the model server must expose `/v1/responses` ([`ARCHITECTURE.md`](https://github.com/vllm-project/agentic-api/blob/main/ARCHITECTURE.md), ADR-01 §1.1). Both vLLM and SGLang expose `/v1/responses` (see [`sglang-upstream.md`](https://github.com/vllm-project/agentic-api/blob/main/docs/guides/sglang-upstream.md) for SGLang upstream configuration and known limitations); TensorRT-LLM model servers are out of scope. Tool calls also need the model server started with the tool-call and reasoning parsers for its model (`--enable-auto-tool-choice`, `--tool-call-parser`, and `--reasoning-parser` for vLLM; `--tool-call-parser` and `--reasoning-parser` for SGLang); the Optimized Baseline NVIDIA GPU vLLM and SGLang overlays set them.
 
 ## Prerequisites
 
@@ -78,7 +78,7 @@ export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 export GUIDE_NAME=agentic-api
 export NAMESPACE=llm-d-agentic-api
 export ACCELERATOR_TYPE=gpu # options: gpu
-export MODEL_SERVER=vllm # options: vllm
+export MODEL_SERVER=vllm # options: vllm, sglang
 export INFRA_PROVIDER=base # options: base, gke
 export MODEL=Qwen/Qwen3-32B # the model the overlays serve (table above)
 export LLM_API_BASE=${GUIDE_NAME}-epp.${NAMESPACE}.svc.cluster.local:80
@@ -166,7 +166,7 @@ helm install ${GUIDE_NAME} \
 
 For model sources, caching, and startup optimization, see the [Model Loading and Startup Acceleration operations guide](../../docs/operations/startup/model-loading-and-startup.md).
 
-**Apply the Kustomize overlay** for your infrastructure provider. Each overlay is the [Optimized Baseline](../optimized-baseline/README.md#2-deploy-the-model-server) model server, which starts vLLM with `--enable-auto-tool-choice`, `--tool-call-parser=hermes` and `--reasoning-parser=qwen3`:
+**Apply the Kustomize overlay** for your infrastructure provider. Each overlay is the [Optimized Baseline](../optimized-baseline/README.md#2-deploy-the-model-server) model server, which starts vLLM with `--enable-auto-tool-choice`, `--tool-call-parser=hermes`, and `--reasoning-parser=qwen3`, or SGLang with `--tool-call-parser=qwen` and `--reasoning-parser=qwen3`:
 
 <!-- guide:deploy.modelserver start -->
 ```bash
@@ -201,7 +201,7 @@ kubectl rollout status -n ${NAMESPACE} deployment/agentic-api --timeout=120s
 
 <!-- guide:deploy.ready start -->
 ```bash
-# The model servers become Available once vLLM has loaded the model
+# The model servers become Available once the engine has loaded the model
 kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
   -l llm-d.ai/guide=optimized-baseline --timeout=30m
 ```
@@ -258,7 +258,7 @@ deploys this guide from its `guide.yaml` with
 
 ## Add agentic-api to Another Guide
 
-`agentic-api` needs only a router Service to send inference to, so it also layers onto a guide you already run, such as [P/D Disaggregation](../pd-disaggregation/README.md) or [Wide Expert Parallelism](../wide-ep/README.md), provided its model server is vLLM. The other guide stays as its own README leaves it.
+`agentic-api` needs only a router Service to send inference to, so it also layers onto a guide you already run, such as [P/D Disaggregation](../pd-disaggregation/README.md) or [Wide Expert Parallelism](../wide-ep/README.md), provided its model server is vLLM or SGLang. The other guide stays as its own README leaves it.
 
 After [configuring the environment](#configure-the-environment), point this guide at the other guide's namespace, router and model. The router Service is named after that guide's helm release, its `GUIDE_NAME`:
 
@@ -270,7 +270,7 @@ export MODEL=openai/gpt-oss-120b
 
 Then create the PostgreSQL credentials and run installation steps 3 and 4 and the verification; skip steps 1, 2 and 5, which the other guide covers. To remove it, run only the `agentic-api` and PostgreSQL [cleanup](#cleanup) steps.
 
-The other guide's vLLM must be started with `--enable-auto-tool-choice` and the parsers for its model, or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` args. Where the overlay runs vLLM from a `command: ["/bin/bash", "-c"]` script, they go on the `vllm serve` line inside the script. These overlays already set them:
+The other guide's model server must be started with the tool-calling flags for its model (`--enable-auto-tool-choice` and the parsers on vLLM; `--tool-call-parser` and `--reasoning-parser` on SGLang), or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` or `sglang.launch_server` args. Where the overlay runs the engine from a `command: ["/bin/bash", "-c"]` script, they go on the launch line inside the script. For SGLang, `Qwen/Qwen3-32B` overlays such as [`optimized-baseline`](../optimized-baseline/modelserver/gpu/sglang/base/patch-sglang.yaml) (`gpu/sglang`) and [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/sglang/base/patch-decode.yaml) (`gpu/sglang`) set `--tool-call-parser=qwen` and `--reasoning-parser=qwen3`. These vLLM overlays already set them:
 
 | Model | Flags | Already set by |
 | --- | --- | --- |
