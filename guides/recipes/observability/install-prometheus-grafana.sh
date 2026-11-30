@@ -77,6 +77,42 @@ check_cmd() {
   command -v "$1" &>/dev/null || fail "Required command not found: $1"
 }
 
+# Resolve the kube-prometheus-stack chart reference into KPS_CHART.
+#
+# prometheus-community hosts its chart tarballs as GitHub release assets, and
+# helm's fetcher hits the same intermittent "618 jwt:expired" responses that
+# broke the guide CRD installs (see
+# https://github.com/orgs/community/discussions/169008). When the gh CLI is
+# available and authenticated, download the tarball through it once and point
+# helm at the local file; otherwise fall back to the plain repository
+# reference. Call after `helm repo add/update` when VERSION is empty, so the
+# repo index is available to resolve the latest chart version.
+#   $1 - chart version to pin (optional; empty resolves latest from the index)
+KPS_CHART=""
+resolve_kps_chart() {
+  KPS_CHART="prometheus-community/kube-prometheus-stack"
+  local version="${1:-}"
+  if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ -z "$version" ]]; then
+    version=$($HCMD search repo prometheus-community/kube-prometheus-stack --output json 2>/dev/null \
+      | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)
+    [[ -n "$version" ]] || return 0
+  fi
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  if gh release download "kube-prometheus-stack-${version}" \
+      --repo prometheus-community/helm-charts \
+      --pattern "kube-prometheus-stack-${version}.tgz" \
+      --dir "$tmpdir" 2>/dev/null; then
+    KPS_CHART="${tmpdir}/kube-prometheus-stack-${version}.tgz"
+    log_info "📦 Fetched kube-prometheus-stack ${version} via gh CLI (avoids 618 jwt:expired on GitHub release downloads)"
+  else
+    rm -rf "$tmpdir"
+  fi
+}
+
 check_dependencies() {
   local required_cmds=(helm kubectl)
   for cmd in "${required_cmds[@]}"; do
@@ -370,9 +406,16 @@ prometheus:
 EOF
 
   log_info "🔗 Adding exemplar-to-trace links to the existing '${RELEASE_NAME}' release (chart ${chart_version})"
-  $HCMD upgrade "${RELEASE_NAME}" prometheus-community/kube-prometheus-stack \
+  # Fetch via gh CLI when available to avoid 618 jwt:expired on the GitHub
+  # release asset; a local tarball already pins the version.
+  resolve_kps_chart "${chart_version}"
+  local version_flag="--version ${chart_version}"
+  if [[ "$KPS_CHART" == *.tgz ]]; then
+    version_flag=""
+  fi
+  $HCMD upgrade "${RELEASE_NAME}" "$KPS_CHART" \
     --namespace "${MONITORING_NAMESPACE}" \
-    --version "${chart_version}" \
+    ${version_flag} \
     --reuse-values \
     -f /tmp/prometheus-tracing-values.yaml
   rm -f /tmp/prometheus-tracing-values.yaml
@@ -713,12 +756,20 @@ $(if [[ -n "$DISABLE_NODE_EXPORTER" ]]; then echo -e "$DISABLE_NODE_EXPORTER"; f
 EOF
   fi
 
+  # Resolve after the repo add/update above: an empty CHART_VERSION_FLAG
+  # needs the repo index to look up the latest chart version. A local
+  # tarball already pins the version, so drop the --version flag.
+  resolve_kps_chart "${CHART_VERSION_FLAG#--version }"
+  if [[ "$KPS_CHART" == *.tgz ]]; then
+    CHART_VERSION_FLAG=""
+  fi
+
   if [ "${CRD_INSTALL_FLAG:-}" != "--skip-crds" ]; then
-    "$HCMD" show crds prometheus-community/kube-prometheus-stack ${CHART_VERSION_FLAG} \
+    "$HCMD" show crds "$KPS_CHART" ${CHART_VERSION_FLAG} \
     | "$KCMD" apply --server-side --validate=false -f -
   fi
 
-  $HCMD install "${RELEASE_NAME}" prometheus-community/kube-prometheus-stack \
+  $HCMD install "${RELEASE_NAME}" "$KPS_CHART" \
     --namespace "${MONITORING_NAMESPACE}" \
     ${DEBUG} \
     ${CHART_VERSION_FLAG} \
@@ -777,7 +828,11 @@ install_crds_only() {
     $HCMD repo update
   fi
 
-  $HCMD show crds prometheus-community/kube-prometheus-stack \
+  # Resolve after the repo add/update above: the empty version needs the
+  # repo index to look up the latest chart version.
+  resolve_kps_chart ""
+
+  $HCMD show crds "$KPS_CHART" \
     | $KCMD apply --server-side --validate=false -f -
 
   log_success "Monitoring CRDs installed."
