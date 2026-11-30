@@ -43,7 +43,9 @@ This guide includes configurations for the following accelerator and model serve
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
 
-`agentic-api` owns conversation state and delegates each inference round to the model server's own stateless Responses API, so the model server must expose `/v1/responses` ([`ARCHITECTURE.md`](https://github.com/vllm-project/agentic-api/blob/main/ARCHITECTURE.md), ADR-01 §1.1). Both vLLM and SGLang expose `/v1/responses` (see [`sglang-upstream.md`](https://github.com/vllm-project/agentic-api/blob/main/docs/guides/sglang-upstream.md) for SGLang upstream configuration and known limitations); TensorRT-LLM model servers are out of scope. Tool calls also need the model server started with the tool-call and reasoning parsers for its model (`--enable-auto-tool-choice`, `--tool-call-parser`, and `--reasoning-parser` for vLLM; `--tool-call-parser` and `--reasoning-parser` for SGLang); the Optimized Baseline NVIDIA GPU vLLM and SGLang overlays set them.
+`agentic-api` owns conversation state and delegates each inference round to the model server's own stateless Responses API, so the model server must expose `/v1/responses` ([`ARCHITECTURE.md`](https://github.com/vllm-project/agentic-api/blob/main/ARCHITECTURE.md), ADR-01 §1.1). Both vLLM and SGLang expose `/v1/responses` (see [`sglang-upstream.md`](https://github.com/vllm-project/agentic-api/blob/main/docs/guides/sglang-upstream.md) for SGLang upstream configuration and known limitations); TensorRT-LLM model servers are out of scope.
+
+Tool calls also need the model server started with the tool-call and reasoning parsers for its model (`--enable-auto-tool-choice`, `--tool-call-parser`, and `--reasoning-parser` for vLLM; `--tool-call-parser` and `--reasoning-parser` for SGLang); the Optimized Baseline NVIDIA GPU vLLM and SGLang overlays set them.
 
 ## Prerequisites
 
@@ -270,7 +272,9 @@ export MODEL=openai/gpt-oss-120b
 
 Then create the PostgreSQL credentials and run installation steps 3 and 4 and the verification; skip steps 1, 2 and 5, which the other guide covers. To remove it, run only the `agentic-api` and PostgreSQL [cleanup](#cleanup) steps.
 
-The other guide's model server must be started with the tool-calling flags for its model (`--enable-auto-tool-choice` and the parsers on vLLM; `--tool-call-parser` and `--reasoning-parser` on SGLang), or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` or `sglang.launch_server` args. Where the overlay runs the engine from a `command: ["/bin/bash", "-c"]` script, they go on the launch line inside the script. For SGLang, `Qwen/Qwen3-32B` overlays such as [`optimized-baseline`](../optimized-baseline/modelserver/gpu/sglang/base/patch-sglang.yaml) (`gpu/sglang`) and [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/sglang/base/patch-decode.yaml) (`gpu/sglang`) set `--tool-call-parser=qwen` and `--reasoning-parser=qwen3`. These vLLM overlays already set them:
+The other guide's model server must be started with the tool-calling flags for its model (`--enable-auto-tool-choice` and the parsers on vLLM; `--tool-call-parser` and `--reasoning-parser` on SGLang), or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` or `sglang.launch_server` args. Where the overlay runs the engine from a `command: ["/bin/bash", "-c"]` script, they go on the launch line inside the script.
+
+For SGLang, `Qwen/Qwen3-32B` overlays such as [`optimized-baseline`](../optimized-baseline/modelserver/gpu/sglang/base/patch-sglang.yaml) (`gpu/sglang`) and [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/sglang/base/patch-decode.yaml) (`gpu/sglang`) set `--tool-call-parser=qwen` and `--reasoning-parser=qwen3`. These vLLM overlays already set them:
 
 | Model | Flags | Already set by |
 | --- | --- | --- |
