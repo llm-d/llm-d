@@ -2,6 +2,14 @@
 
 Each one of the [guides](../../guides) in `llm-d` (also known as "well-lit paths", undergoes a nightly test cycle. This test aims to check not only the basic functionality of a given guide, but in addition to it, track performance regressions by running a "representative" (as defined by the "guide owners", e.g., [optimized-baseline](../../guides/optimized-baseline/OWNERS)) workload against it.
 
+## Container vulnerability scans
+
+Image builds attach a full Trivy JSON report for each image digest to their workflow run. The scheduled [dev image build](nightly-build-image.yaml) publishes the default branch's Code Scanning baseline for vLLM XPU, vLLM-Omni XPU, SGLang XPU, and RDMA tools. Pull request and manual build reports are available as workflow artifacts. Release scans report against the release tags.
+
+The scheduled run also attaches `dependency-upgrades.csv`. Each row groups findings by image, package ecosystem, installed version, and the fixed versions reported by Trivy. The count uses distinct vulnerability IDs so repeated findings at multiple paths do not inflate an upgrade's ranking. The original reports include findings without an available fix.
+
+After GitHub shows a fresh baseline for all four images, use [Trivy tool status](https://github.com/llm-d/llm-d/security/code-scanning/tools/Trivy/status) to verify and remove retired configurations from the default branch. Review the old `build-image.yml` workflow, the previous PR and manual upload configurations, and the retired CPU, CUDA, ROCm, and HPU nightly configurations. [GitHub documents the removal procedure](https://docs.github.com/en/code-security/how-tos/manage-security-alerts/manage-code-scanning-alerts/resolve-alerts#removing-stale-configurations-and-alerts-from-a-branch).
+
 ## Components
 
 The main component of this arrangement are the following.
@@ -167,7 +175,8 @@ There are two main possibilities to trigger a nightly test job.
 
 Every PR that touches content published on [llm-d.ai](https://llm-d.ai) gets a preview of the site built with that PR's content. That means `docs/**`, `guides/**`, and the community pages mirrored from the repo root (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `SIGS.md`). Two workflows split the work:
 
-* [`ci-site-preview.yaml`](ci-site-preview.yaml) ("CI Site Preview") runs on `pull_request`. It checks out the PR (merged into `main`) and [`llm-d/llm-d.github.io`](https://github.com/llm-d/llm-d.github.io)@`main`. It then runs the site's normal build against the PR checkout: `npm ci`, `make llmd-site`, `LLMD_REPO=<pr checkout> ./bin/llmd-site sync main` and `./bin/llmd-site build`. The static site is uploaded as the `site-preview` artifact (kept 7 days), together with a small `site-preview-meta` artifact holding the PR number and head SHA. The run's job summary explains how to view the artifact.
+* [`ci-site-preview.yaml`](ci-site-preview.yaml) ("CI Site Preview") runs on `pull_request`. It checks out the PR (merged into `main`) and [`llm-d/llm-d.github.io`](https://github.com/llm-d/llm-d.github.io)@`main`. It then runs the site's normal build against the PR checkout: `npm ci`, `make llmd-site`, `LLMD_REPO=<pr checkout> ./bin/llmd-site sync main` and `./bin/llmd-site build`.
+  The static site is uploaded as the `site-preview` artifact (kept 7 days), together with a small `site-preview-meta` artifact holding the PR number and head SHA. The run's job summary explains how to view the artifact.
 * [`site-preview-deploy.yaml`](site-preview-deploy.yaml) runs on `workflow_run` after a successful "CI Site Preview" run for a PR. It publishes the artifact to Netlify when configured. It also keeps one sticky comment on the PR, updated on every push, that links to the preview, or to the artifact when Netlify is not configured.
 
 PR content shows up under the **dev** docs version (`/docs/dev/...`), the same place `main` is published. "Edit this page" and source links point at `llm-d/llm-d@main`.
@@ -209,3 +218,7 @@ npx serve build    # then open http://localhost:3000/docs/dev
 ```
 
 To view a CI preview, download the `site-preview` artifact from the run, unzip it into `build/`, and serve it the same way. `python3 -m http.server -d build` also works, but only for URLs ending in `.html`.
+
+## Area and `docs-only` labeling
+
+Pull requests and issues are labeled automatically by path ([`pr-area-labeler.yaml`](pr-area-labeler.yaml)), from `/area <name>` directives and Issue Form fields ([`pr-area-labeler.yaml`](pr-area-labeler.yaml) and [`issue-area-label.yaml`](issue-area-label.yaml)), and via `/area <name>` comment commands ([`prow-github.yaml`](prow-github.yaml)). See [`.github/area_taxonomy.md`](../area_taxonomy.md) for the full `area/*` and `docs-only` taxonomy.
