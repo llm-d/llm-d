@@ -434,6 +434,18 @@ def test_empty_bash_fence_between_markers_is_filled():
     assert "echo common" in rendered
 
 
+def test_empty_bash_fence_followed_by_skip_wrapped_fence():
+    # The optional fence body must be lazy: with an empty fence followed by a
+    # second, CI-skip-wrapped fence, a greedy match runs from the first fence
+    # into the second and leaves "bash\n..." behind as an invalid body.
+    body = (
+        "```bash\n```\n"
+        "<!-- llm-d-cicd:skip start -->\n```bash\necho skipped\n```\n"
+        "<!-- llm-d-cicd:skip end -->\n"
+    )
+    assert guide._is_valid_body(body)
+
+
 # --------------------------------------------------------------------------
 # set-branch
 # --------------------------------------------------------------------------
