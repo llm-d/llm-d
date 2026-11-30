@@ -42,6 +42,7 @@ This guide includes configurations for the following accelerator and model serve
 >
 > - **Block size.** vLLM `--block-size` and SGLang `--page-size` are `64`, matching the `precise-prefix-cache-producer`'s `tokenProcessorConfig.blockSizeTokens`; change them together. **TPU v6e** is the exception: `--block-size=64` runs out of SMEM on Torch TPU, so the `tpu/v6` overlay sets `--block-size=256` and [`router/tpu-v6e.values.yaml`](router/tpu-v6e.values.yaml) sets `blockSizeTokens: 256` to match.
 > - **Model.** The `token-producer` `modelName` in the [vLLM](router/precise-prefix-cache-routing.values.yaml) and [SGLang](router/precise-prefix-cache-routing.sglang.values.yaml) router values is `Qwen/Qwen3-32B`. On an accelerator that serves another model (e.g. Intel XPU's `Qwen/Qwen3-0.6B` or CPU's `meta-llama/Llama-3.2-3B-Instruct`), set it to `MODEL` in the values file you're deploying before installing the router: with vLLM the render call lands on the model servers themselves, so a mismatch is rejected outright rather than silently scoring against the wrong tokenizer.
+>   With SGLang on Intel XPU, [`router/xpu-sglang.values.yaml`](router/xpu-sglang.values.yaml) already sets it.
 
 For wide-EP LWS deployments (multi-port DP model servers), use the precise prefix-cache routing mode in the [GLM-5.2 guide](../models/glm-5-2/README.md#installation-instructions) instead of the manifests here.
 
@@ -166,8 +167,8 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.val
 ```
 
 </details>
-<details data-when="ACCELERATOR_TYPE=gpu;MODEL_SERVER=sglang">
-<summary><b>NVIDIA GPU · SGLang</b></summary>
+<details data-when="ACCELERATOR_TYPE=gpu,cpu;MODEL_SERVER=sglang">
+<summary><b>NVIDIA GPU / CPU · SGLang</b></summary>
 
 <!-- llm-d-cicd:skip start -->
 ```bash
@@ -559,7 +560,7 @@ If the requests are spread evenly and hit rates stay near zero, the router is no
 ## How It Works
 
 1. **Model server pods publish KV-cache events** — each pod (vLLM or SGLang) runs with `--kv-events-config '{...,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@<model>"}'` and `KV_EVENTS_ENDPOINT=tcp://*:5556`, binding its own ZMQ socket. On every KV block allocation/eviction, the server emits a ZMQ message.
-   Every vLLM overlay and the NVIDIA GPU SGLang overlays additionally bind a ZMQ ROUTER socket on port 5559 (`KV_EVENTS_REPLAY_ENDPOINT`, passed as `replay_endpoint` in `--kv-events-config`) and retains the last 10,000 event batches in an in-memory replay buffer for index recovery.
+   Every vLLM overlay and the NVIDIA GPU and CPU SGLang overlays additionally bind a ZMQ ROUTER socket on port 5559 (`KV_EVENTS_REPLAY_ENDPOINT`, passed as `replay_endpoint` in `--kv-events-config`) and retains the last 10,000 event batches in an in-memory replay buffer for index recovery.
 2. **Router subscribes per pod** — pod discovery (`kvEventsConfig.discoverPods: true`) registers the `precise-prefix-cache-producer` as an extractor on the data-layer `endpoint-notification-source`, so each router replica installs a ZMQ subscriber per model server pod independently. See [Index recovery](#index-recovery) for how a router that starts against warm model servers rebuilds the index.
 3. **Router indexes only prefix-shaped cache groups** — vLLM tags each event with its cache group. The router indexes stores from full-attention groups (`full_attention`, `mla_attention`, `sink_full_attention`) whose hashes cover a contiguous token span, and skips groups such as sliding-window
    attention whose blocks do not form a prefix. Hybrid-attention models therefore index correctly instead of reporting false prefix residency; skipped events are counted in `llm_d_epp_kv_cache_events_stores_skipped_total{cache_kind,reason}`. The models in this guide use full attention only, so nothing
@@ -582,7 +583,7 @@ After a router restart, expect the router logs to show `Requesting proactive rep
 On a fleet whose shared prefixes are older than the replay window, the index can therefore stay partial until those prefixes are evicted, not just until live traffic arrives. The model servers keep their caches throughout: recovery never requires restarting vLLM.
 
 SGLang serves replay the same way: `replay_endpoint` in its `--kv-events-config` binds the ROUTER socket, and its publisher keeps the last 10,000 event batches by default (`buffer_steps`). Its router values set the same `replaySocketPort: 5559`.
-The Intel XPU image is built from SGLang v0.5.20, whose replay replies leave out the topic frame that the router expects, so its overlay does not bind the replay socket.
+The NVIDIA GPU and CPU overlays run SGLang v0.5.22 (`v0.5.22` and `v0.5.22-xeon`), whose replay replies carry the topic frame the router expects. The Intel XPU image is built from SGLang v0.5.20, whose replay replies leave that frame out, so its overlay does not bind the replay socket.
 On Intel XPU the router install layers [`router/xpu-sglang.values.yaml`](router/xpu-sglang.values.yaml) on top of the SGLang values: it leaves `replaySocketPort` unset, so those pods are indexed from live events only, and sets `modelName` to the overlay's `Qwen/Qwen3-0.6B`.
 
 ## Optional Configuration
@@ -627,7 +628,7 @@ endpoint and the KV-index lookups (`index_lookup` and related spans). Spans for 
 
 This section collects what an operator needs to run this guide beyond a demo. The settings it refers to are explained in the sections above.
 
-- **Supported path.** vLLM 0.30 on NVIDIA GPU is the reference: it is validated nightly. Every vLLM overlay and the NVIDIA GPU SGLang overlays enable index recovery through replay. AMD GPU and Intel XPU are validated nightly; TPU v5p is validated on vLLM 0.29, where Responses requests use the legacy render path. See [Supported Accelerators and Model Servers](#supported-accelerators-and-model-servers) and [Supported APIs](#supported-apis).
+- **Supported path.** vLLM 0.30 on NVIDIA GPU is the reference: it is validated nightly. Every vLLM overlay and the NVIDIA GPU and CPU SGLang overlays enable index recovery through replay. AMD GPU and Intel XPU are validated nightly; TPU v5p is validated on vLLM 0.29, where Responses requests use the legacy render path. See [Supported Accelerators and Model Servers](#supported-accelerators-and-model-servers) and [Supported APIs](#supported-apis).
 - **Router replicas.** Run one router replica (see the note under [Supported Accelerators and Model Servers](#supported-accelerators-and-model-servers)). A router restart therefore routes from a partial index until replay completes and, on a warm fleet, until prefixes stored before the replay window are evicted and stored again (see [Index recovery](#index-recovery)).
 - **Metrics to watch.** Alert when a pod's `llm_d_epp_kv_cache_events_messages_received_total` rate is zero while it serves traffic (this catches a pod that is up but publishes on the wrong port or topic, which `active_subscribers` does not, since it counts subscribers that are still retrying), when
   `llm_d_epp_kv_cache_events_zmq_errors_total` rises for a pod, and when `llm_d_epp_kv_cache_events_pool_queue_depth` keeps growing. `active_subscribers` is not a health check: the router creates exactly one subscriber per pod `podLabelSelector` matches, so it equals that count by construction and a
@@ -635,7 +636,7 @@ This section collects what an operator needs to run this guide beyond a demo. Th
 - **Render.** Every request is rendered before it is routed, so a failed render routes it without cache information and a slow one adds to its TTFT. One attempt could otherwise use the request's whole render budget (`vllm.timeout`, 5 s by default; `vllm.mmTimeout`, 30 s, for chat, Messages and
   Responses) and leave no time for the retry on another endpoint, so this guide caps each attempt with `vllm.endpointDiscovery.attemptTimeout: 2s`; raise it for multimodal prompts. Watch `llm_d_epp_token_producer_render_failures_total` and `llm_d_epp_token_producer_render_duration_seconds` (see the
   [router metric reference](../../docs/operations/observability/router-metrics.md)).
-- **Recovery.** If a pod's events stop reaching the router (its `messages_received_total` rate is zero, or its ZMQ errors keep rising), check that the pod exposes port `5556` (and `5559` on vLLM) and that its `--kv-events-config` topic matches `kvEventsConfig.topicFilter`. Restarting the router
+- **Recovery.** If a pod's events stop reaching the router (its `messages_received_total` rate is zero, or its ZMQ errors keep rising), check that the pod exposes ports `5556` and `5559` (only `5556` on Intel XPU SGLang) and that its `--kv-events-config` topic matches `kvEventsConfig.topicFilter`. Restarting the router
   (`kubectl rollout restart -n ${NAMESPACE} deploy/${GUIDE_NAME}-epp`) re-subscribes to every pod without restarting the model servers, but it drops the index for every pod and rebuilds only each pod's replay window (see [Index recovery](#index-recovery)). On a warm fleet that can cost more routing
   quality than one broken stream, so fix the pod's configuration first and restart the router only when the index is broadly wrong. The experimental [snapshot option](#optional-configuration) is meant to make such a restart keep full coverage. If render calls fail, re-run the [render
   check](#2-check-rendering).

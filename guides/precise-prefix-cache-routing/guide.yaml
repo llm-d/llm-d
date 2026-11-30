@@ -114,7 +114,7 @@ deploy:
         # Paths to values files
         export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
         export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
-    - when: {MODEL_SERVER: [sglang], ACCELERATOR_TYPE: [gpu]}
+    - when: {MODEL_SERVER: [sglang], ACCELERATOR_TYPE: [gpu, cpu]}
       run: |
         # Paths to values files
         export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
