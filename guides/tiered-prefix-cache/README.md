@@ -473,7 +473,26 @@ done
 </details>
 <!-- tabs:end -->
 
-**Run the offloading assertions for your configuration.** [`verify.py`](verify.py) sends controlled cold/warm requests directly to every eligible model-server pod. It checks pod health and stability, the deployed engine and connector, the served model, successful inference, and identical deterministic output. The actual tokenized prompt contains at least 1024 tokens and four cache chunks/pages and must fit the server's context limit.
+**Assert native offload storage.** For vLLM native on NVIDIA GPU, AMD GPU, and Intel XPU, require the total offloaded bytes across model pods to be positive after the shared-prefix burst. This check also runs during nightly Standup.
+
+<!-- guide:verify.tests.offload_gate start -->
+```bash
+# only when MODEL_SERVER=vllm and CONNECTOR=native and ACCELERATOR_TYPE=gpu or amd or xpu:
+# Gate: the native OffloadingConnector writes every computed block to
+# the offload tier, so after the burst above the bytes stored, summed
+# over all model server pods, must be above zero.
+STORED=0
+for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].metadata.name}'); do
+  STORED=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
+    | awk -v s="${STORED}" '/^vllm:kv_offload_store_bytes_total/ {s += $NF} END {print s + 0}')
+done
+echo "vllm:kv_offload_store_bytes_total (all pods): ${STORED}"
+awk -v s="${STORED}" 'BEGIN {exit !(s > 0)}' \
+  || { echo "no KV-cache blocks were written to the offload tier: the connector is not active" >&2; false; }
+```
+<!-- guide:verify.tests.offload_gate end -->
+
+**Optionally run the controlled offloading probe for your configuration.** [`verify.py`](verify.py) sends controlled cold/warm requests directly to every eligible model-server pod. It checks pod health and stability, the deployed engine and connector, the served model, successful inference, and identical deterministic output. The actual tokenized prompt contains at least 1024 tokens and four cache chunks/pages and must fit the server's context limit.
 
 The checks use the selected `MODEL_SERVER`, `CONNECTOR`, and `VARIANT`, independently of the accelerator:
 
@@ -488,7 +507,7 @@ For LMCache, the probe reads the effective chunk size from the installed adapter
 
 For `VARIANT=fs`, native and LMCache deployments must mount a Bound offload PVC at `/mnt/files-storage`. The probe checks the connector's filesystem configuration: native's secondary storage path, LMCache's disk tier, SGLang's file backend, or MooncakeStore's standalone Client pool. MooncakeStore uses its external Client pool instead of a model-pod PVC.
 
-<!-- guide:verify.tests.offload_gate start -->
+<!-- guide:verify.tests.offload_probe start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
 # Check every model pod directly with the guide's verifier.
@@ -499,11 +518,11 @@ python3 "${REPO_ROOT}/guides/${GUIDE_NAME}/verify.py" \
 LLMD_TIERED_PREFIX_CACHE_VALIDATED=1
 ```
 <!-- llm-d-cicd:skip end -->
-<!-- guide:verify.tests.offload_gate end -->
+<!-- guide:verify.tests.offload_probe end -->
 
-Nightly workflows opt in after Standup and before the benchmark with `e2e_validate_args: '--extra-validate tiered-prefix-cache'`. The wrapper reads the nightly's accelerator, backend, connector, and offloading-target settings; explicit command-line selections can override them. Currently the XPU native and LMCache nightlies opt in. Callers that omit `e2e_validate_args` skip this validation, and the README-parsing Standup also skips the gate.
+Nightly workflows opt in to the controlled probe after Standup and before the benchmark with `e2e_validate_args: '--extra-validate tiered-prefix-cache'`. The wrapper reads the nightly's accelerator, backend, connector, and offloading-target settings; explicit command-line selections can override them. Currently the XPU native and LMCache nightlies opt in. Callers that omit `e2e_validate_args` skip this probe. The original native counter gate above still runs during Standup on NVIDIA GPU, AMD GPU, and Intel XPU.
 
-The shared-prefix burst usually keeps its prefix in HBM. Under cache pressure, an evicted prefix requested again produces offload-tier hits (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`). The LMCache gate above uses distinct salts to exercise retrieval without requiring eviction.
+The shared-prefix burst usually keeps its prefix in HBM. Under cache pressure, an evicted prefix requested again produces offload-tier hits (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`). The LMCache probe above uses distinct salts to exercise retrieval without requiring eviction.
 
 For vLLM `native` with `VARIANT=fs` and at least two model server pods (Intel XPU runs one, so the check is skipped there), the shared tier makes a hit easy to provoke: **send a new prefix to one pod, then to a second pod** that has never seen it. The second pod loads the blocks the first one wrote to the filesystem, so its `vllm:external_prefix_cache_hits_total` is above zero:
 

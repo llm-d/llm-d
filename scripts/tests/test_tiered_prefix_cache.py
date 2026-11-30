@@ -497,16 +497,24 @@ def test_wrapper_fails_for_missing_or_failed_gate(wrapper_environment, settings,
 
 
 def test_standup_skips_controlled_gate_and_only_xpu_nightlies_opt_in():
-    result = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/guide.py"),
-                             "emit", str(GUIDE_DIR), "--context", "ci",
-                             "verify.tests.offload_gate"],
-                            capture_output=True, text=True, timeout=15, check=True)
-    assert "/verify.py" not in result.stdout
+    for accelerator in ("gpu", "amd", "xpu"):
+        result = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/guide.py"),
+                                 "emit", str(GUIDE_DIR), "--context", "ci",
+                                 "--var", f"ACCELERATOR_TYPE={accelerator}",
+                                 "--var", "MODEL_SERVER=vllm", "--var", "CONNECTOR=native",
+                                 "verify.tests.offload_gate", "verify.tests.offload_probe"],
+                                capture_output=True, text=True, timeout=15, check=True)
+        assert "vllm:kv_offload_store_bytes_total" in result.stdout
+        assert "/verify.py" not in result.stdout
     readme = (GUIDE_DIR / "README.md").read_text()
-    block = readme.split("<!-- guide:verify.tests.offload_gate start -->")[1].split(
+    gate = readme.split("<!-- guide:verify.tests.offload_gate start -->")[1].split(
         "<!-- guide:verify.tests.offload_gate end -->")[0]
-    assert "<!-- llm-d-cicd:skip start -->" in block
-    assert "<!-- llm-d-cicd:skip end -->" in block
+    assert "vllm:kv_offload_store_bytes_total" in gate
+    assert "<!-- llm-d-cicd:skip start -->" not in gate
+    probe = readme.split("<!-- guide:verify.tests.offload_probe start -->")[1].split(
+        "<!-- guide:verify.tests.offload_probe end -->")[0]
+    assert "<!-- llm-d-cicd:skip start -->" in probe
+    assert "<!-- llm-d-cicd:skip end -->" in probe
     callers = []
     for path in (REPO_ROOT / ".github/workflows").glob("nightly-e2e-tiered-prefix-cache-*.yaml"):
         workflow = yaml.safe_load(path.read_text())

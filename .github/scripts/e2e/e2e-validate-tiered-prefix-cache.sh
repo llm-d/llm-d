@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Run the deployed configuration's offloading gate from the guide YAML.
+# Run the deployed configuration's controlled offloading probe from the guide YAML.
 # Nightly callers opt in after Standup and before their benchmark workload.
 
 show_help() {
@@ -95,8 +95,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Initialize in the same Bash process as the emitted gate. An inherited value
-# must never turn a missing or when-filtered gate into a successful validation.
+# Initialize in the same Bash process as the emitted probe. An inherited value
+# must never turn a missing or when-filtered probe into a successful validation.
 # Leave time for process cleanup within the workflow's five-minute step limit.
 printf 'set -Eeuo pipefail\nLLMD_TIERED_PREFIX_CACHE_VALIDATED=0\nexport LLMD_TIERED_PREFIX_CACHE_DEADLINE=%s\n' \
   "$(( $(date +%s) + 270 ))" > "$VERIFY_SCRIPT"
@@ -107,8 +107,8 @@ GUIDE_VARS=()
 [[ -z "$CONNECTOR_SELECTION" ]] || GUIDE_VARS+=(--var "CONNECTOR=${CONNECTOR_SELECTION}")
 [[ -z "$TIER_SELECTION" ]] || GUIDE_VARS+=(--var "VARIANT=${TIER_SELECTION}")
 
-# The README-parsing Standup skips this gate in its "ci" context. Only this
-# explicitly selected validation context runs it.
+# Standup runs the original native counter gate and skips the controlled probe.
+# Emit only the probe here, in the explicitly selected validation context.
 python3 "${REPO_ROOT}/scripts/guide.py" emit "${REPO_ROOT}/guides/tiered-prefix-cache" \
   --context e2e-validation \
   --var "REPO_ROOT=${REPO_ROOT}" \
@@ -116,11 +116,11 @@ python3 "${REPO_ROOT}/scripts/guide.py" emit "${REPO_ROOT}/guides/tiered-prefix-
   --var "NAMESPACE=${NAMESPACE}" \
   --var "MODEL=${MODEL_ID}" \
   "${GUIDE_VARS[@]}" \
-  env verify.tests.offload_metrics verify.tests.offload_gate >> "$VERIFY_SCRIPT"
+  env verify.tests.offload_metrics verify.tests.offload_probe >> "$VERIFY_SCRIPT"
 
 cat <<'BASH' >> "$VERIFY_SCRIPT"
 [[ "${LLMD_TIERED_PREFIX_CACHE_VALIDATED}" == "1" ]] || {
-  echo "error: the tiered-prefix-cache gate did not complete; missing or filtered verification cannot pass" >&2
+  echo "error: the tiered-prefix-cache probe did not complete; missing or filtered verification cannot pass" >&2
   exit 1
 }
 BASH
