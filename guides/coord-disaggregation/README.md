@@ -861,8 +861,8 @@ images per request, a closed-loop concurrency ladder (50 → 300) can't tell the
 apart: throughput, TPOT, ITL and E2E latency agree within ~2% at every level, and
 p99 TTFT within 1–4%. Bursts of 160–280 requests with the same per-request shape give
 the Coordinator a ~10% mean/p99 TTFT edge only at the decode KV-capacity knee (N≈160),
-and nothing above it, where both decode pods queue regardless of routing. A 1 prefill
-+ 3 decode layout is prefill-bound. The Coordinator keeps the three decode pods visibly
+and nothing above it, where both decode pods queue regardless of routing. A
+1 prefill + 3 decode layout is prefill-bound. The Coordinator keeps the three decode pods visibly
 more even (running-request gap 2 vs. 6), but decode is never contended, so nothing
 improves and the extra per-phase Gateway hop costs 4–8% of TTFT.
 
