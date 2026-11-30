@@ -471,9 +471,8 @@ Metrics are organized by the subsystem that owns the logic. For detailed tables 
 
 The recommended monitoring stack is **Prometheus + Grafana**. A pre-built Grafana dashboard is available at [`guides/recipes/observability/grafana/dashboards/llm-d-router.json`](../../../guides/recipes/observability/grafana/dashboards/llm-d-router.json).
 
-Pre-configured alert rules are also available upstream, covering:
+Pre-configured alert rules for the router are described in [Configure Alerts](../../operations/observability/alerting.md), covering:
 
-- **High P99 latency** — triggers when P99 request latency exceeds 10 seconds
-- **High error rate** — triggers when the error rate exceeds 5%
-- **High queue size** — triggers when model server queue depth exceeds 50 requests
-- **High KV cache utilization** — triggers when KV cache utilization exceeds 90%
+- **Errors** — `EPPHighErrorRatio` (error ratio above 5%) and `EPPCriticalErrorRatio` (above 20%)
+- **Availability** — `EPPNoReadyEndpoints` (no routable endpoints in the pool) and `EPPMetricsAbsent` (no EPP metrics at all)
+- **EPP self-health** — `EPPDataLayerPollErrors`, `EPPDataLayerExtractErrors` and `EPPExtProcStreamErrors`
