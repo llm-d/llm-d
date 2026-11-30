@@ -1,6 +1,7 @@
 # Serve the Stateful OpenAI Responses API (Experimental)
 
-[![E2E (GKE GPU)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-agentic-api-gke-acc-gpu-vllm-x.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-agentic-api-gke-acc-gpu-vllm-x.yaml)
+[![E2E (GKE GPU vLLM)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-agentic-api-gke-acc-gpu-vllm-x.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-agentic-api-gke-acc-gpu-vllm-x.yaml)
+[![E2E (GKE GPU SGLang)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-agentic-api-gke-acc-gpu-sglang-x.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-agentic-api-gke-acc-gpu-sglang-x.yaml)
 
 ## Overview
 
@@ -38,7 +39,7 @@ This guide includes configurations for the following accelerator and model serve
 <!-- guide:support start -->
 | Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | SGLang | Notes |
 | --- | --- | --- | --- | --- | --- |
-| NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | 🟡 community | H100 80 GB reference · the Optimized Baseline model servers, 2 replicas × TP=2 (4 GPUs) · `INFRA_PROVIDER`: `base`, `gke` |
+| NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | H100 80 GB reference · the Optimized Baseline model servers, 2 replicas × TP=2 (4 GPUs) · `INFRA_PROVIDER`: `base`, `gke` |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -253,10 +254,12 @@ It needs only the Python 3 standard library, discovers the served model from `/v
 3. **Webhook mode & stateful tool loop `[3/4]`**: starts a local webhook listener, sends a request with a `function` tool, dispatches the resulting `function_call` to the listener, and returns the `function_call_output` via `previous_response_id`. This is the test that fails if the model server lacks the tool-calling flags, and it says so.
 4. **WebSocket mode `[4/4]`**: upgrades an RFC 6455 connection to `ws://<endpoint>/v1/responses`, sends a `response.create` frame and verifies streaming completion (pass `--skip-websocket` to explicitly skip this check when testing through an HTTP-only proxy).
 
-These steps run nightly on GKE with one model server replica:
+These steps run nightly on GKE with one model server replica for both engines:
 [`nightly-e2e-agentic-api-gke-acc-gpu-vllm-x.yaml`](../../.github/workflows/nightly-e2e-agentic-api-gke-acc-gpu-vllm-x.yaml)
-deploys this guide from its `guide.yaml` with
-[`scripts/nightly-deploy-gke.sh`](scripts/nightly-deploy-gke.sh) and then runs this section.
+and
+[`nightly-e2e-agentic-api-gke-acc-gpu-sglang-x.yaml`](../../.github/workflows/nightly-e2e-agentic-api-gke-acc-gpu-sglang-x.yaml)
+deploy this guide from its `guide.yaml` with
+[`scripts/nightly-deploy-gke.sh`](scripts/nightly-deploy-gke.sh) and then run this section.
 
 ## Add agentic-api to Another Guide
 

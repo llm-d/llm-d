@@ -22,7 +22,7 @@ support:
       providers:
         - {name: base, label: "Kubernetes (base)"}
         - {name: gke, label: "GKE"}
-      engines: {vllm: validated, sglang: community}
+      engines: {vllm: validated, sglang: validated}
 
 env:
   static:
