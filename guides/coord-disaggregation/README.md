@@ -14,7 +14,7 @@ phase runs.
 
 Each request runs through a configurable pipeline of steps:
 
-```
+```text
 replace-media-urls → render → conditional-decode → encode → prefill → decode
 ```
 
@@ -107,12 +107,12 @@ the extra per-phase hop shows up only in time to first token, as a single-digit
 millisecond gap, and never in time per output token or end-to-end request latency.
 Under concurrent load it disappears entirely:
 
-| Setting | TTFT (Coordinator vs. sidecar) | E2E latency / ITL |
-|---|---|---|
-| Single request, text (`gpt-oss-120b`, 1–1,000 input or 100–2,500 output tokens) | median 1.6–4.9% higher (at most 2.4ms) | within ±1.5% / ±0.7% |
-| Concurrent spikes, text (`DeepSeek-V2`, 50–500 concurrent) | 10–12% *lower* at ≤100 concurrent, tied above | tied, no consistent edge |
-| Prefill-bound multimodal (`Qwen3-VL-235B`, 1P/3D) | 4–8% higher | tied |
-| Decode-contended multimodal, closed loop (`Qwen3-VL-235B`, 2P/2D, 50–300 concurrent) | p99 within 1–4% | within ~2% |
+| Setting                                                                              | TTFT (Coordinator vs. sidecar)                | E2E latency / ITL        |
+| ------------------------------------------------------------------------------------ | --------------------------------------------- | ------------------------ |
+| Single request, text (`gpt-oss-120b`, 1–1,000 input or 100–2,500 output tokens)      | median 1.6–4.9% higher                        | within ±1.5% / ±0.7%     |
+| Concurrent spikes, text (`DeepSeek-V2`, 50–500 concurrent)                           | 10–12% *lower* at ≤100 concurrent, tied above | tied, no consistent edge |
+| Prefill-bound multimodal (`Qwen3-VL-235B`, 1P/3D)                                    | 4–8% higher                                   | tied                     |
+| Decode-contended multimodal, closed loop (`Qwen3-VL-235B`, 2P/2D, 50–300 concurrent) | p99 within 1–4%                               | within ~2%               |
 
 **The benefit is real but conditional.** When heavy-tailed multimodal requests arrive in
 bursts against KV-saturated decode pods, the Coordinator delivers 4–10% higher throughput
@@ -152,20 +152,20 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 
 ## Default Configuration
 
-| Parameter          | Value                                                              |
-| ------------------ | ------------------------------------------------------------------ |
-| Model              | [Qwen/Qwen3-VL-32B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-32B-Instruct) |
-| Roles              | encode, prefill, decode (one `DisaggregatedSet`, `slices: 1`)      |
+| Parameter          | Value                                                                             |
+| ------------------ | --------------------------------------------------------------------------------- |
+| Model              | [Qwen/Qwen3-VL-32B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-32B-Instruct)   |
+| Roles              | encode, prefill, decode (one `DisaggregatedSet`, `slices: 1`)                     |
 | Replicas per role  | encode: 2, prefill: 4, decode: 4, per slice (encode: 0 in the PD-only deployment) |
-| Tensor Parallelism | 2                                                                   |
-| GPUs per replica   | 2                                                                   |
-| Total GPUs         | 20                                                                  |
+| Tensor Parallelism | 2                                                                                 |
+| GPUs per replica   | 2                                                                                 |
+| Total GPUs         | 20                                                                                |
 
 ### Supported Hardware Backends
 
-| Backend           | Directory                | Notes                                            |
-| ------------------ | ------------------------- | ------------------------------------------------- |
-| NVIDIA GPU (vLLM) | `modelserver/gpu/vllm/`  | Default configuration (`base`, `coreweave`, and `gke` providers) |
+| Backend           | Directory               | Notes                                                            |
+| ----------------- | ----------------------- | ---------------------------------------------------------------- |
+| NVIDIA GPU (vLLM) | `modelserver/gpu/vllm/` | Default configuration (`base`, `coreweave`, and `gke` providers) |
 
 > [!NOTE]
 > Encoder-cache transfer between instances (the P2P NIXL mode of `--ec-transfer-config`,
@@ -385,7 +385,7 @@ kustomize build ${REPO_ROOT}/guides/${GUIDE_NAME}/${ROUTER_HTTPROUTE_OVERLAY}/ |
 >   InferencePool carrying the same 300s timeout, which is where GKE takes it from.
 
 <details>
-<summary><h4>3 separate EPPs (one per role)</h4></summary>
+<summary><b>3 separate EPPs (one per role)</b></summary>
 
 Three independent llm-d Router releases — one per role — each with its own EPP and
 InferencePool scoped to that role's pods. No profile-selection plugin needed: each
@@ -416,6 +416,7 @@ since the screener and the decider are Alpha.
 
 1. *Deploy the llm-d Routers*:
 
+<!-- llm-d-cicd:skip start -->
 ```bash
 export PROVIDER_NAME=istio # other: gke, na, agentgateway
 export ROUTER_RELEASES="${GUIDE_NAME}-encode ${GUIDE_NAME}-prefill ${GUIDE_NAME}-decode" # for Cleanup
@@ -430,6 +431,7 @@ for ROLE in encode prefill decode; do
       -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 done
 ```
+<!-- llm-d-cicd:skip end -->
 
 1. *Deploy the shared HTTPRoute*. Same reasoning as the single-EPP variant's
    `httpRoute.create: false` (each release disables its own auto-created HTTPRoute for
@@ -440,9 +442,11 @@ done
    `${GUIDE_NAME}-decode` — the InferencePool name matches the Helm release name). The
    same [!WARNING] about `x-llm-d-epp-profile` not being a trust boundary applies here too.
 
+<!-- llm-d-cicd:skip start -->
 ```bash
 kustomize build ${REPO_ROOT}/guides/${GUIDE_NAME}/${ROUTER_HTTPROUTE_OVERLAY}/ | envsubst | kubectl apply -n ${NAMESPACE} -f -
 ```
+<!-- llm-d-cicd:skip end -->
 
 > [!NOTE]
 > Same `base`/`gke` overlay split as the single-EPP variant's HTTPRoute, except the
@@ -555,11 +559,13 @@ an SSL-Bump-configured Squid), then trust its CA in the Coordinator with
 [`multimedia-downloader/patch-coordinator-ca.yaml`](multimedia-downloader/patch-coordinator-ca.yaml).
 This requires the Coordinator from step 3 to already be deployed:
 
+<!-- llm-d-cicd:skip start -->
 ```bash
 kubectl patch deployment llm-d-coordinator -n ${NAMESPACE} \
     --type=strategic --patch-file ${REPO_ROOT}/guides/${GUIDE_NAME}/multimedia-downloader/patch-coordinator-ca.yaml
 kubectl rollout restart deployment/llm-d-coordinator -n ${NAMESPACE}
 ```
+<!-- llm-d-cicd:skip end -->
 
 Without this step, `replace-media-urls` still works — it just fetches media directly
 instead of through a cache.
@@ -583,6 +589,16 @@ instead of through a cache.
   kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/coordinator/monitoring/gmp-podmonitoring.yaml
   ```
 
+* To scrape the vLLM model servers' metrics (`vllm:*`), apply one `PodMonitor` per role
+  (encode, prefill, decode), built from
+  [`modelserver/monitoring`](modelserver/monitoring/kustomization.yaml). They read Prometheus
+  Operator resources, so they apply to the OSS stack and OpenShift; this guide does not ship
+  Managed Prometheus `PodMonitoring` resources for the model servers.
+
+  ```bash
+  kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/monitoring
+  ```
+
 ## Verification
 
 ### 1. Get the IP of the Entrypoint
@@ -598,7 +614,7 @@ export PORT=80
 
 ```bash
 kubectl run curl-debug --rm -it \
-    --image=cfmanteiga/alpine-bash-curl-jq \
+    --image=${CURL_TEST_IMAGE} \
     --namespace="$NAMESPACE" \
     --env="IP=$IP" \
     --env="PORT=$PORT" \
@@ -617,7 +633,7 @@ curl -X POST http://${IP}:${PORT}/v1/completions \
     }' | jq
 ```
 
-This short text-only prompt takes the fast path described in [Conditional decode](#overview):
+This short text-only prompt takes the fast path described in [Deferred decoding](#overview):
 `conditional-decode` serves it on the chosen decode pod and `encode` and `prefill` never
 run. With the shipped `nonCachedTokens: 8192`, the gate serves any prompt shorter than
 8192 tokens directly, cached or not, so sending it twice shows no change. Check which path
@@ -707,9 +723,18 @@ What to expect, measured on the `coreweave` overlay (1 slice, encode 2 / prefill
 * **The render Service keeps serving**: it selects prefill pods by label, so it tracks whichever revision is Ready and never empties while at least one prefill pod is up.
 
 > [!NOTE]
-> Across a rollout, pairing an `encode` or `prefill` pod of one revision with a `decode` pod of another risks a failed encoder-cache or KV transfer between mismatched engine versions. The single-EPP topology pins every phase of a request to one revision: the Coordinator tags each phase call with `x-llm-d-disagg-revision` and gives an image's parallel encode subrequests a shared `x-llm-d-revision-decision-id`, and the `disaggregatedset-rollout-screener` in [`router/coord-disaggregation.values.yaml`](router/coord-disaggregation.values.yaml) acts on them (scoped to the shared `llm-d.ai/guide` label, so it sees all three roles; `disableCoordination` left unset so the encode fan-out resolves to one revision).
+> Across a rollout, pairing an `encode` or `prefill` pod of one revision with a `decode` pod of another risks a failed encoder-cache or KV transfer between mismatched engine versions.
+> The single-EPP topology pins every phase of a request to one revision: the Coordinator tags each phase call with `x-llm-d-disagg-revision` and gives an image's parallel encode subrequests a shared `x-llm-d-revision-decision-id`, and the `disaggregatedset-rollout-screener` in [`router/coord-disaggregation.values.yaml`](router/coord-disaggregation.values.yaml) acts on them (scoped to the shared `llm-d.ai/guide` label, so it sees all three roles;
+> `disableCoordination` left unset so the encode fan-out resolves to one revision).
 >
-> The 3-EPP topology carries the screener in all three per-role values files. The screener does not read the InferencePool: it watches Pods through the manager cache and keeps the ones matching its own `scope.labelSelector`, so a role-scoped EPP still sees every role of the set, and its local coordination covers the encode fan-out. One case differs from the single EPP: a request that cascades after a `412` from the conditional-decode probe carries no `x-llm-d-disagg-revision` (the EPP stamps it only once an upstream endpoint responds). The single EPP reuses the revision it stored under the Coordinator's per-request `x-llm-d-revision-decision-id`; three EPP processes do not share that memory. So all three screeners key the revision choice on the same `x-session-id` header, which resolves one session to one revision on every EPP while they see the same eligible revisions and shares (each EPP derives the shares from its own Pod events, so two can briefly disagree during a rollout step; [llm-d-router#3931](https://github.com/llm-d/llm-d-router/issues/3931) carries the probe's revision across the 412 instead). A request without the header draws at random on encode or prefill. Later phases follow the stamped revision either way. See [Safe Rollouts with DisaggregatedSet](../../docs/operations/disaggregation/safe-rollouts.md#step-1-keep-pd-pairs-inside-one-revision).
+> The 3-EPP topology carries the screener in all three per-role values files.
+> The screener does not read the InferencePool: it watches Pods through the manager cache and keeps the ones matching its own `scope.labelSelector`, so a role-scoped EPP still sees every role of the set, and its local coordination covers the encode fan-out.
+> One case differs from the single EPP: a request that cascades after a `412` from the conditional-decode probe carries no `x-llm-d-disagg-revision` (the EPP stamps it only once an upstream endpoint responds).
+> The single EPP reuses the revision it stored under the Coordinator's per-request `x-llm-d-revision-decision-id`; three EPP processes do not share that memory.
+> So all three screeners key the revision choice on the same `x-session-id` header, which resolves one session to one revision on every EPP while they see the same eligible revisions and shares (each EPP derives the shares from its own Pod events, so two can briefly disagree during a rollout step; [llm-d-router#3931](https://github.com/llm-d/llm-d-router/issues/3931) carries the probe's revision across the 412 instead).
+> A request without the header draws at random on encode or prefill.
+> Later phases follow the stamped revision either way.
+> See [Safe Rollouts with DisaggregatedSet](../../docs/operations/disaggregation/safe-rollouts.md#step-1-keep-pd-pairs-inside-one-revision).
 
 ## Benchmark
 
@@ -756,8 +781,8 @@ nodes on both arms to keep node variance out of the comparison.
   identical nodes on both architectures to isolate architecture from node variance):
 
   <p float="left">
-    <img src="benchmark-results/inconcurrent_var_prompt_always_disaggr_pinned/ttft_distribution.png" alt="Varying input length: TTFT distribution" width="45%" />
-    <img src="benchmark-results/inconcurrent_var_prompt_always_disaggr_pinned/request_latency_distribution.png" alt="Varying input length: request latency distribution" width="45%" />
+    <img alt="ttft distribution" src="benchmark-results/inconcurrent_var_prompt_always_disaggr_pinned/ttft_distribution.png" width="45%" />
+    <img alt="request latency distribution" src="benchmark-results/inconcurrent_var_prompt_always_disaggr_pinned/request_latency_distribution.png" width="45%" />
   </p>
 
   Median TTFT is 1.8–4.8% higher with the Coordinator at all four prompt lengths
@@ -768,8 +793,8 @@ nodes on both arms to keep node variance out of the comparison.
   (100, 500, 1,000, 2,500 output tokens; fixed 250-token input; same node-pinning):
 
   <p float="left">
-    <img src="benchmark-results/inconcurrent_var_output_always_disaggr_pinned/ttft_distribution.png" alt="Varying output length: TTFT distribution" width="45%" />
-    <img src="benchmark-results/inconcurrent_var_output_always_disaggr_pinned/request_latency_distribution.png" alt="Varying output length: request latency distribution" width="45%" />
+    <img alt="ttft distribution" src="benchmark-results/inconcurrent_var_output_always_disaggr_pinned/ttft_distribution.png" width="45%" />
+    <img alt="request latency distribution" src="benchmark-results/inconcurrent_var_output_always_disaggr_pinned/request_latency_distribution.png" width="45%" />
   </p>
 
   Median TTFT is 1.6-4.9% higher with the Coordinator; median request latency is
@@ -787,8 +812,8 @@ nodes on both arms to keep node variance out of the comparison.
   stages from 50 to 500; every stage hit 100% success on both sides.
 
   <p float="left">
-    <img src="benchmark-results/6Dx4GPU_4Px8GPU_DeepSeek-V2_concurrent/ttft_distribution.png" alt="Concurrent stress spikes: TTFT distribution" width="45%" />
-    <img src="benchmark-results/6Dx4GPU_4Px8GPU_DeepSeek-V2_concurrent/request_latency_distribution.png" alt="Concurrent stress spikes: request latency distribution" width="45%" />
+    <img alt="ttft distribution" src="benchmark-results/6Dx4GPU_4Px8GPU_DeepSeek-V2_concurrent/ttft_distribution.png" width="45%" />
+    <img alt="request latency distribution" src="benchmark-results/6Dx4GPU_4Px8GPU_DeepSeek-V2_concurrent/request_latency_distribution.png" width="45%" />
   </p>
 
   At the two lowest concurrency stages the Coordinator is ahead on both metrics that
@@ -848,18 +873,18 @@ release the requests in bursts of 300 / 360 / 420, so the two decode pods run at
 125–145 concurrent requests and 85–100% KV. Means of two repeats per level
 (sidecar / Coordinator):
 
-| Burst size | Throughput (req/s) | Mean E2E (s) | Mean TTFT (s) | P99 TTFT (s) | Mean TPOT (ms) |
-|---|---|---|---|---|---|
-| 300 | 0.93 / **1.03** | 137 / **124** | 45.9 / **41.8** | 92 / **90** | 44.0 / 44.6 |
-| 360 | 1.01 / **1.06** | 150 / **143** | 55.0 / **52.6** | 115 / **106** | 46.1 / 46.6 |
-| 420 | 1.05 / **1.15** | 171 / **154** | 64.1 / **61.1** | 147 / **124** | 52.1 / **45.7** |
+| Burst size | Throughput (req/s) | Mean E2E (s)  | Mean TTFT (s)   | P99 TTFT (s)  | Mean TPOT (ms)  |
+| ---------- | ------------------ | ------------- | --------------- | ------------- | --------------- |
+| 300        | 0.93 / **1.03**    | 137 / **124** | 45.9 / **41.8** | 92 / **90**   | 44.0 / 44.6     |
+| 360        | 1.01 / **1.06**    | 150 / **143** | 55.0 / **52.6** | 115 / **106** | 46.1 / 46.6     |
+| 420        | 1.05 / **1.15**    | 171 / **154** | 64.1 / **61.1** | 147 / **124** | 52.1 / **45.7** |
 
 <p float="left">
-  <img src="benchmark-results/2Px8GPU_2Dx8GPU_Qwen3-VL-235B-A22B_burst/2p2d_throughput.png" alt="2P/2D burst: throughput" width="45%" />
-  <img src="benchmark-results/2Px8GPU_2Dx8GPU_Qwen3-VL-235B-A22B_burst/2p2d_latency.png" alt="2P/2D burst: latency" width="45%" />
+  <img alt="2p2d throughput" src="benchmark-results/2Px8GPU_2Dx8GPU_Qwen3-VL-235B-A22B_burst/2p2d_throughput.png" width="45%" />
+  <img alt="2p2d latency" src="benchmark-results/2Px8GPU_2Dx8GPU_Qwen3-VL-235B-A22B_burst/2p2d_latency.png" width="45%" />
 </p>
 <p float="left">
-  <img src="benchmark-results/2Px8GPU_2Dx8GPU_Qwen3-VL-235B-A22B_burst/2p2d_decode_imbalance.png" alt="2P/2D burst: per-pod decode imbalance" width="60%" />
+  <img alt="2p2d decode imbalance" src="benchmark-results/2Px8GPU_2Dx8GPU_Qwen3-VL-235B-A22B_burst/2p2d_decode_imbalance.png" width="60%" />
 </p>
 
 Throughput is 4–10% higher and mean E2E latency 5–10% lower at every burst size. At 420
@@ -927,6 +952,7 @@ kustomize build ${REPO_ROOT}/guides/${GUIDE_NAME}/${ROUTER_HTTPROUTE_OVERLAY}/ |
 
 kustomize build ${REPO_ROOT}/guides/${GUIDE_NAME}/coordinator/${COORDINATOR_OVERLAY}/ | envsubst | kubectl delete -n ${NAMESPACE} --ignore-not-found -f -
 kubectl delete -n ${NAMESPACE} --ignore-not-found -k ${REPO_ROOT}/guides/${GUIDE_NAME}/coordinator/monitoring
+kubectl delete -n ${NAMESPACE} --ignore-not-found -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/monitoring
 kubectl delete -n ${NAMESPACE} --ignore-not-found -f ${REPO_ROOT}/guides/${GUIDE_NAME}/coordinator/monitoring/gmp-podmonitoring.yaml # GKE Managed Prometheus only
 
 kubectl delete -n ${NAMESPACE} --ignore-not-found -k ${REPO_ROOT}/guides/${GUIDE_NAME}/render/
