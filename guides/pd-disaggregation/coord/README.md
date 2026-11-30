@@ -2,11 +2,6 @@
 
 ## Overview
 
-> [!WARNING]
-> This is an **experimental architecture**. It is less mature and less tested than
-> [P/D disaggregation with the routing sidecar](../sidecar/README.md), and may change in
-> upcoming releases.
-
 This guide deploys the same prefill and decode pools as the [sidecar guide](../sidecar/README.md), but drives the two phases differently. A standalone llm-d **Coordinator** receives each request and runs a `prefill → decode` pipeline over it. For each phase it calls the llm-d Router through a Kubernetes Gateway. The decode pod is therefore picked only after prefill has finished, based on the pool's state at that time, and the decode pods run no routing sidecar.
 
 One Endpoint Picker (EPP) and one `InferencePool` serve both phases. The Coordinator names the phase of each call in the `x-llm-d-epp-profile` header, and the EPP's `header-profile-handler` runs exactly that scheduling profile. The two profiles are the same as in the sidecar guide:
@@ -267,7 +262,7 @@ kubectl apply -n ${NAMESPACE} \
 ```
 <!-- guide:deploy.modelserver.standard[0] end -->
 
-[`modelserver/gpu/vllm/base`](modelserver/gpu/vllm/base/) applies [`../modelserver/gpu/vllm/common`](../modelserver/gpu/vllm/common/), and the `gke` overlay adds one GPU and RoCE NIC claim per rank and a node-local HuggingFace cache. The overlays enable tool calling and reasoning parsing with `--enable-auto-tool-choice --tool-call-parser=openai --reasoning-parser=openai_gptoss`.
+[`modelserver/gpu/vllm/base`](modelserver/gpu/vllm/base/) applies [`../modelserver/gpu/vllm/base`](../modelserver/gpu/vllm/base/), and the `gke` overlay adds one GPU and RoCE NIC claim per rank and a node-local HuggingFace cache. The overlays enable tool calling and reasoning parsing with `--enable-auto-tool-choice --tool-call-parser=openai --reasoning-parser=openai_gptoss`.
 
 </details>
 <details data-when="ACCELERATOR_TYPE=tpu/v7-dynamic-slice">
@@ -287,7 +282,7 @@ kubectl apply -n ${NAMESPACE} \
 > [!WARNING]
 > Not yet run end to end with the Coordinator: a run needs a full TPU7x `4x4x4` sub-block (64 chips), which llm-d CI does not have. The routing sidecar drives this overlay's `TPUConnectorHMA` with its `nixlv2` protocol, the same prefill-then-decode `kv_transfer_params` exchange as the Coordinator's `kv-nixl` connector.
 
-`ACCELERATOR_TYPE=tpu/v7-dynamic-slice` deploys `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` (`TP=8` per `2x2x1` sub-slice) as one `DisaggregatedSet` (`pd-disagg-tpu-vllm`) with a `prefill` and a `decode` role of one replica each, from [`../modelserver/tpu/v7-dynamic-slice/vllm/common`](../modelserver/tpu/v7-dynamic-slice/vllm/common/). Kueue Topology-Aware Scheduling places each role's LeaderWorkerSet group on a sub-slice that [GKE dynamic slicing](../../../docs/infrastructure/providers/gke/README.md#tpu-dynamic-slicing-on-gke) forms on demand. Pods are admitted once their `Slice` resources are `ACTIVE` (`kubectl get slices -n ${NAMESPACE}`). The overlay sets `--enable-auto-tool-choice --tool-call-parser=qwen3_xml` and no reasoning parser.
+`ACCELERATOR_TYPE=tpu/v7-dynamic-slice` deploys `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` (`TP=8` per `2x2x1` sub-slice) as one `DisaggregatedSet` (`pd-disagg-tpu-vllm`) with a `prefill` and a `decode` role of one replica each, from [`../modelserver/tpu/v7-dynamic-slice/vllm/base`](../modelserver/tpu/v7-dynamic-slice/vllm/base/). Kueue Topology-Aware Scheduling places each role's LeaderWorkerSet group on a sub-slice that [GKE dynamic slicing](../../../docs/infrastructure/providers/gke/README.md#tpu-dynamic-slicing-on-gke) forms on demand. Pods are admitted once their `Slice` resources are `ACTIVE` (`kubectl get slices -n ${NAMESPACE}`). The overlay sets `--enable-auto-tool-choice --tool-call-parser=qwen3_xml` and no reasoning parser.
 
 The router values keep the gpt-oss-120b H200 `peakPrefillThroughput`; calibrate it for this model with the [calibration guide](../../recipes/router/calibration/README.md) before performance work. For the requirements, xPyD tuning, and Kueue-specific settings, see the [sidecar guide's TPU7x dynamic-slice tab](../sidecar/README.md#2-deploy-the-model-server).
 

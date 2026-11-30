@@ -47,7 +47,7 @@ sections:
             title: With the Routing Sidecar
           - from: coord/README.md
             to: coordinator
-            title: With the Coordinator (Experimental)
+            title: With the Coordinator
       - dir: guides/wide-ep
         slug: wide-expert-parallelism
         title: Scale MoE Models with Wide Expert Parallelism

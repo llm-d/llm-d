@@ -303,7 +303,7 @@ For model sources, caching, and startup optimization, see the [Model Loading and
 <!-- guide:deploy.modelserver.standard[0] start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- guide:deploy.modelserver.standard[0] end -->
 
@@ -317,7 +317,7 @@ The GPU overlays enable tool calling and reasoning parsing with `--enable-auto-t
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.xpu[0] end -->
@@ -333,7 +333,7 @@ Its prefill liveness and readiness probes allow longer response times because `/
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.tpu[0] end -->
@@ -384,7 +384,7 @@ The TPU7x SGLang overlay serves `openai/gpt-oss-120b` and uses SGLang's gpt-oss 
 # One DisaggregatedSet; each role's LeaderWorkerSet group gets a 2x2x1 sub-slice, admitted by Kueue
 kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/docs/infrastructure/providers/gke/dynamic-slicing/kueue-localqueue.yaml
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.dynamic_slice[0] end -->
@@ -418,7 +418,7 @@ This overlay sets `--enable-auto-tool-choice --tool-call-parser=qwen3_xml`, the 
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.iluvatar[0] end -->
@@ -444,7 +444,7 @@ The `iluvatar` overlay runs vLLM on Iluvatar BI-V150 with `IluNixlConnector`, Il
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.metax[0] end -->
@@ -474,7 +474,7 @@ The `metax` overlay runs vLLM on MetaX C500X over `NixlConnector` and the llm-d 
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.biren[0] end -->
@@ -500,7 +500,7 @@ The `biren` overlay is a **1 Prefill + 1 Decode** compatibility configuration: e
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.npu[0] end -->
@@ -540,7 +540,7 @@ The Rebellions configuration serves [MiniMax-M2.7](https://huggingface.co/MiniMa
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.mthreads[0] end -->
@@ -753,7 +753,7 @@ To remove the deployed components:
 
 <!-- guide:cleanup.modelserver start -->
 ```bash
-kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}
+kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/sidecar/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}
 ```
 <!-- guide:cleanup.modelserver end -->
 

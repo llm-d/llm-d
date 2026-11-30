@@ -3,7 +3,7 @@ kind: Kustomization
 
 # Model servers on GKE TPU7x dynamic sub-slices (2x2x1): the prefill and decode
 # roles shared with the routing-sidecar guide
-# (guides/pd-disaggregation/modelserver/tpu/v7-dynamic-slice/vllm/common), with no
+# (guides/pd-disaggregation/modelserver/tpu/v7-dynamic-slice/vllm/base), with no
 # routing sidecar, so decode serves port 8000 directly. Each role's
 # LeaderWorkerSet is admitted by Kueue; see the cluster prerequisites in
 # docs/infrastructure/providers/gke/README.md#tpu-dynamic-slicing-on-gke.
@@ -12,7 +12,7 @@ kind: Kustomization
 # routing sidecar drives TPUConnectorHMA with its nixlv2 protocol, which is the
 # exchange the Coordinator's kv-nixl connector runs.
 resources:
-  - ../../../../../../modelserver/tpu/v7-dynamic-slice/vllm/common
+  - ../../../../../../modelserver/tpu/v7-dynamic-slice/vllm/base
 
 patches:
   # Label the pods with this guide's name, so the InferencePool of the
