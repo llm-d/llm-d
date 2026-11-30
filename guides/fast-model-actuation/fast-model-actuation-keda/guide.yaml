@@ -43,7 +43,7 @@ prerequisites:
         export BRANCH=main
         git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
   gaie:
-    - run: kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+    - run: $REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
   keda:
     - run: |
         # KEDA (or, on OpenShift, the Custom Metrics Autoscaler Operator) must be

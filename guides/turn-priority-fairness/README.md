@@ -243,11 +243,11 @@ source ${REPO_ROOT}/guides/env.sh
 
 <!-- guide:prerequisites.crds start -->
 ```bash
-# GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+# Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 
-# ROUTER_RELEASE_URL is automatically calculated from ROUTER_RELEASE_VERSION at ${REPO_ROOT}/guides/env.sh
-kubectl apply -f https://github.com/llm-d/llm-d-router/${ROUTER_RELEASE_URL}/manifests.yaml
+# Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh llm-d/llm-d-router ${ROUTER_RELEASE_VERSION} manifests.yaml
 ```
 <!-- guide:prerequisites.crds end -->
 

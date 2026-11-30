@@ -36,8 +36,8 @@ pinned):
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 source ${REPO_ROOT}/guides/env.sh   # or export GATEWAY_API_VERSION / GAIE_VERSION first to pin
 
-kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/${GATEWAY_API_URL}/standard-install.yaml"
-kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml"
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api ${GATEWAY_API_VERSION} standard-install.yaml
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 
 ## Verification
@@ -75,6 +75,6 @@ bash ${REPO_ROOT}/guides/recipes/gateway/install-gateway-crds.sh delete
 If you prefer to uninstall manually, with the same environment you installed with:
 
 ```bash
-kubectl delete -f "https://github.com/kubernetes-sigs/gateway-api/${GATEWAY_API_URL}/standard-install.yaml"
-kubectl delete -f "https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml"
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh --delete kubernetes-sigs/gateway-api ${GATEWAY_API_VERSION} standard-install.yaml
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh --delete kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```

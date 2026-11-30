@@ -102,11 +102,12 @@ emit() {
 }
 
 echo "=== Installing CRDs (GAIE InferencePool + llm-d.ai InferenceObjective) ==="
-# The apply commands come from guide.yaml, whose URLs resolve through
-# guides/env.sh (GAIE_URL / ROUTER_RELEASE_URL). Run with -x so the xtrace
-# records the resolved URLs the job fetched: a CRD fetch failure usually has
-# no llm-d commit in the blame window (an upstream release moved), and the
-# log is the only place the resolved tag survives.
+# The apply commands come from guide.yaml and fetch release manifests through
+# guides/recipes/apply-release-manifest.sh (GAIE_VERSION / ROUTER_RELEASE_VERSION
+# select the release). Run with -x so the xtrace records the resolved tags the
+# job fetched: a CRD fetch failure usually has no llm-d commit in the blame
+# window (an upstream release moved), and the log is the only place the
+# resolved tag survives.
 CRDS_SCRIPT="/tmp/${GUIDE_NAME}.ci.crds.sh"
 emit env prerequisites.crds > "${CRDS_SCRIPT}"
 # Retry transient GitHub/network failures; kubectl apply is idempotent.

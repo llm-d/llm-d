@@ -38,6 +38,8 @@ TOOLS INSTALLED:
     - kubectl (Kubernetes CLI)
     - helm (Helm package manager)
     - kustomize
+    - gh (GitHub CLI; only if missing — used to fetch release
+      manifests, see guides/recipes/apply-release-manifest.sh)
 
   Development tools (with --dev):
     - chart-testing (Helm chart testing tool)
@@ -189,6 +191,26 @@ if ! command -v kustomize &> /dev/null; then
   ARCHIVE="kustomize_${KUSTOMIZE_VERSION}_${OS}_${ARCH}.tar.gz"
   KUSTOMIZE_URL="https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/${ARCHIVE}"
   install_from_tarball "${KUSTOMIZE_URL}" "kustomize"
+fi
+
+########################################
+#  gh (GitHub CLI)
+########################################
+# Used by guides/recipes/apply-release-manifest.sh to fetch GitHub release
+# manifests (avoids 618 jwt:expired failures on releases/latest/download
+# redirects). Skipped when gh is already present (e.g. GitHub-hosted runners,
+# where it is preinstalled). Authentication comes from the GH_TOKEN env var
+# set by CI; no `gh auth login` is needed.
+if ! command -v gh &> /dev/null; then
+  GH_VERSION=$(curl -fsSL --retry 3 --retry-delay 5 https://api.github.com/repos/cli/cli/releases/latest \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+  if [[ -z "$GH_VERSION" ]]; then
+    echo "Could not resolve latest gh version; skipping gh install."
+  else
+    GH_ARCHIVE="gh_${GH_VERSION#v}_${OS}_${ARCH}.tar.gz"
+    GH_URL="https://github.com/cli/cli/releases/download/${GH_VERSION}/${GH_ARCHIVE}"
+    install_from_tarball "${GH_URL}" "gh_${GH_VERSION#v}/bin/gh" "gh"
+  fi
 fi
 
 ########################################

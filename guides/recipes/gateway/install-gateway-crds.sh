@@ -36,28 +36,22 @@ else
   exit 1
 fi
 
-# GitHub serves release assets at releases/latest/download/<asset> for the
-# floating latest release and releases/download/<tag>/<asset> for pinned tags.
-# "latest" arrives here whenever the caller has sourced guides/env.sh, which
-# exports GATEWAY_API_VERSION=latest by default.
-release_url() {
-  local version=$1
-  if [[ "$version" == "latest" ]]; then
-    echo "releases/latest/download"
-  else
-    echo "releases/download/${version}"
-  fi
-}
-
-KUBECTL_FLAGS=()
+# Release manifests are applied through the shared helper, which honors
+# GATEWAY_API_VERSION / GAIE_VERSION ("latest" or a pinned tag) and fetches
+# via the gh CLI with a curl fallback. Direct
+# `kubectl apply -f https://github.com/.../releases/latest/download/...` URLs
+# intermittently fail with status 618 ("jwt:expired"); see
+# https://github.com/orgs/community/discussions/169008
+HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/apply-release-manifest.sh"
+APPLY_FLAGS=()
 if [[ "$MODE" == "delete" ]]; then
-  KUBECTL_FLAGS=(--ignore-not-found)
+  APPLY_FLAGS=(--delete)
 fi
 
 GATEWAY_API_VERSION=${GATEWAY_API_VERSION:-"v1.6.2"}
 ### Base CRDs (standard GA APIs only)
 log_success "📜 Base CRDs: ${LOG_ACTION_NAME}..."
-kubectl "$MODE" "${KUBECTL_FLAGS[@]}" -f "https://github.com/kubernetes-sigs/gateway-api/$(release_url "$GATEWAY_API_VERSION")/standard-install.yaml"
+"${HELPER}" "${APPLY_FLAGS[@]}" kubernetes-sigs/gateway-api "$GATEWAY_API_VERSION" standard-install.yaml
 
 
 # guides/env.sh exports the short-form GAIE_VERSION; honor it when the long
@@ -65,4 +59,4 @@ kubectl "$MODE" "${KUBECTL_FLAGS[@]}" -f "https://github.com/kubernetes-sigs/gat
 GATEWAY_API_INFERENCE_EXTENSION_VERSION=${GATEWAY_API_INFERENCE_EXTENSION_VERSION:-${GAIE_VERSION:-"v1.6.2"}}
 ### GAIE CRDs
 log_success "🚪 GAIE CRDs: ${LOG_ACTION_NAME}..."
-kubectl "$MODE" "${KUBECTL_FLAGS[@]}" -f "https://github.com/kubernetes-sigs/gateway-api-inference-extension/$(release_url "$GATEWAY_API_INFERENCE_EXTENSION_VERSION")/v1-manifests.yaml"
+"${HELPER}" "${APPLY_FLAGS[@]}" kubernetes-sigs/gateway-api-inference-extension "$GATEWAY_API_INFERENCE_EXTENSION_VERSION" v1-manifests.yaml

@@ -36,8 +36,8 @@ This guide shows how to deploy llm-d with
 On GKE versions earlier than `1.34.0-gke.1626000`, install the Inference Extension CRDs:
 
 ```bash
-# GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+# Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
+$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 
 Verify the APIs are available:
