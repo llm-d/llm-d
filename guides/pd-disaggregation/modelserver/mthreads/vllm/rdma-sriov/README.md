@@ -53,7 +53,7 @@ The VF networks are a cluster prerequisite and are not part of the kustomization
 so create them first:
 
 ```bash
-kubectl apply -f ${REPO_ROOT}/guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/examples/network-attachment-definitions.yaml
+kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/examples/network-attachment-definitions.yaml
 ```
 
 Deploy the router next, as in the [P/D guide](../../../../README.md#1-deploy-the-llm-d-router),
