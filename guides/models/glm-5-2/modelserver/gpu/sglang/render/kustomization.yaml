@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Dedicated render (tokenizer) pool for precise routing with the SGLang
+# modelserver: SGLang serves no vLLM /v1/*/render endpoints, so the EPP
+# token-producer tokenizes through this GPU-less `vllm launch render`
+# Deployment instead. (The guide-level ../render/ Service fronts vLLM prefill
+# pods and cannot be reused for SGLang.) Pattern taken from the
+# precise-prefix-cache-routing guide's render/standalone.
+resources:
+  - deployment.yaml
+  - service.yaml
+
+components:
+  - ../../../../../../recipes/modelserver/components/images/cpu-vllm/release
+
+# NOTE: no llm-d.ai labels here, and none on pod templates or selectors. If
+# the render pods carried llm-d.ai/guide (the InferencePool model-server
+# selector), the EPP would treat them as routable model servers and try to
+# ZMQ-subscribe to their (nonexistent) :5557 KV-event socket.

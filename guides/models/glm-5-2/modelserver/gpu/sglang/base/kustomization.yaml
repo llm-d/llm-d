@@ -18,13 +18,19 @@ components:
   # handler so far.
   - ../../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
 
-# Pin SGLang v0.5.23-cu130 by digest: includes per-rank Rust listeners with
-# native chat-template rendering (sglang-processor), /flush_cache, busy-scheduler
-# /health fixes, and reduced DeepEP v2 graph memory.
+# Pin SGLang v1.0.0-cu130 by digest: the first stable release carrying the
+# per-rank Rust listeners with native chat-template rendering
+# (sglang-processor), /flush_cache, busy-scheduler /health fixes, reduced
+# DeepEP v2 graph memory, the Rust-frontend thread-affinity fix
+# (sgl-project/sglang#47161), per-attention-DP-listener core partitioning
+# (sgl-project/sglang#47599), and the kv-events replay endpoint. Under
+# SGLANG_RUST_SERVER the PD KV bootstrap registry moves onto the API port;
+# the prefill role's --disaggregation-bootstrap-port 8000 equals its --port
+# and stays valid.
 images:
   - name: docker.io/lmsysorg/sglang
     newName: docker.io/lmsysorg/sglang
-    digest: sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f
+    digest: sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 
 labels:
   - pairs:

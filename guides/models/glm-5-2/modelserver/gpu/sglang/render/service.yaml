@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: wide-ep-sglang-render
+spec:
+  # ClusterIP fronting the render replicas. The EPP token-producer dials this
+  # name (token-producer vllm.url in router/precise-sglang.values.yaml);
+  # kube-proxy load-balances across the pods. Only Ready endpoints receive
+  # traffic, so render calls are never sent to a pod still loading the
+  # tokenizer — but until the first replica is Ready the Service has no
+  # endpoints and token-producer calls fail.
+  selector:
+    app.kubernetes.io/component: vllm-render
+    app.kubernetes.io/part-of: glm-5-2
+  ports:
+    - name: render-http
+      port: 8000
+      targetPort: render-http
+      protocol: TCP
