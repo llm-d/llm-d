@@ -78,7 +78,7 @@ def runtime_config(container, model_server, connector):
 
 
 def verify_pod(model, invocation_id, deadline_arg, model_server, connector, variant, runtime_arg):
-    deadline = time.monotonic() + (float(deadline_arg) - time.time())
+    deadline = time.monotonic() + float(deadline_arg)
     runtime = json.loads(runtime_arg)
 
     def require(condition, message):
@@ -332,10 +332,10 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         poll_deadline = time.monotonic() + min(30, remaining())
         while True:
             current = metrics(require_store_count)
-            require(time.monotonic() < poll_deadline,
-                    f"Timed out waiting for {stage}: {current!r}")
             if predicate(current):
                 return current
+            require(time.monotonic() < poll_deadline,
+                    f"Timed out waiting for {stage}: {current!r}")
             time.sleep(min(1, remaining(), max(0, poll_deadline - time.monotonic())))
 
     baseline = metrics()
@@ -537,7 +537,7 @@ def verify_pods(namespace, model, model_server, connector, variant):
         print(f"== Tiered prefix cache gate: {pod_name}", flush=True)
         output = kubectl(
             "exec", "-i", pod_name, "-c", initial[pod_name]["container"],
-            "--", "python3", "-", "--pod-probe", model, invocation_id, str(deadline),
+            "--", "python3", "-", "--pod-probe", model, invocation_id, str(remaining()),
             model_server, connector, variant, json.dumps(initial[pod_name]["runtime"]),
             program=pod_program, timeout=remaining(),
         )
