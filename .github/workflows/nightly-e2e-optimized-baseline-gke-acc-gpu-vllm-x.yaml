@@ -83,21 +83,21 @@ jobs:
     if: github.repository == 'llm-d/llm-d'
     uses: llm-d/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark.yaml@main
     with:
-      scenario_dir: ${{ inputs.scenario_dir || 'guides' }}
-      standup_method: ${{ inputs.standup_method || 'kustomize' }}
-      standup_scenario: ${{ inputs.standup_scenario || 'optimized-baseline' }}
+      scenario_dir: 'guides'
+      standup_method: 'kustomize'
+      standup_scenario: 'optimized-baseline'
       decode_pods: ${{ inputs.decode_pods || 'auto' }}
       prefill_pods: ${{ inputs.prefill_pods || 'auto' }}
-      accelerator_type: ${{ inputs.accelerator_type || 'gpu' }}
-      backend_type: ${{ inputs.backend_type || 'vllm' }}
-      infra_provider: ${{ inputs.infra_provider || 'gke' }}
-      connector: ${{ inputs.connector || '' }}
-      cluster_namespace: ${{ inputs.cluster_namespace || 'llm-d-nightly-optimized-baseline-gke-gpu' }}
-      helm_release: ${{ inputs.helm_release || 'llmdbenchcicdr-gke' }}
-      workspace_dir: ${{ inputs.workspace_dir || '/tmp/llmdbenchcicdk-gke' }}
-      bucket_project: ${{ inputs.bucket_project || 'llm-d-scale' }}
-      bucket_provider: ${{ inputs.bucket_provider || 'gcs' }}
-      bucket_path: ${{ inputs.bucket_path || 'llm-d-benchmarks/regressions/optimized-baseline' }}
+      accelerator_type: 'gpu'
+      backend_type: 'vllm'
+      infra_provider: 'gke'
+      connector: ''
+      cluster_namespace: 'llm-d-nightly-optimized-baseline-gke-gpu'
+      helm_release: 'llmdbenchcicdr-gke'
+      workspace_dir: '/tmp/llmdbenchcicdk-gke'
+      bucket_project: 'llm-d-scale'
+      bucket_provider: 'gcs'
+      bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
       dry_run: ${{ inputs.dry_run || 'false' }}
