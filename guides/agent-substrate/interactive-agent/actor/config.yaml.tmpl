@@ -1,0 +1,34 @@
+# Hermes configuration for interactive coding sandboxes, rendered at startup
+# from ActorTemplate environment variables.
+#
+# - `platform_toolsets.api_server` enables local shell (`terminal`) and file
+#   (`file`) tools so the agent can clone repositories, read code, and run tests
+#   inside `/workspace`.
+# - `context_length` must be >= 65536 (Hermes refuses models below 64k context).
+# - `compression.enabled: false` avoids extra background summarization calls.
+model:
+  default: ${MODEL_NAME}
+  provider: custom
+  max_tokens: ${MAX_TOKENS}
+  context_length: ${CONTEXT_LENGTH}
+providers:
+  custom:
+    base_url: ${MODEL_BASE_URL}
+terminal:
+  backend: local
+  cwd: /workspace
+platform_toolsets:
+  api_server:
+    - terminal
+    - file
+approvals:
+  mode: "off"
+compression:
+  enabled: false
+plugins:
+  enabled: []
+gateway:
+  api_server:
+    enabled: true
+    host: 0.0.0.0
+    port: 80
