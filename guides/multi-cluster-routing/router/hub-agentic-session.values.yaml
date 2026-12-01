@@ -50,10 +50,10 @@ router:
           # attributes the filter and the KV-cache scorer read.
           - type: multicluster-metrics-extractor
             name: metrics-extractor
-          # Keys each request on its session (x-session-id and similar headers,
-          # else its conversation up to the first user message) and keeps one
-          # cluster per session. Reads the same pool metrics plus each cluster's
-          # ready pods (llm_d_epp_ready_endpoints) and flow control, if any.
+          # Session id from agent headers (Claude Code, OpenCode, Codex).
+          - type: agent-identity
+          # One cluster per session (agent session, else x-session-id, else the
+          # conversation prefix); moves it only when full or down.
           - type: multicluster-rendezvous-filter
             name: rendezvous
           # Learns each cluster's time to first token from the streamed responses
