@@ -503,7 +503,7 @@ The checks use the selected `MODEL_SERVER`, `CONNECTOR`, and `VARIANT`, independ
 | vLLM, native TPU connectors or `mooncake-store` | A configured connector and an increase in external prefix-cache lookups |
 | SGLang, `native` (HiCache) | An increase in host occupancy by at least one page, or a completed backup counter increase, with positive host occupancy |
 
-For LMCache, the probe reads the effective chunk size from the installed adapter's configuration loader. The two requests use the same tokens and different `cache_salt` values: in the inspected vLLM v0.30.0 / LMCache v0.5.0 path, salt changes vLLM's resident prefix-cache hashes while LMCache keys remain token-derived. The store histogram may be absent before its first observation; it must appear with completed observations after the cold request. The other connectors check storage or lookups and output consistency; retrieval after accelerator-memory eviction is covered by the observations below.
+For LMCache, the probe reads the effective chunk size from the installed adapter's configuration loader. The other connectors check storage or lookups and output consistency; retrieval after accelerator-memory eviction is covered by the observations below.
 
 For `VARIANT=fs`, native and LMCache deployments must mount a Bound offload PVC at `/mnt/files-storage`. The probe checks the connector's filesystem configuration: native's secondary storage path, LMCache's disk tier, SGLang's file backend, or MooncakeStore's standalone Client pool. MooncakeStore uses its external Client pool instead of a model-pod PVC.
 
@@ -519,8 +519,6 @@ LLMD_TIERED_PREFIX_CACHE_VALIDATED=1
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:verify.tests.offload_probe end -->
-
-Nightly workflows opt in to the controlled probe after Standup and before the benchmark with `e2e_validate_args: '--extra-validate tiered-prefix-cache'`. The wrapper reads the nightly's accelerator, backend, connector, and offloading-target settings; explicit command-line selections can override them. Currently the XPU native and LMCache nightlies opt in. Callers that omit `e2e_validate_args` skip this probe. The original native counter gate above still runs during Standup on NVIDIA GPU, AMD GPU, and Intel XPU.
 
 The shared-prefix burst usually keeps its prefix in HBM. Under cache pressure, an evicted prefix requested again produces offload-tier hits (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`). The LMCache probe above uses distinct salts to exercise retrieval without requiring eviction.
 
