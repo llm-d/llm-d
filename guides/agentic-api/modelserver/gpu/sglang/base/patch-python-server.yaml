@@ -1,6 +1,9 @@
 # SGLang v0.5.22's Rust HTTP server (SGLANG_RUST_SERVER=1, inherited from
 # optimized-baseline) does not register POST /v1/responses; force the Python
 # HTTP server so agentic-api can call /v1/responses.
+# Remove this patch once llm-d bumps SGLang past v0.5.23 to a release that
+# includes sgl-project/sglang#49748 and the parity fixes tracked in
+# sgl-project/sglang#51333.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
