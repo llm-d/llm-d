@@ -1,0 +1,146 @@
+# Uncached-concurrency KEDA autoscaling for the PREFILL role of the
+# pd-disaggregation guide:
+#
+#   desired = ceil( max(offered x comp / done, comp) / 37540 )
+#
+# The README explains each trigger, the formula, the behavior block and the
+# failure semantics.
+#
+# Before applying, update:
+#   - the `/ 37540` divisor (CALIBRATE below)
+#   - namespace and job in every query, to your deployment's namespace and router
+#     release
+#   - minReplicaCount / maxReplicaCount
+#   - serverAddress if your Prometheus is not the bundled llm-d stack (see ../ocp)
+#
+# The queries pin `namespace`. On a cluster-wide store (OpenShift Thanos, or any
+# Prometheus scraping several namespaces) an unpinned query silently aggregates
+# every EPP on the cluster, so a shared-cluster deployment would scale on other
+# tenants' traffic. Kustomize cannot reach inside these PromQL strings, so the
+# labels must be edited by hand to match the target namespace.
+#
+# Selectors:
+#   - EPP series: job="pd-disaggregation-epp". The router chart's ServiceMonitor
+#     takes the job from the Service's app.kubernetes.io/name, <release>-epp, and
+#     the pd-disaggregation guide names the release pd-disaggregation.
+#   - vLLM series: job="<namespace>/prefill". The PodMonitors of
+#     recipes/modelserver/components/monitoring-pd stamp no role label, and the
+#     pods' llm-d.ai/role label does not reach the series. The Prometheus
+#     Operator sets a PodMonitor's job to <namespace>/<PodMonitor name>, and the
+#     `prefill` PodMonitor selects exactly the llm-d.ai/role=prefill pods, so the
+#     job names the role. The `prefill` and `decode` PodMonitors select disjoint
+#     labels, so no pod is scraped twice; pinning job also drops a duplicate
+#     scrape by any other PodMonitor, which would double every sum(). The
+#     PodMonitors select every pod with the role label in the namespace. If a
+#     second DisaggregatedSet runs there, also pin
+#     pod=~"pd-disagg-vllm-.*-prefill-.*": the controller names each role's
+#     LeaderWorkerSet <set>-<slice>-<revision>-<role>, and its pods carry that
+#     name as a prefix.
+#
+# The constants marked CALIBRATE come from the reference evaluation's stack
+# (DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0), not from this guide's
+# gpt-oss-120b fleet. The README gives the rule to recompute each one.
+#
+# KEDA will create its own HPA from this ScaledObject. Do NOT apply a separate hpa.yaml.
+
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: pd-disagg-vllm-prefill-uncached-concurrency
+  labels:
+    app.kubernetes.io/part-of: keda-epp-uncached-concurrency
+    llm-d.ai/role: prefill
+spec:
+  scaleTargetRef:
+    apiVersion: disaggregatedset.x-k8s.io/v1
+    kind: DisaggregatedSetRoleScaler
+    name: pd-disagg-vllm-prefill
+  # Never 0 under P/D: a role with no pod fails every request.
+  minReplicaCount: 1
+  # 4 pods at TP1: at most 4 GPUs.
+  maxReplicaCount: 4
+  # No pollingInterval: KEDA uses it only when it owns activation or caching
+  # (minReplicaCount: 0, idleReplicaCount: 0, or useCachedMetrics). With
+  # minReplicaCount: 1 the HPA sync period (15 s by default) sets how often the
+  # formula is evaluated.
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+    behavior: currentReplicasIfHigher
+  triggers:
+    # Prompt tokens/s the router sends to prefill pods. No `or vector(0)`: a
+    # missing series is an error (fallback), not zero demand.
+    - type: prometheus
+      name: offered
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(llm_d_epp_prefix_prompt_tokens_sum{namespace="llm-d-pd-disaggregation",
+                                                      job="pd-disaggregation-epp",
+                                                      plugin_name="approx-prefix-cache-producer",
+                                                      endpoint_role="prefill"}[1m]))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Prompt tokens/s the prefill pods computed (not cached, not transferred).
+    - type: prometheus
+      name: comp
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(vllm:prompt_tokens_by_source_total{namespace="llm-d-pd-disaggregation",
+                                                      job="llm-d-pd-disaggregation/prefill",
+                                                      source="local_compute"}[5m]))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # All prompt tokens/s of the prefills the prefill pods finished.
+    - type: prometheus
+      name: done
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(vllm:prompt_tokens_total{namespace="llm-d-pd-disaggregation",
+                                            job="llm-d-pd-disaggregation/prefill"}[5m]))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+  advanced:
+    # Each trigger is a raw series (threshold 1); target 1 with AverageValue makes
+    # the HPA ask for ceil(formula) replicas.
+    scalingModifiers:
+      target: "1"
+      metricType: AverageValue
+      # CALIBRATE: 37540 = 0.7 x 53,628 computed prompt tokens/s, one prefill
+      # pod's knee on the reference stack.
+      formula: "max(done > 0 ? offered * comp / done : offered, comp) / 37540"
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # Up: 15 min of sustained demand, then 1 pod / 5 min.
+        # Down: after 60 min, 1 pod / 10 min.
+        scaleUp:
+          stabilizationWindowSeconds: 900
+          selectPolicy: Max
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 300
+        scaleDown:
+          stabilizationWindowSeconds: 3600
+          selectPolicy: Max
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 600
