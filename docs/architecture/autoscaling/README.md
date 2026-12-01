@@ -33,39 +33,3 @@ count. See
 derivation, and the
 [SLO-aware autoscaling guide](../../../guides/workload-autoscaling/slo-aware/README.md)
 for the deployable setup.
-
-## Workload Variant Autoscaler (Deprecated)
-
-> [!WARNING]
-> WVA is deprecated. Use KEDA + EPP for new deployments.
-
-WVA was a global optimizer and controller that, given an inventory of available
-accelerators, decided how to place model servers — potentially serving different
-base models, on heterogeneous hardware, in disaggregated prefill/decode roles —
-onto those accelerators, publishing a `wva_desired_replicas` metric for an HPA
-to consume. It accounted for cost across variants, fair-shared scarce
-accelerators, and incorporated pending pods into its decisions.
-
-See [Workload Variant Autoscaler (WVA)](./wva.md) for the retained design
-reference and [Migrating off WVA](./wva.md#migrating-off-wva) for the move to
-KEDA + EPP.
-
-## What Changed with the Deprecation
-
-KEDA + EPP does not replace WVA feature for feature. Cost-aware placement across
-variants has no current equivalent; the rest is covered, though in some cases by
-a different layer than the autoscaler:
-
-| Capability | WVA (deprecated) | KEDA + EPP |
-| --- | --- | --- |
-| **Multiple variants of one model** | Optimally placed across models and topologies to minimize cost | Each Deployment scales independently; no cost-aware preference between variants |
-| **Limited accelerators** | Fair-share allocation across pools | Handled below the autoscaler by [Kueue](../../../guides/workload-autoscaling/kueue-rebalancing/README.md) — per-model quota floors in a shared cohort, with borrowing and preemption |
-| **Pending pods awareness** | Incorporated pending (unscheduled) pods into decisions | Available — a trigger can read replica counts from kube-state-metrics; the [slo-aware](../../../guides/workload-autoscaling/slo-aware/README.md) path discounts its ask by `readyReplicas/replicas` |
-| **Strong latency SLOs** | Learned supply/demand dynamics (experimental) | Scales directly on estimated latency vs. SLO ([slo-aware](../../../guides/workload-autoscaling/slo-aware/README.md)) |
-| **Scale to zero** | Supported | Supported (KEDA, without the `HPAScaleToZero` feature gate) |
-| **Operational complexity** | Medium — requires the WVA controller (plus a metrics adapter) | Low — KEDA and Prometheus |
-
-If a deployment depends on cost-aware placement across variants or on fair
-sharing of a scarce accelerator pool, stay on WVA for now and track the
-[workload autoscaling guides](../../../guides/workload-autoscaling/README.md)
-for a replacement.

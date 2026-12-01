@@ -8,8 +8,7 @@ external metrics. This approach is well-suited for homogeneous deployments where
 each target model-server pool can be isolated by metrics and scaled
 independently.
 
-This is the recommended autoscaling path in llm-d. The
-[WVA path](./wva.md) is deprecated.
+This is the recommended autoscaling path in llm-d.
 
 ## Functionality
 

@@ -5,7 +5,7 @@
 #
 # Deploys the stock optimized-baseline modelserver + EPP router (NO Flow Control) and
 # drives autoscaling directly from the EPP in-flight-load metric via KEDA - there is
-# NO WVA controller on this path. KEDA reads `llm_d_epp_inflight_requests` (emitted by
+# no custom autoscaling controller on this path. KEDA reads `llm_d_epp_inflight_requests` (emitted by
 # the EPP's inflight-load-producer plugin, shipped by the optimized-baseline router)
 # from Thanos and scales the decode Deployment.
 #
@@ -69,7 +69,7 @@ fi
 echo "==> Ensuring namespace ${NAMESPACE} exists"
 kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # Enable user-workload-monitoring to scrape this namespace's ServiceMonitors so
-# the EPP metrics reach Thanos (matches the WVA path's OpenShift setup).
+# the EPP metrics reach Thanos.
 kubectl label namespace "${NAMESPACE}" openshift.io/user-monitoring=true --overwrite
 
 echo "==> Installing EPP router via Helm (release: ${ROUTER_RELEASE})"
