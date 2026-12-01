@@ -13,7 +13,7 @@ name: Nightly - Agentic API E2E (GKE GPU SGLang)
 
 on:
   schedule:
-    - cron: '30 22 * * *'  # 22:30 UTC daily (staggered 30m after the vLLM lane at 22:00 UTC)
+    - cron: '0 23 * * *'  # 23:00 UTC daily (staggered 1h after the vLLM lane at 22:00 UTC)
   workflow_dispatch:
     inputs:
       skip_cleanup:

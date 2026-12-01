@@ -277,7 +277,9 @@ Then create the PostgreSQL credentials and run installation steps 3 and 4 and th
 
 The other guide's model server must be started with the tool-calling flags for its model (`--enable-auto-tool-choice` and the parsers on vLLM; `--tool-call-parser` and `--reasoning-parser` on SGLang), or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` or `sglang.launch_server` args. Where the overlay runs the engine from a `command: ["/bin/bash", "-c"]` script, they go on the launch line inside the script.
 
-For SGLang, `Qwen/Qwen3-32B` overlays such as [`optimized-baseline`](../optimized-baseline/modelserver/gpu/sglang/base/patch-sglang.yaml) (`gpu/sglang`) and [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/sglang/base/patch-decode.yaml) (`gpu/sglang`) set `--tool-call-parser=qwen` and `--reasoning-parser=qwen3`. These vLLM overlays already set them:
+For SGLang, `Qwen/Qwen3-32B` overlays such as [`optimized-baseline`](../optimized-baseline/modelserver/gpu/sglang/base/patch-sglang.yaml) (`gpu/sglang`) and [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/sglang/base/patch-decode.yaml) (`gpu/sglang`) set `--tool-call-parser=qwen` and `--reasoning-parser=qwen3`. Layering onto `optimized-baseline` (`gpu/sglang`) on SGLang `v0.5.22` also requires setting `SGLANG_RUST_SERVER="0"` (or removing that env var from `patch-sglang.yaml`), whereas `tiered-prefix-cache` leaves it unset.
+
+These vLLM overlays already set them:
 
 | Model | Flags | Already set by |
 | --- | --- | --- |
