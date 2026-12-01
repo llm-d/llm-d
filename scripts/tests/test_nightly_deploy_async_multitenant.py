@@ -41,9 +41,32 @@ if [[ "${1:-}" == "kustomize" ]]; then exec "${REAL_KUBECTL}" "$@"; fi
 case "${1:-} ${2:-}" in
   "get priorityclass") [[ "${FAKE_PRIORITYCLASS:-1}" == "1" ]] && exit 0 || exit 1 ;;
 esac
-if [[ "${1:-}" == "apply" && "$*" == *"https://"* && "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]]; then
-  exit 1
+# CRD installs arrive as `kubectl apply -f <tempfile>` (no -n): the gh helper
+# downloads the manifest to a file first, then hands it to kubectl.
+# Namespace-scoped applies always carry -n as the second argument.
+if [[ "${1:-}" == "apply" && "${2:-}" == "-f" ]]; then
+  [[ "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]] && exit 1
+  exit 0
 fi
+exit 0
+"""
+
+FAKE_GH = """#!/usr/bin/env bash
+# Authenticated gh stub: the CRD helper's gh path then runs without network
+# access. Only `release download` is logged, as the line the assertions use
+# to pin which release manifests were fetched; `api` resolves any "latest"
+# version to a fixed tag. Write errors (kubectl failing fast on the retry
+# test) are tolerated so the stub itself always exits 0.
+case "${1:-}" in
+  auth) exit 0 ;;
+  api) echo "v9.9.9-test" ;;
+  release)
+    echo "gh $*" >> "${FAKE_CALLS}"
+    if [[ "$*" == *"--output -"* ]]; then
+      printf 'apiVersion: apiextensions.k8s.io/v1\\nkind: CustomResourceDefinition\\nmetadata:\\n  name: faketestcrds.example.com\\n'
+    fi
+    ;;
+esac
 exit 0
 """
 
@@ -73,6 +96,7 @@ def _run(tmp_path: Path, output_dir: Path, *, unset: tuple[str, ...] = (),
     fake_bin.mkdir(exist_ok=True)
     _write_executable(fake_bin / "kubectl", FAKE_KUBECTL)
     _write_executable(fake_bin / "helm", FAKE_HELM)
+    _write_executable(fake_bin / "gh", FAKE_GH)
     calls = tmp_path / "calls.log"
     calls.write_text("")
     env = os.environ.copy()
@@ -114,10 +138,13 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     calls = _calls(tmp_path)
 
-    # CRDs from prerequisites.crds, URLs resolved through guides/env.sh.
-    crd_applies = [c for c in calls if c.startswith("kubectl apply -f https://")]
+    # CRDs from prerequisites.crds: fetched through the gh helper (versions
+    # resolved from guides/env.sh) applied from a downloaded tempfile.
+    crd_fetches = [c for c in calls if c.startswith("gh release download")]
+    assert len(crd_fetches) == 2
+    assert "gateway-api-inference-extension" in crd_fetches[0] and "llm-d-router" in crd_fetches[1]
+    crd_applies = [c for c in calls if c.startswith("kubectl apply -f /")]
     assert len(crd_applies) == 2
-    assert "gateway-api-inference-extension" in crd_applies[0] and crd_applies[1].endswith("/manifests.yaml")
 
     # Model server: the guide's gke overlay plus the CI PriorityClass.
     vllm = _deployment(out / "vllm.yaml")

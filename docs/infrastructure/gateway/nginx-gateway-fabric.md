@@ -48,7 +48,6 @@ helm install ngf oci://ghcr.io/nginx/charts/nginx-gateway-fabric \
   --wait
 ```
 
-
 Verify the installation:
 
 ```bash

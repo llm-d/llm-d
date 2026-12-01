@@ -119,8 +119,8 @@ For SGLang E/PD, use the variables and cluster requirements in the [SGLang XPU E
 * Install the Gateway API Inference Extension CRDs:
 
 ```bash
-# GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+# Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 
 * Create a target namespace for the installation:
@@ -185,8 +185,8 @@ helm install ${RELEASE_NAME} \
 Apply the Kustomize overlays for your chosen topology:
 
 Choose the overlay matching your infrastructure provider:
-- **GKE**: Deploys on GKE. The overlay does not configure RDMA yet, so KV-cache and encoder-cache transfers use TCP. For the DRA and DRANet (RoCE) setup that the P/D guide uses, see [P/D platform prerequisites](../../pd-disaggregation/README.md#prerequisites) and the [`gke-rdma` component](../../recipes/modelserver/components/gke-rdma/kustomization.yaml).
-- **CoreWeave**: Deploys on CoreWeave.
+* **GKE**: Deploys on GKE. The overlay does not configure RDMA yet, so KV-cache and encoder-cache transfers use TCP. For the DRA and DRANet (RoCE) setup that the P/D guide uses, see [P/D platform prerequisites](../../pd-disaggregation/README.md#prerequisites) and the [`gke-rdma` component](../../recipes/modelserver/components/gke-rdma/kustomization.yaml).
+* **CoreWeave**: Deploys on CoreWeave.
 
 ```bash
 kubectl apply -n ${NAMESPACE} -k ${MODEL_SERVER_PATH}

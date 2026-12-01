@@ -38,6 +38,8 @@ TOOLS INSTALLED:
     - kubectl (Kubernetes CLI)
     - helm (Helm package manager)
     - kustomize
+    - gh (GitHub CLI; only if missing — used to fetch release
+      manifests, see guides/recipes/apply-release-manifest.sh)
 
   Development tools (with --dev):
     - chart-testing (Helm chart testing tool)
@@ -142,6 +144,23 @@ install_from_tarball() {
 }
 
 ########################################
+# Helper: install the gh binary from a
+# GitHub CLI macOS .zip release asset
+########################################
+install_gh_zip() {
+  local url="$1"
+  local version="$2"
+  local tmp_dir
+  tmp_dir=$(mktemp -d)
+  trap 'rm -rf -- "$tmp_dir"' RETURN
+
+  echo "Installing gh from ${url}..."
+  curl -fsSL --retry 3 --retry-delay 5 -o "${tmp_dir}/gh.zip" "${url}"
+  unzip -q "${tmp_dir}/gh.zip" -d "${tmp_dir}"
+  sudo install -m 0755 "${tmp_dir}/gh_${version}_macOS_${ARCH}/bin/gh" "/usr/local/bin/gh"
+}
+
+########################################
 #  Base utilities
 ########################################
 for pkg in git curl tar; do
@@ -189,6 +208,41 @@ if ! command -v kustomize &> /dev/null; then
   ARCHIVE="kustomize_${KUSTOMIZE_VERSION}_${OS}_${ARCH}.tar.gz"
   KUSTOMIZE_URL="https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/${ARCHIVE}"
   install_from_tarball "${KUSTOMIZE_URL}" "kustomize"
+fi
+
+########################################
+#  gh (GitHub CLI, optional)
+########################################
+# Used by guides/recipes/apply-release-manifest.sh to fetch GitHub release
+# manifests (avoids 618 jwt:expired failures on releases/latest/download
+# redirects). Skipped when gh is already present (e.g. GitHub-hosted runners,
+# where it is preinstalled). Authentication comes from the GH_TOKEN env var
+# set by CI; no `gh auth login` is needed. Best-effort: a failed install is
+# logged and skipped, since manifest installs have a curl fallback.
+if ! command -v gh &> /dev/null; then
+  # Best-effort metadata lookup: api.github.com rate-limits (HTTP 403)
+  # unauthenticated requests, and under `set -e`/`pipefail` an aborted curl
+  # here would take down all of client setup. `|| true` keeps this optional.
+  GH_VERSION=$(curl -fsSL --retry 3 --retry-delay 5 https://api.github.com/repos/cli/cli/releases/latest \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' || true)
+  if [[ -z "$GH_VERSION" ]]; then
+    echo "Could not resolve latest gh version; skipping gh install."
+  else
+    GH_VER_NUM=${GH_VERSION#v}
+    if [[ "$OS" == "darwin" ]]; then
+      # GitHub CLI ships macOS builds as .zip (binary at
+      # gh_<ver>_macOS_<arch>/bin/gh), not the .tar.gz Linux uses.
+      if ! install_gh_zip "https://github.com/cli/cli/releases/download/${GH_VERSION}/gh_${GH_VER_NUM}_macOS_${ARCH}.zip" "$GH_VER_NUM"; then
+        echo "gh install failed; continuing (manifest installs fall back to curl)."
+      fi
+    else
+      # The tarball extracts to gh_<version>_<os>_<arch>/bin/gh (GoReleaser
+      # archive name template), not gh_<version>/bin/gh.
+      if ! install_from_tarball "https://github.com/cli/cli/releases/download/${GH_VERSION}/gh_${GH_VER_NUM}_${OS}_${ARCH}.tar.gz" "gh_${GH_VER_NUM}_${OS}_${ARCH}/bin/gh" "gh"; then
+        echo "gh install failed; continuing (manifest installs fall back to curl)."
+      fi
+    fi
+  fi
 fi
 
 ########################################

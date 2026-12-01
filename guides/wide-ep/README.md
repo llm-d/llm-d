@@ -95,8 +95,8 @@ source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, 
 
 <!-- guide:prerequisites.gaie start -->
 ```bash
-# GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+# Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 <!-- guide:prerequisites.gaie end -->
 
@@ -326,10 +326,10 @@ These signals describe the NVIDIA GPU deployment, the one the bundled monitoring
 
 ### Common failure modes
 
-* **One rank hot while its siblings are idle**: requests are not spreading across the DP group. Compare the per-rank spread with requests scheduled per rank port. If the EPP is spreading evenly and the engines are not, the imbalance is in the work each rank received, not in routing.
-* **One role saturated while the other is idle**: the roles saturate independently even though a single `DisaggregatedSet` manages both, so raise replicas for the saturated role rather than for both.
-* **TTFT high while per-rank load and KV cache look healthy**: suspect the KV transfer between the roles. Check failed NIXL transfers and transfer time before changing the engines.
-* **Fewer than eight metrics endpoints on an NVIDIA GPU pod**: the overlay was not applied, or `MONITORING` was left `false`. It replaces the single `modelserver` endpoint with `rank0` to `rank7`, so without it each pod reports one rank and the per-rank spread is invisible. On AMD and Intel XPU the overlay matches no ports at all, which is expected.
+- **One rank hot while its siblings are idle**: requests are not spreading across the DP group. Compare the per-rank spread with requests scheduled per rank port. If the EPP is spreading evenly and the engines are not, the imbalance is in the work each rank received, not in routing.
+- **One role saturated while the other is idle**: the roles saturate independently even though a single `DisaggregatedSet` manages both, so raise replicas for the saturated role rather than for both.
+- **TTFT high while per-rank load and KV cache look healthy**: suspect the KV transfer between the roles. Check failed NIXL transfers and transfer time before changing the engines.
+- **Fewer than eight metrics endpoints on an NVIDIA GPU pod**: the overlay was not applied, or `MONITORING` was left `false`. It replaces the single `modelserver` endpoint with `rank0` to `rank7`, so without it each pod reports one rank and the per-rank spread is invisible. On AMD and Intel XPU the overlay matches no ports at all, which is expected.
 
 The bundled [alerting rules](../../docs/operations/observability/alerting.md) do not cover the per-rank signals above.
 

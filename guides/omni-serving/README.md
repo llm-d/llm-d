@@ -107,8 +107,8 @@ source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, 
 
 <!-- guide:prerequisites.gaie start -->
 ```bash
-# GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+# Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 <!-- guide:prerequisites.gaie end -->
 
@@ -544,7 +544,7 @@ kubectl run t2v-test --rm -i --restart=Never \
       -w "HTTP %{http_code}, %{size_download} bytes, %{content_type}\n" \
       -X POST "http://${IP}/v1/videos/sync" \
       -F "model=${MODEL}" \
-      -F "prompt=A fixed wide camera shot of a bright red sports car racing rapidly from the far left side of the frame to the far right side, wheels spinning fast, dust billowing behind it, strong continuous motion across the entire scene." \
+      -F "prompt=A fixed wide camera shot of a bright red sports car racing from the far left side of the frame to the far right side, wheels spinning fast, dust billowing behind it, strong continuous motion across the entire scene." \
       -F "negative_prompt=static image, frozen, still frame, no motion, blurry" \
       -F "width=384" -F "height=384" -F "num_frames=49" \
       -F "num_inference_steps=30" -F "guidance_scale=5.0" \

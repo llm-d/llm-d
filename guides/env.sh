@@ -6,28 +6,16 @@
 export REPO_ROOT=${REPO_ROOT:-$(realpath "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)}
 
 ### Release Versions for grabbing CRDs
-# The *_URL variables are recomputed on every source; a *_URL value exported
-# beforehand is discarded. To pin a release, export the matching *_VERSION.
+# Release manifests are installed with guides/recipes/apply-release-manifest.sh
+# (gh CLI with a curl fallback), NOT via `kubectl apply -f https://github.com/.../releases/latest/download/...`:
+# GitHub's release-asset redirector intermittently returns status 618
+# ("jwt:expired") for those URLs. To pin a release, export the matching *_VERSION.
+# Controls which release of Gateway API to grab CRDs from
 export GATEWAY_API_VERSION=${GATEWAY_API_VERSION:-latest}
-if [[ $GATEWAY_API_VERSION == "latest" ]]; then
-  export GATEWAY_API_URL=releases/latest/download
-else
-  export GATEWAY_API_URL=releases/download/${GATEWAY_API_VERSION}
-fi
 # Controls which release of Gateway API Inference Extension to grab CRDs from
 export GAIE_VERSION=${GAIE_VERSION:-latest}
-if [[ $GAIE_VERSION == "latest" ]]; then
-  export GAIE_URL=releases/latest/download
-else
-  export GAIE_URL=releases/download/${GAIE_VERSION}
-fi
 # Controls which release of llm-d/llm-router to grab CRDs from. Used in flowcontrol guide
 export ROUTER_RELEASE_VERSION=${ROUTER_RELEASE_VERSION:-latest}
-if [[ $ROUTER_RELEASE_VERSION == "latest" ]]; then
-  export ROUTER_RELEASE_URL=releases/latest/download
-else
-  export ROUTER_RELEASE_URL=releases/download/${ROUTER_RELEASE_VERSION}
-fi
 
 ### LeaderWorkerSet release installed by guides that deploy DisaggregatedSets
 export LWS_VERSION=${LWS_VERSION:-1.0.0}

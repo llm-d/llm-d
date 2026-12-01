@@ -43,6 +43,11 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Lets the gh CLI fetch GitHub release manifests (CRD install steps)
+      # as the workflow identity; public-repo release reads need no extra
+      # scopes.
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -70,11 +75,11 @@ jobs:
         run: guides/recipes/gateway/install-gateway-crds.sh
 
       # llm-d.ai InferenceObjective, used by guides/batch-serving/.../multitenant.
-      # Same apply as the guides' CRD prerequisite; URL from guides/env.sh.
+      # Same apply as the guides' CRD prerequisite; version from guides/env.sh.
       - name: Install llm-d-router CRDs
         run: |
           source guides/env.sh
-          kubectl apply -f "https://github.com/llm-d/llm-d-router/${ROUTER_RELEASE_URL}/manifests.yaml"
+          ./guides/recipes/apply-release-manifest.sh llm-d/llm-d-router "${ROUTER_RELEASE_VERSION}" manifests.yaml
 
       - name: Install monitoring CRDs
         run: guides/recipes/observability/install-prometheus-grafana.sh --crds-only
