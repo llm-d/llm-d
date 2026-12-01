@@ -28,14 +28,35 @@ FAKE_KUBECTL = """#!/usr/bin/env bash
 echo "kubectl $*" >> "${FAKE_CALLS}"
 # Rendering is real: the script builds the guide's snapshot and model server overlays.
 if [[ "${1:-}" == "kustomize" ]]; then exec "${REAL_KUBECTL}" "$@"; fi
+# CRD installs arrive as `kubectl apply -f -` (no -n) piped from the gh helper;
+# namespace-scoped applies always carry -n, so this only ever matches CRDs.
+if [[ "${1:-}" == "apply" && "$*" == *"-f -"* && "$*" != *" -n "* && "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]]; then
+  exit 1
+fi
 if [[ "${1:-}" == "apply" && "$*" == *"-f -"* ]]; then
   cat >> "${FAKE_STDIN_APPLIED}"
   echo "---" >> "${FAKE_STDIN_APPLIED}"
   exit 0
 fi
-if [[ "${1:-}" == "apply" && "$*" == *"https://"* && "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]]; then
-  exit 1
-fi
+"""
+
+FAKE_GH = """#!/usr/bin/env bash
+# Authenticated gh stub: the CRD helper's gh path then runs without network
+# access. Only `release download` is logged, as the line the assertions use
+# to pin which release manifests were fetched; `api` resolves any "latest"
+# version to a fixed tag. Write errors (kubectl failing fast on the retry
+# test) are tolerated so the stub itself always exits 0.
+case "${1:-}" in
+  auth) exit 0 ;;
+  api) echo "v9.9.9-test" ;;
+  release)
+    echo "gh $*" >> "${FAKE_CALLS}"
+    if [[ "$*" == *"--output -"* ]]; then
+      printf 'apiVersion: apiextensions.k8s.io/v1\\nkind: CustomResourceDefinition\\nmetadata:\\n  name: faketestcrds.example.com\\n'
+    fi
+    ;;
+esac
+exit 0
 """
 
 FAKE_HELM = """#!/usr/bin/env bash
@@ -66,6 +87,7 @@ def _run(tmp_path: Path, **extra_env: str) -> subprocess.CompletedProcess[str]:
     _write_executable(fake_bin / "kubectl", FAKE_KUBECTL)
     _write_executable(fake_bin / "helm", FAKE_HELM)
     _write_executable(fake_bin / "gcloud", FAKE_GCLOUD)
+    _write_executable(fake_bin / "gh", FAKE_GH)
     (tmp_path / "calls.log").write_text("")
     (tmp_path / "stdin-applied.yaml").write_text("")
     env = os.environ.copy()
@@ -137,8 +159,11 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path, model_serv
 
     # guide.yaml order: CRDs -> router -> snapshot config -> model server -> Pod 1 +
     # PodSnapshot waits -> scale + Pod 2 waits. Each step appears exactly once.
-    crd = _index(calls, "kubectl apply -f https://")
-    assert "gateway-api-inference-extension" in calls[crd]
+    # prerequisites.gaie: the manifest is fetched through the gh helper and
+    # piped to a plain `kubectl apply -f -`.
+    crd_fetch = _index(calls, "gh release download")
+    assert "gateway-api-inference-extension" in calls[crd_fetch]
+    crd = _index(calls, "kubectl apply -f -")
     router = _index(calls, "helm install pod-snapshot ")
     assert f"-n {NS}" in calls[router] and "guides/pod-snapshot/router/pod-snapshot.values.yaml" in calls[router]
     applies = [i for i, c in enumerate(calls) if c == f"kubectl apply -n {NS} -f -"]
@@ -172,7 +197,7 @@ def test_crd_install_gives_up_after_three_attempts(tmp_path: Path) -> None:
     result = _run(tmp_path, FAKE_CRD_APPLY_FAIL="1")
     assert result.returncode != 0
     assert "CRD install failed after 3 attempts" in result.stderr
-    assert len([c for c in _calls(tmp_path) if c.startswith("kubectl apply -f https://")]) == 3
+    assert len([c for c in _calls(tmp_path) if c == "kubectl apply -f -"]) == 3
     assert not any(c.startswith("helm ") for c in _calls(tmp_path))
 
 

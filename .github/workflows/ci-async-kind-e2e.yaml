@@ -34,6 +34,11 @@ jobs:
   async-kind-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # Lets the gh CLI fetch GitHub release manifests (guide CRD installs in
+      # kind-e2e.sh) as the workflow identity; public-repo release reads need
+      # no extra scopes.
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:

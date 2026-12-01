@@ -64,6 +64,9 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     | kubectl "$ACTION" ${KUBECTL_FLAGS[@]+"${KUBECTL_FLAGS[@]}"} -f -
 else
   echo "note: gh CLI not available/authenticated; falling back to curl for ${REPO}/${ASSET}" >&2
-  curl -fsSL --retry 3 --retry-delay 5 "https://github.com/${REPO}/$(release_path "$VERSION")/${ASSET}" \
+  # --retry alone only retries 5xx/408 responses; GitHub's non-standard 618
+  # needs --retry-all-errors to be retried.
+  curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+    "https://github.com/${REPO}/$(release_path "$VERSION")/${ASSET}" \
     | kubectl "$ACTION" ${KUBECTL_FLAGS[@]+"${KUBECTL_FLAGS[@]}"} -f -
 fi
