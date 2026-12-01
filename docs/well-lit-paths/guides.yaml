@@ -105,6 +105,9 @@ sections:
           - from: keda-epp-token-aware/README.md
             to: token-aware
             title: Scale on Token Backlog (Experimental)
+          - from: keda-epp-uncached-concurrency/README.md
+            to: uncached-concurrency
+            title: Scale P/D on Uncached Prompt Tokens (Experimental)
           - from: slo-aware/README.md
             to: slo-aware
             title: Scale to Latency SLOs

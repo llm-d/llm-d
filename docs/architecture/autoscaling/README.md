@@ -16,13 +16,14 @@ custom controller and no Prometheus Adapter in the loop.
 See [KEDA with EPP Metrics](./keda-epp.md) for the pipeline, the metric
 isolation rules, ownership semantics, scale-to-zero, and limitations.
 
-Four signals share that pipeline, each with its own deployable guide:
+Five signals share that pipeline, each with its own deployable guide:
 
 | Signal | Scales on | Guide |
 | --- | --- | --- |
 | **Queue depth** | Absolute per-replica queued-request and running-request targets | [keda-epp (`SIGNAL=queue`)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Pool saturation** | A normalized saturation ratio (0.0–1.0+), more portable across hardware | [keda-epp (`SIGNAL=saturation`)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Token backlog** | Seconds of prefill queue wait plus KV cache occupancy — for widely varying prompt sizes | [keda-epp-token-aware](../../../guides/workload-autoscaling/keda-epp-token-aware/README.md) |
+| **Uncached concurrency** | Prefill on offered uncached prompt tokens per second, decode on requests in progress — for P/D deployments with prefix caching | [keda-epp-uncached-concurrency](../../../guides/workload-autoscaling/keda-epp-uncached-concurrency/README.md) |
 | **Estimated latency** | Predicted (or measured) TTFT/TPOT against latency SLOs | [slo-aware](../../../guides/workload-autoscaling/slo-aware/README.md) |
 
 The latency-driven variant is the one design worth reading separately: it
