@@ -48,7 +48,6 @@ Example — from the reference guide's [`README.md`](../optimized-baseline/READM
 ````markdown
 <!-- guide:env.static start -->
 ```bash
-export BRANCH=main
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 export GUIDE_NAME=optimized-baseline
 export NAMESPACE=llm-d-optimized-baseline
@@ -160,7 +159,9 @@ A step is a map with a `run:` string plus optional filters. From optimized-basel
 prerequisites:
   clone:
     - skip_in: [ci]
-      run: git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
+      run: |
+        export BRANCH=main
+        git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
   namespace:
     - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
   secrets:
@@ -551,7 +552,7 @@ The check verifies that:
 
 ### `guide.py set-branch` — pin `BRANCH` on release cuts
 
-Rewrite `env.static.BRANCH` and every `export BRANCH=` across guides to a release tag or branch name, validate each guide, and re-render its README:
+Rewrite every `export BRANCH=` line (the clone step defines `BRANCH` inline, and a guide that still declares `env.static.BRANCH` is rewritten too) across guides to a release tag or branch name, validate each guide, and re-render its README:
 
 ```bash
 # pin a specific guide
