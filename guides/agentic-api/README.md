@@ -46,7 +46,7 @@ This guide includes configurations for the following accelerator and model serve
 
 `agentic-api` owns conversation state and delegates each inference round to the model server's own stateless Responses API, so the model server must expose `/v1/responses` ([`ARCHITECTURE.md`](https://github.com/vllm-project/agentic-api/blob/main/ARCHITECTURE.md), ADR-01 §1.1). Both vLLM and SGLang expose `/v1/responses` (see [`sglang-upstream.md`](https://github.com/vllm-project/agentic-api/blob/main/docs/guides/sglang-upstream.md) for SGLang upstream configuration and known limitations); TensorRT-LLM model servers are out of scope.
 
-Tool calls also need the model server started with the tool-call and reasoning parsers for its model (`--enable-auto-tool-choice`, `--tool-call-parser`, and `--reasoning-parser` for vLLM; `--tool-call-parser` and `--reasoning-parser` for SGLang); the Optimized Baseline NVIDIA GPU vLLM and SGLang overlays set them.
+Tool calls also need the model server started with the tool-call and reasoning parsers for its model (`--enable-auto-tool-choice`, `--tool-call-parser`, and `--reasoning-parser` for vLLM; `--tool-call-parser` and `--reasoning-parser` for SGLang); the Optimized Baseline NVIDIA GPU vLLM and SGLang overlays set them. Because SGLang `v0.5.22`'s Rust HTTP server (`SGLANG_RUST_SERVER=1`) does not register `POST /v1/responses`, this guide's SGLang overlays set `SGLANG_RUST_SERVER=0` to use the Python HTTP frontend.
 
 ## Prerequisites
 

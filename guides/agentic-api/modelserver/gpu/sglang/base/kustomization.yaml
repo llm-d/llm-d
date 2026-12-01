@@ -6,3 +6,6 @@ kind: Kustomization
 # and --reasoning-parser=qwen3.
 resources:
   - ../../../../../optimized-baseline/modelserver/gpu/sglang/base
+
+patches:
+  - path: patch-python-server.yaml
