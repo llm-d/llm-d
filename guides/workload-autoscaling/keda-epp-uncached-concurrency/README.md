@@ -9,7 +9,7 @@ Choose this path over [token-aware autoscaling](../keda-epp-token-aware/README.m
 
 The design and its evaluation come from [llm-d-autoscaling's `uncached-concurrency` scenario](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/config/scenarios/staging/pd-disaggregation/uncached-concurrency.yaml); see [References](#references). For the KEDA + EPP architecture, see [KEDA with EPP Metrics](../../../docs/architecture/autoscaling/keda-epp.md).
 
-**Status: experimental.** The `ScaledObject`s in this guide have not been run on the pd-disaggregation guide's stack. Their metrics, formulas and behavior blocks are the scenario's, which was evaluated in simulation and on one GPU stack: DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0, llm-d-router v1.0.0, OpenShift Custom Metrics Autoscaler 2.19.0. Only the label selectors, the replica bounds and `fallback.replicas` differ.
+**Status: experimental.** The metrics, formulas and behavior blocks of the `ScaledObject`s in this guide are the scenario's, which was evaluated in simulation and on one GPU stack: DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0, llm-d-router v1.0.0, OpenShift Custom Metrics Autoscaler 2.19.0. Only the label selectors, the replica bounds and `fallback.replicas` differ. On the pd-disaggregation guide's `ocp` overlay (gpt-oss-120b on H100, the same Custom Metrics Autoscaler) every trigger resolves and each role's HPA adds a replica under load, but the constants are not recalibrated for that stack.
 
 **Reference environment:** the [pd-disaggregation guide](../../pd-disaggregation/README.md) on NVIDIA GPUs with vLLM (gpt-oss-120b, 1 prefill pod at TP=1 and 1 decode pod at TP=4), generic Kubernetes with the bundled kube-prometheus-stack (`k8s` overlay) or OpenShift with Thanos Querier (`ocp` overlay).
 
@@ -192,6 +192,7 @@ In [`pd-disaggregation/base/`](./pd-disaggregation/base/), edit:
 - **the constants** in both formulas: see [Calibrate the constants](#calibrate-the-constants).
 - **`minReplicaCount`, `maxReplicaCount`**.
 - **`serverAddress`** in every trigger, if your Prometheus is not the bundled llm-d stack.
+- **On OpenShift, three values in [`pd-disaggregation/ocp/kustomization.yaml`](./pd-disaggregation/ocp/kustomization.yaml)**, if your namespace differs: `namespace`, and the ClusterRoleBinding patch's name suffix and subject namespace. `kubectl apply -n` does not override the overlay's `namespace` (the apply fails with a namespace mismatch), and the namespace transformer does not rewrite the binding's subject.
 
 ### 4. Apply the ScaledObjects and TriggerAuthentication
 
@@ -229,6 +230,20 @@ kubectl get hpa -n ${NAMESPACE}
 ```
 <!-- guide:verify.tests.scaledobject_hpa end -->
 
+Expected output with both roles idle, trimmed to the columns that carry the result:
+
+```text
+NAME                                          SCALETARGETNAME          READY   ACTIVE   FALLBACK   TRIGGERS
+pd-disagg-vllm-decode-uncached-concurrency    pd-disagg-vllm-decode    True    False    False      prometheus
+pd-disagg-vllm-prefill-uncached-concurrency   pd-disagg-vllm-prefill   True    False    False      prometheus
+
+NAME                                                   REFERENCE                                           TARGETS     REPLICAS
+keda-hpa-pd-disagg-vllm-decode-uncached-concurrency    DisaggregatedSetRoleScaler/pd-disagg-vllm-decode    0/1 (avg)   1
+keda-hpa-pd-disagg-vllm-prefill-uncached-concurrency   DisaggregatedSetRoleScaler/pd-disagg-vllm-prefill   0/1 (avg)   1
+```
+
+With `scalingModifiers` each HPA reads one composite metric, so `TARGETS` shows one pair: the formula's value divided by the current replica count, against `1`.
+
 `Ready=True` only proves the scaler configuration parses. Confirm the queries resolve:
 
 <!-- guide:verify.tests.trigger_metrics start -->
@@ -239,7 +254,16 @@ kubectl get hpa -n ${NAMESPACE}
 ```
 <!-- guide:verify.tests.trigger_metrics end -->
 
-Each ScaledObject should report `Fallback` `False`, and each HPA `True ValidMetricFound`. Both ScaledObjects define `fallback`, so a trigger that fails three evaluations in a row does not show as `<unknown>` in the HPA's `TARGETS`: KEDA sets `Fallback` to `True` and serves a value that holds the current replica count. The events of `kubectl describe scaledobject -n ${NAMESPACE}` carry the scaler error.
+Expected output of the first two commands:
+
+```text
+pd-disagg-vllm-decode-uncached-concurrency            False NoFallbackFound
+pd-disagg-vllm-prefill-uncached-concurrency           False NoFallbackFound
+keda-hpa-pd-disagg-vllm-decode-uncached-concurrency   True ValidMetricFound
+keda-hpa-pd-disagg-vllm-prefill-uncached-concurrency  True ValidMetricFound
+```
+
+Both ScaledObjects define `fallback`, so a trigger that fails three evaluations in a row does not show as `<unknown>` in the HPA's `TARGETS`: KEDA sets `Fallback` to `True` and serves a value that holds the current replica count. The events of `kubectl describe scaledobject -n ${NAMESPACE}` carry the scaler error.
 
 ## Cleanup
 
