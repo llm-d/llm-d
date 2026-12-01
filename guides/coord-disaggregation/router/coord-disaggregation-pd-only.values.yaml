@@ -1,4 +1,6 @@
 ## PD-only variant of the single-EPP router: layer after coord-disaggregation.values.yaml.
+## Generated from coord-disaggregation.values.yaml by scripts/coord-disaggregation-pd-only.py:
+## edit that file and rerun the script.
 ##
 ## With no encode role the rollout screener must not require one: it offers only a
 ## revision with a Ready pod of every required role, so with encode listed and no
@@ -6,7 +8,6 @@
 ## requiredRoles sits inside the pluginsCustomConfig string below, which Helm cannot
 ## edit in place, so this file repeats the whole plugin config with
 ## requiredRoles: [prefill, decode] as its only change (comments included).
-## scripts/tests/test_coord_disaggregation_pd_only.py keeps the two equal.
 ## The encode profile and filter stay: with no encode-labeled pods and no encode step
 ## in the PD-only Coordinator pipeline, they are never called.
 ## See the PD-only note in ../README.md's Installation Instructions.

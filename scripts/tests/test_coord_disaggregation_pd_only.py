@@ -9,14 +9,17 @@ otherwise live in one place:
 - coordinator/components/pd-only/patch-pd-only.yaml repeats the Coordinator's
   whole coordinator.yaml, because it replaces that ConfigMap key.
 
-These tests keep each copy equal to its source except for what PD-only drops,
-and check that the coordinator/pd-only and coordinator/pd-only-gke overlays
-build the same objects as base and gke with only the pipeline changed.
+Both copies are generated from their sources by scripts/coord-disaggregation-pd-only.py,
+comments included. These tests check that the committed copies are up to date, that
+each equals its source except for what PD-only drops, and that the
+coordinator/pd-only and coordinator/pd-only-gke overlays build the same objects as
+base and gke with only the pipeline changed.
 """
 
 import copy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,6 +44,13 @@ def _plugins(values_file: Path) -> dict:
 def _screener(plugins: dict) -> dict:
     [screener] = [p for p in plugins["plugins"] if p["type"] == "disaggregatedset-rollout-screener"]
     return screener
+
+
+def test_pd_only_copies_are_generated_from_their_sources():
+    """Edit the originals, then run scripts/coord-disaggregation-pd-only.py."""
+    script = REPO_ROOT / "scripts/coord-disaggregation-pd-only.py"
+    result = subprocess.run([sys.executable, str(script), "--check"], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
 
 
 def test_pd_only_router_values_set_only_the_plugin_config():

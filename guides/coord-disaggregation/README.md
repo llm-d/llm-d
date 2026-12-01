@@ -290,6 +290,11 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 >   esac
 >   ```
 >
+>   If the Coordinator is already running (a live EPD deployment switched to PD-only, as
+>   step 2 allows), restart it after applying the overlay: it reads its ConfigMap only
+>   when its pod starts, so it would keep the EPD pipeline and its `encode` calls would
+>   fail. Run `kubectl rollout restart deployment/llm-d-coordinator -n ${NAMESPACE}`.
+>
 > * Step 4: skip entirely — the multimedia downloader is only used by the `replace-media-urls` pipeline step.
 
 ### 1. Deploy the llm-d Router
