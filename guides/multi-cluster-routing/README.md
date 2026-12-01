@@ -84,12 +84,12 @@ For agentic and multi-turn workloads, use `agentic-session`.
   session stays even while low-priority work queues. A cluster without flow control is full when its average vLLM
   queue per pod reaches 4 (`maxQueue`). Priorities come from the hub's `--objectives-file` (commented out in
   [`router/hub-agentic-session.values.yaml`](router/hub-agentic-session.values.yaml)); without it, every request
-  counts as priority 0.
+  counts as priority 0. The cluster routers get it only with `forwardInputControlHeaders: true`.
 - **Check:** Step 6's `verify.py` also sends multi-turn sessions and fails if a session lands on more than one
   cluster. To see where each session went, run the hub with `router.epp.flags.v: 4` and look for
   `Rendezvous - picked endpoint` in its log.
-- **Limit:** affinity needs a session header (`x-session-id`, `x-session-affinity` or `x-claude-code-session-id`)
-  or chat messages, whose prefix up to the first user message identifies the session.
+- **Limit:** affinity needs `x-session-id`, an agent session header (through `agent-identity`) or chat messages,
+  whose prefix up to the first user message identifies the session.
 
 Other policies, such as the multicluster prefix-cache scorer or session-affinity filter, need their own
 configuration.
