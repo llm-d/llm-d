@@ -41,10 +41,12 @@ if [[ "${1:-}" == "kustomize" ]]; then exec "${REAL_KUBECTL}" "$@"; fi
 case "${1:-} ${2:-}" in
   "get priorityclass") [[ "${FAKE_PRIORITYCLASS:-1}" == "1" ]] && exit 0 || exit 1 ;;
 esac
-# CRD installs arrive as `kubectl apply -f -` (no -n) piped from the gh helper;
-# namespace-scoped applies always carry -n, so this only ever matches CRDs.
-if [[ "${1:-}" == "apply" && "$*" == *"-f -"* && "$*" != *" -n "* && "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]]; then
-  exit 1
+# CRD installs arrive as `kubectl apply -f <tempfile>` (no -n): the gh helper
+# downloads the manifest to a file first, then hands it to kubectl.
+# Namespace-scoped applies always carry -n as the second argument.
+if [[ "${1:-}" == "apply" && "${2:-}" == "-f" ]]; then
+  [[ "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]] && exit 1
+  exit 0
 fi
 exit 0
 """
@@ -137,11 +139,11 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
     calls = _calls(tmp_path)
 
     # CRDs from prerequisites.crds: fetched through the gh helper (versions
-    # resolved from guides/env.sh) and piped to plain `kubectl apply -f -`.
+    # resolved from guides/env.sh) applied from a downloaded tempfile.
     crd_fetches = [c for c in calls if c.startswith("gh release download")]
     assert len(crd_fetches) == 2
     assert "gateway-api-inference-extension" in crd_fetches[0] and "llm-d-router" in crd_fetches[1]
-    crd_applies = [c for c in calls if c == "kubectl apply -f -"]
+    crd_applies = [c for c in calls if c.startswith("kubectl apply -f /")]
     assert len(crd_applies) == 2
 
     # Model server: the guide's gke overlay plus the CI PriorityClass.

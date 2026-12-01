@@ -98,7 +98,7 @@ source ${REPO_ROOT}/guides/env.sh
 <!-- guide:prerequisites.gaie start -->
 ```bash
 # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 <!-- guide:prerequisites.gaie end -->
 
@@ -275,7 +275,9 @@ for i in 1 2; do
     --namespace="${NAMESPACE}" \
     --env="IP=${IP}" \
     --env="MODEL=${MODEL}" \
-    -- /bin/sh -c 'set -e; resp=$(curl -sS -X POST "http://${IP}/v1/completions" -H "Content-Type: application/json" -d "{\"model\": \"${MODEL}\", \"prompt\": \"How are you today?\", \"max_tokens\": 5}"); echo "${resp}"; echo "${resp}" | jq -e ".choices[0].text | length > 0" >/dev/null'
+    -- /bin/sh -c 'set -e; payload="{\"model\": \"${MODEL}\", \"prompt\": \"How are you today?\", \"max_tokens\": 5}"; \
+       resp=$(curl -sS -X POST "http://${IP}/v1/completions" -H "Content-Type: application/json" -d "$payload"); \
+       echo "${resp}"; echo "${resp}" | jq -e ".choices[0].text | length > 0" >/dev/null'
 done
 ```
 <!-- guide:verify.tests.sleep_wake end -->

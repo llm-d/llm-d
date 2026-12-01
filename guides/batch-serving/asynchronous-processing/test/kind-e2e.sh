@@ -124,7 +124,7 @@ ok "Cluster up"
 # 2. Prerequisites (GAIE CRDs, namespaces, dummy HF token)
 # ---------------------------------------------------------------------------
 log "Installing Gateway API Inference Extension CRDs (${GAIE_VERSION})"
-$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 
 kubectl create namespace "${BASELINE_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -

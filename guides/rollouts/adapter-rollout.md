@@ -70,7 +70,7 @@ Install the `InferenceModelRewrite` CRD:
 
   ```bash
   source ${REPO_ROOT}/guides/env.sh
-  $REPO_ROOT/guides/recipes/apply-release-manifest.sh llm-d/llm-d-router ${ROUTER_RELEASE_VERSION} manifests.yaml
+  ${REPO_ROOT}/guides/recipes/apply-release-manifest.sh llm-d/llm-d-router ${ROUTER_RELEASE_VERSION} manifests.yaml
   ```
 
 Apply the following `InferenceModelRewrite` CR to map `small-segment-lora` → `small-segment-lora-v1`:

@@ -247,10 +247,10 @@ have installed them; applying them again is harmless):
 <!-- guide:prerequisites.crds start -->
 ```bash
 # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 
 # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-$REPO_ROOT/guides/recipes/apply-release-manifest.sh llm-d/llm-d-router ${ROUTER_RELEASE_VERSION} manifests.yaml
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh llm-d/llm-d-router ${ROUTER_RELEASE_VERSION} manifests.yaml
 ```
 <!-- guide:prerequisites.crds end -->
 

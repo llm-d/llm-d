@@ -37,7 +37,7 @@ On GKE versions earlier than `1.34.0-gke.1626000`, install the Inference Extensi
 
 ```bash
 # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-$REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
 ```
 
 Verify the APIs are available:

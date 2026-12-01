@@ -211,7 +211,7 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 
   ```bash
   # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-  $REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+  ${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
   ```
 
 * Install the [LeaderWorkerSet controller](https://lws.sigs.k8s.io/docs/installation/)

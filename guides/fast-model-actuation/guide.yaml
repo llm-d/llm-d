@@ -5,29 +5,29 @@ env:
     REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
 
     GUIDE_NAME: fast-model-actuation
-    NAMESPACE:  llm-d-fast-model-actuation
+    NAMESPACE: llm-d-fast-model-actuation
 
     # FMA controller/CRD/image version. Bump alongside the pinned image tags in
     # modelserver/launcherconfig.yaml and requester/deployment.yaml on upgrade.
-    FMA_VERSION:             { default: "0.8.0" }
+    FMA_VERSION: {default: "0.8.0"}
     FMA_CHART_INSTANCE_NAME: fma
 
-    MODEL:           { default: "Qwen/Qwen3-0.6B" }
+    MODEL: {default: "Qwen/Qwen3-0.6B"}
 
     # Platform overlay under platform/: how the launcher pod gets at the node's
     # GPUs without requesting them. `ocp` = nvidia RuntimeClass + GPU Feature
     # Discovery labels (OpenShift with the NVIDIA GPU Operator); `gke` = privileged
     # launcher with the host driver tree mounted, GKE node labels and taints.
-    INFRA_PROVIDER:  { default: ocp, values: [ocp, gke] }
+    INFRA_PROVIDER: {default: ocp, values: [ocp, gke]}
 
     # VERIFICATION
-    CURL_TEST_IMAGE: { default: "cfmanteiga/alpine-bash-curl-jq:latest" }
+    CURL_TEST_IMAGE: {default: "cfmanteiga/alpine-bash-curl-jq:latest"}
 
     # BENCHMARK
     BENCHMARK_REF: main
-    HARNESS:       nop
-    WORKLOAD:      nop.yaml
-    GATEWAY_CLASS: { default: epponly, values: [epponly, gke, agentgateway, istio] }
+    HARNESS: nop
+    WORKLOAD: nop.yaml
+    GATEWAY_CLASS: {default: epponly, values: [epponly, gke, agentgateway, istio]}
 
   source: ["${REPO_ROOT}/guides/env.sh"]
 
@@ -40,7 +40,7 @@ prerequisites:
   gaie:
     - run: |
         # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-        $REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+        ${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
   namespace:
     - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
 
@@ -144,7 +144,9 @@ verify:
               --namespace="${NAMESPACE}" \
               --env="IP=${IP}" \
               --env="MODEL=${MODEL}" \
-              -- /bin/sh -c 'set -e; resp=$(curl -sS -X POST "http://${IP}/v1/completions" -H "Content-Type: application/json" -d "{\"model\": \"${MODEL}\", \"prompt\": \"How are you today?\", \"max_tokens\": 5}"); echo "${resp}"; echo "${resp}" | jq -e ".choices[0].text | length > 0" >/dev/null'
+              -- /bin/sh -c 'set -e; payload="{\"model\": \"${MODEL}\", \"prompt\": \"How are you today?\", \"max_tokens\": 5}"; \
+                 resp=$(curl -sS -X POST "http://${IP}/v1/completions" -H "Content-Type: application/json" -d "$payload"); \
+                 echo "${resp}"; echo "${resp}" | jq -e ".choices[0].text | length > 0" >/dev/null'
           done
 
 benchmark:

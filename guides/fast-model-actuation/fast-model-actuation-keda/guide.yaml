@@ -5,34 +5,34 @@ env:
     REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
 
     GUIDE_NAME: fast-model-actuation-keda
-    NAMESPACE:  llm-d-fast-model-actuation-keda
+    NAMESPACE: llm-d-fast-model-actuation-keda
 
     # Namespace where Prometheus/monitoring runs and scrapes the EPP. On generic
     # Kubernetes, the keda/k8s overlay's TriggerAuthentication reads the bundled
     # Prometheus CA copied from here (see the guide's generic-Kubernetes note).
-    MONITORING_NAMESPACE: { default: "llm-d-monitoring" }
+    MONITORING_NAMESPACE: {default: "llm-d-monitoring"}
 
     # FMA controller/CRD/image version.
-    FMA_VERSION:             { default: "0.8.0" }
+    FMA_VERSION: {default: "0.8.0"}
     FMA_CHART_INSTANCE_NAME: fma
 
-    MODEL:           { default: "Qwen/Qwen3-0.6B" }
+    MODEL: {default: "Qwen/Qwen3-0.6B"}
 
     # Platform: selects platform/<INFRA_PROVIDER> (how the launcher reaches the
     # GPUs -- see the base guide), router/monitoring-<INFRA_PROVIDER>.values.yaml
     # (who scrapes the EPP: OpenShift user-workload monitoring vs Google Managed
     # Prometheus) and keda/<INFRA_PROVIDER> (which Prometheus KEDA queries:
     # Thanos Querier vs the GMP frontend).
-    INFRA_PROVIDER:  { default: ocp, values: [ocp, gke] }
+    INFRA_PROVIDER: {default: ocp, values: [ocp, gke]}
 
     # VERIFICATION
-    CURL_TEST_IMAGE: { default: "cfmanteiga/alpine-bash-curl-jq:latest" }
+    CURL_TEST_IMAGE: {default: "cfmanteiga/alpine-bash-curl-jq:latest"}
 
     # BENCHMARK
     BENCHMARK_REF: main
-    HARNESS:       inference-perf
-    WORKLOAD:      shared_prefix_synthetic_heavy.yaml
-    GATEWAY_CLASS: { default: epponly, values: [epponly, gke, agentgateway, istio] }
+    HARNESS: inference-perf
+    WORKLOAD: shared_prefix_synthetic_heavy.yaml
+    GATEWAY_CLASS: {default: epponly, values: [epponly, gke, agentgateway, istio]}
 
   source: ["${REPO_ROOT}/guides/env.sh"]
 
@@ -43,7 +43,7 @@ prerequisites:
         export BRANCH=main
         git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
   gaie:
-    - run: $REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+    - run: ${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
   keda:
     - run: |
         # KEDA (or, on OpenShift, the Custom Metrics Autoscaler Operator) must be

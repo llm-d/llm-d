@@ -75,7 +75,7 @@ prerequisites:
   gaie:
     - run: |
         # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-        $REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+        ${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
   # The E/PD and E/P/D topologies run their roles as an LWS DisaggregatedSet. skip_in ci:
   # the nightly clusters already run LWS, and a second release would collide.
   lws:
@@ -185,7 +185,9 @@ verify:
               for i in 1 2; do
                 curl -sS -o /dev/null -w "image request ${i}: HTTP %{http_code}\n" -X POST "http://${IP}/v1/chat/completions" \
                   -H "Content-Type: application/json" \
-                  -d "{\"model\": \"${MODEL}\", \"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"${P} What color is this image?\"}, {\"type\": \"image_url\", \"image_url\": {\"url\": \"${IMG}\"}}]}], \"max_tokens\": 16}"
+                  -d "{\"model\": \"${MODEL}\", \"messages\": [{\"role\": \"user\", \"content\": \
+                      [{\"type\": \"text\", \"text\": \"${P} What color is this image?\"}, \
+                       {\"type\": \"image_url\", \"image_url\": {\"url\": \"${IMG}\"}}]}], \"max_tokens\": 16}"
               done
               curl -sS -o /dev/null -w "text-only request: HTTP %{http_code}\n" -X POST "http://${IP}/v1/chat/completions" \
                 -H "Content-Type: application/json" \

@@ -64,7 +64,7 @@ This guide includes configurations for the following accelerators and inference 
 
    ```bash
    # Installed via the gh CLI (curl fallback) to avoid 618 jwt:expired failures on GitHub release redirects
-   $REPO_ROOT/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
+   ${REPO_ROOT}/guides/recipes/apply-release-manifest.sh kubernetes-sigs/gateway-api-inference-extension ${GAIE_VERSION} v1-manifests.yaml
    ```
 
 5. Create the namespace:

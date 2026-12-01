@@ -28,10 +28,16 @@ FAKE_KUBECTL = """#!/usr/bin/env bash
 echo "kubectl $*" >> "${FAKE_CALLS}"
 # Rendering is real: the script builds the guide's model server overlay.
 if [[ "${1:-}" == "kustomize" ]]; then exec "${REAL_KUBECTL}" "$@"; fi
-# CRD installs arrive as `kubectl apply -f -` (no -n) piped from the gh helper;
-# namespace-scoped applies always carry -n, so this only ever matches CRDs.
-if [[ "${1:-}" == "apply" && "$*" == *"-f -"* && "$*" != *" -n "* && "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]]; then
-  exit 1
+# CRD installs arrive as `kubectl apply -f <tempfile>` (no -n): the gh helper
+# downloads the manifest to a file first, then hands it to kubectl.
+# Namespace-scoped applies always carry -n as the second argument.
+if [[ "${1:-}" == "apply" && "${2:-}" == "-f" ]]; then
+  if [[ "${FAKE_CRD_APPLY_FAIL:-0}" == "1" ]]; then
+    exit 1
+  fi
+  cat "$3" >> "${FAKE_STDIN_APPLIED}"
+  echo "---" >> "${FAKE_STDIN_APPLIED}"
+  exit 0
 fi
 if [[ "${1:-}" == "apply" && "$*" == *"-f -"* ]]; then
   cat >> "${FAKE_STDIN_APPLIED}"
@@ -131,7 +137,7 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
     # (version resolved from guides/env.sh) and piped to kubectl.
     crd_fetch = _index(calls, "gh release download")
     assert "gateway-api-inference-extension" in calls[crd_fetch]
-    crd = _index(calls, "kubectl apply -f -")
+    crd = _index(calls, "kubectl apply -f /")
 
     # The router: deploy.standalone with the Optimized Baseline values, release
     # name agentic-api, which is what LLM_API_BASE resolves the EPP from.
@@ -188,5 +194,5 @@ def test_crd_install_gives_up_after_three_attempts(tmp_path: Path) -> None:
     result = _run(tmp_path, FAKE_CRD_APPLY_FAIL="1")
     assert result.returncode != 0
     assert "CRD install failed after 3 attempts" in result.stderr
-    assert len([c for c in _calls(tmp_path) if c == "kubectl apply -f -"]) == 3
+    assert len([c for c in _calls(tmp_path) if c.startswith("kubectl apply -f /")]) == 3
     assert not any(c.startswith("helm ") for c in _calls(tmp_path))
