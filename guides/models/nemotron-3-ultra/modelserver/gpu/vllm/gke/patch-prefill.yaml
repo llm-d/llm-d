@@ -16,8 +16,6 @@ spec:
                 gke-gcsfuse/cpu-limit: "0"
                 gke-gcsfuse/ephemeral-storage-limit: "0"
             spec:
-              # Attach GKE service account linked to GCP IAM storage permissions
-              serviceAccountName: agentic-serving-gpu-vllm-sa
               containers:
                 - name: modelserver
                   command: ["vllm", "serve"]
@@ -32,6 +30,7 @@ spec:
                     - "--kv-cache-dtype=fp8"
                     - "--enable-auto-tool-choice"
                     - "--enable-prefix-caching"
+                    - "--prefix-cache-retention-interval=0"
                     - "--tool-call-parser=qwen3_coder"
                     - "--reasoning-parser=nemotron_v3"
                     - "--model-loader-extra-config"
