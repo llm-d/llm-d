@@ -173,6 +173,8 @@ spec:
           args:
             - ${MODEL}
             - --max_model_len=2048
+            # Without eager mode, vLLM CPU can hang in startup warmup on this 2-CPU pod.
+            - --enforce-eager
             - --disable-access-log-for-endpoints=/health,/metrics,/v1/models
           env:
             - name: VLLM_CPU_KVCACHE_SPACE
