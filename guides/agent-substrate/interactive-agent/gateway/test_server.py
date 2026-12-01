@@ -1,0 +1,1299 @@
+#!/usr/bin/env python3
+"""Behavioral tests for Session Gateway + Zero-Wake Web UI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import pathlib
+import ssl
+import subprocess
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+import server as gw
+
+
+class FakeClock:
+    def __init__(self, start: float = 1_700_000_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> float:
+        self.now += seconds
+        return self.now
+
+
+class FakeSubstrateController(gw.SubstrateController):
+    """In-memory SubstrateController recording every control-plane action."""
+
+    def __init__(self) -> None:
+        self.actors: dict[str, gw.ActorInfo] = {}
+        self.egress_policies: dict[str, str] = {}
+        self.calls: list[tuple[str, Any]] = []
+        self.fail_egress_policy = False
+        self.suspend_gate: asyncio.Event | None = None
+        self.suspend_entered: asyncio.Event | None = None
+        self.delete_gate: asyncio.Event | None = None
+        self.delete_entered: asyncio.Event | None = None
+
+    async def create_actor(self, actor_name: str) -> None:
+        self.calls.append(("create_actor", actor_name))
+        self.actors[actor_name] = gw.ActorInfo(
+            name=actor_name, state=gw.ACTOR_STATE_SUSPENDED, version=1
+        )
+
+    async def apply_egress_policy(self, actor_name: str, policy_path: str) -> None:
+        self.calls.append(("apply_egress_policy", (actor_name, policy_path)))
+        if self.fail_egress_policy:
+            raise gw.SubstrateCommandError("simulated egress policy error")
+        self.egress_policies[actor_name] = policy_path
+
+    async def suspend_actor(self, actor_name: str) -> None:
+        self.calls.append(("suspend_actor", actor_name))
+        if self.suspend_gate is not None:
+            if self.suspend_entered is not None:
+                self.suspend_entered.set()
+            await self.suspend_gate.wait()
+        prev = self.actors.get(actor_name)
+        ver = (prev.version + 1) if prev else 1
+        self.actors[actor_name] = gw.ActorInfo(
+            name=actor_name, state=gw.ACTOR_STATE_SUSPENDED, worker_pod="", version=ver
+        )
+
+    async def delete_actor(self, actor_name: str) -> None:
+        self.calls.append(("delete_actor", actor_name))
+        if self.delete_gate is not None:
+            if self.delete_entered is not None:
+                self.delete_entered.set()
+            await self.delete_gate.wait()
+        self.actors.pop(actor_name, None)
+
+    async def delete_egress_policy(self, actor_name: str) -> None:
+        self.calls.append(("delete_egress_policy", actor_name))
+        self.egress_policies.pop(actor_name, None)
+
+    async def list_actors(self) -> dict[str, gw.ActorInfo]:
+        self.calls.append(("list_actors", None))
+        return dict(self.actors)
+
+    def mark_running(self, actor_name: str, worker_pod: str = "ate-system/worker-0") -> None:
+        prev = self.actors.get(actor_name)
+        ver = (prev.version + 1) if prev else 1
+        self.actors[actor_name] = gw.ActorInfo(
+            name=actor_name,
+            state=gw.ACTOR_STATE_RUNNING,
+            worker_pod=worker_pod,
+            version=ver,
+        )
+
+
+class MockRouterServer:
+    """Local HTTP stub for atenet-router bound strictly to 127.0.0.1."""
+
+    def __init__(self, controller: FakeSubstrateController) -> None:
+        self.controller = controller
+        self.requests: list[dict[str, Any]] = []
+        self.gate: asyncio.Event | None = None
+        self.entered_gate: asyncio.Event | None = None
+        self.gate_match_substring: str | None = None
+        self.auto_mark_running: bool = True
+        self.next_status: int = 200
+        self.scripted_responses: list[tuple[int, str]] = []
+        self.fail_match_substring: str | None = None
+        self.reply_text: str = "Benchmark complete: 142 ns/op, 2 allocs/op."
+        self.next_response_headers: dict[str, str] = {}
+        self.response_delay_seconds: float = 0.0
+        self._server: TestServer | None = None
+
+    async def _handle_chat(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        captured = {
+            "headers": {k.lower(): v for k, v in request.headers.items()},
+            "body": body,
+        }
+        self.requests.append(captured)
+
+        prompt_text = ""
+        msgs = body.get("messages")
+        if isinstance(msgs, list) and msgs and isinstance(msgs[0], dict):
+            prompt_text = str(msgs[0].get("content", ""))
+
+        target = request.headers.get("ate-target-actor", "")
+        if self.auto_mark_running and "/" in target:
+            _, actor_name = target.split("/", 1)
+            self.controller.mark_running(actor_name)
+
+        if self.fail_match_substring and self.fail_match_substring in prompt_text:
+            return web.Response(status=500, text="simulated upstream 500")
+
+        should_gate = self.gate is not None and (
+            self.gate_match_substring is None
+            or self.gate_match_substring in prompt_text
+        )
+        if should_gate and self.gate is not None:
+            if self.entered_gate is not None:
+                self.entered_gate.set()
+            await self.gate.wait()
+
+        if self.scripted_responses:
+            status_code, body_text = self.scripted_responses.pop(0)
+            if status_code != 200:
+                return web.Response(status=status_code, text=body_text)
+
+        if self.next_status != 200:
+            return web.Response(status=self.next_status, text="upstream router error")
+
+        if self.response_delay_seconds > 0:
+            await asyncio.sleep(self.response_delay_seconds)
+
+        headers = dict(self.next_response_headers) if self.next_response_headers else None
+        return web.json_response(
+            {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": self.reply_text},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+
+    async def start(self) -> str:
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", self._handle_chat)
+        self._server = TestServer(app, host="127.0.0.1")
+        await self._server.start_server()
+        return f"http://127.0.0.1:{self._server.port}"
+
+    async def close(self) -> None:
+        if self._server is not None:
+            await self._server.close()
+
+
+class ParserUnitTests(unittest.TestCase):
+    """Pure unit tests for Prometheus vLLM and kubectl-ate JSON parsers."""
+
+    def test_vllm_prometheus_metrics_parser_multi_replica(self) -> None:
+        pod_a = """
+# HELP vllm:prefix_cache_hits_total Prefix cache hits
+# TYPE vllm:prefix_cache_hits_total counter
+vllm:prefix_cache_hits_total{engine="0",model_name="Qwen/Qwen3-32B"} 3000.0
+vllm:prefix_cache_queries_total{engine="0",model_name="Qwen/Qwen3-32B"} 4000.0
+vllm:kv_offload_total_bytes_total{engine="0",transfer_type="CPU_to_GPU"} 1.073741824e+09 1700000001000
+vllm:kv_offload_total_bytes_total{engine="0",transfer_type="GPU_to_CPU"} 2.147483648e+09
+"""
+        pod_b = """
+vllm:prefix_cache_hits_total 1000
+vllm:prefix_cache_queries_total 4000
+vllm:kv_offload_total_bytes_total{transfer_type="CPU_to_GPU"} 536870912
+vllm:kv_offload_read_bytes_total 1000
+"""
+        snap = gw.aggregate_vllm_metrics([("pod-a", pod_a), ("pod-b", pod_b)])
+        self.assertEqual(snap.pods_scraped, 2)
+        self.assertEqual(snap.pod_names, ["pod-a", "pod-b"])
+        self.assertAlmostEqual(snap.prefix_cache_hits_total, 4000.0)
+        self.assertAlmostEqual(snap.prefix_cache_queries_total, 8000.0)
+        self.assertAlmostEqual(snap.prefix_cache_hit_rate or 0.0, 0.5)
+        self.assertEqual(snap.to_dict()["prefix_cache_hit_pct"], 50.0)
+        self.assertAlmostEqual(
+            snap.kv_offload_cpu_to_gpu_bytes, 1073741824.0 + 536870912.0 + 1000.0
+        )
+        self.assertAlmostEqual(snap.kv_offload_gpu_to_cpu_bytes, 2147483648.0)
+        self.assertAlmostEqual(
+            snap.kv_offload_total_bytes,
+            1073741824.0 + 2147483648.0 + 536870912.0 + 1000.0,
+        )
+
+    def test_vllm_metrics_zero_queries_has_none_hit_rate(self) -> None:
+        snap = gw.parse_vllm_prometheus_metrics(
+            "vllm:prefix_cache_hits_total 0\nvllm:prefix_cache_queries_total 0\n"
+        )
+        self.assertIsNone(snap.prefix_cache_hit_rate)
+        self.assertIsNone(snap.to_dict()["prefix_cache_hit_pct"])
+        self.assertIsNone(snap.num_requests_running)
+        self.assertIsNone(snap.num_requests_waiting)
+        self.assertIsNone(snap.avg_e2e_ms)
+        self.assertIsNone(snap.avg_ttft_ms)
+
+    def test_vllm_metrics_expanded_queue_and_latency_histograms(self) -> None:
+        pod_a = """
+vllm:num_requests_running{model_name="Qwen/Qwen3-32B"} 3
+vllm:num_requests_waiting{model_name="Qwen/Qwen3-32B"} 1
+vllm:e2e_request_latency_seconds_sum{model_name="Qwen/Qwen3-32B"} 12.5
+vllm:e2e_request_latency_seconds_count{model_name="Qwen/Qwen3-32B"} 5
+vllm:time_to_first_token_seconds_sum{model_name="Qwen/Qwen3-32B"} 0.8
+vllm:time_to_first_token_seconds_count{model_name="Qwen/Qwen3-32B"} 4
+"""
+        pod_b = """
+vllm:num_requests_running{model_name="Qwen/Qwen3-32B"} 2
+vllm:num_requests_waiting{model_name="Qwen/Qwen3-32B"} 4
+vllm:e2e_request_latency_seconds_sum{model_name="Qwen/Qwen3-32B"} 7.5
+vllm:e2e_request_latency_seconds_count{model_name="Qwen/Qwen3-32B"} 5
+vllm:time_to_first_token_seconds_sum{model_name="Qwen/Qwen3-32B"} 1.2
+vllm:time_to_first_token_seconds_count{model_name="Qwen/Qwen3-32B"} 6
+"""
+        snap = gw.aggregate_vllm_metrics([("pod-a", pod_a), ("pod-b", pod_b)])
+        self.assertEqual(snap.num_requests_running, 5.0)
+        self.assertEqual(snap.num_requests_waiting, 5.0)
+        self.assertAlmostEqual(snap.avg_e2e_ms or 0.0, 2000.0)
+        self.assertAlmostEqual(snap.avg_ttft_ms or 0.0, 200.0)
+        d = snap.to_dict()
+        self.assertEqual(d["num_requests_running"], 5.0)
+        self.assertEqual(d["num_requests_waiting"], 5.0)
+        self.assertAlmostEqual(d["avg_e2e_ms"], 2000.0)
+        self.assertAlmostEqual(d["avg_ttft_ms"], 200.0)
+
+        zero_cnt = gw.parse_vllm_prometheus_metrics(
+            "vllm:e2e_request_latency_seconds_sum 0\n"
+            "vllm:e2e_request_latency_seconds_count 0\n"
+            "vllm:time_to_first_token_seconds_sum 0\n"
+            "vllm:time_to_first_token_seconds_count 0\n"
+        )
+        self.assertIsNone(zero_cnt.avg_e2e_ms)
+        self.assertIsNone(zero_cnt.avg_ttft_ms)
+
+    def test_parse_kubectl_ate_actors_json_worker_and_node_variants(self) -> None:
+        raw = json.dumps(
+            {
+                "actors": [
+                    {
+                        "metadata": {"name": "agent-aaaa1111", "version": "2"},
+                        "status": {
+                            "state": "ACTOR_STATE_RUNNING",
+                            "worker": "worker-pod-a",
+                            "assignedNode": "gke-node-pool-1",
+                        },
+                    },
+                    {
+                        "metadata": {"name": "agent-bbbb2222", "version": "4"},
+                        "status": {
+                            "state": "ACTOR_STATE_RUNNING",
+                            "workerPod": "worker-pod-b",
+                            "nodeName": "gke-node-pool-2",
+                        },
+                    },
+                ]
+            }
+        )
+        parsed = gw.parse_kubectl_ate_actors_json(raw)
+        self.assertEqual(parsed["agent-aaaa1111"].worker, "worker-pod-a")
+        self.assertEqual(parsed["agent-aaaa1111"].worker_pod, "worker-pod-a")
+        self.assertEqual(parsed["agent-aaaa1111"].node, "gke-node-pool-1")
+        self.assertEqual(parsed["agent-bbbb2222"].worker, "worker-pod-b")
+        self.assertEqual(parsed["agent-bbbb2222"].node, "gke-node-pool-2")
+
+    def test_parse_kubectl_ate_actors_json_protojson(self) -> None:
+        raw = json.dumps(
+            {
+                "actors": [
+                    {
+                        "metadata": {
+                            "atespace": "agent-hermes-interactive",
+                            "name": "agent-deadbeef",
+                            "version": "3",
+                        },
+                        "status": {
+                            "state": "ACTOR_STATE_RUNNING",
+                            "workerAssignment": {
+                                "workerNamespace": "ate-system",
+                                "workerPod": "hermes-worker-7",
+                            },
+                        },
+                    },
+                    {
+                        "metadata": {
+                            "atespace": "agent-hermes-interactive",
+                            "name": "agent-00112233",
+                            "version": "1",
+                        },
+                        "status": {"state": "ACTOR_STATE_SUSPENDED"},
+                    },
+                ]
+            }
+        )
+        parsed = gw.parse_kubectl_ate_actors_json(raw)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed["agent-deadbeef"].state, "ACTOR_STATE_RUNNING")
+        self.assertEqual(parsed["agent-deadbeef"].worker_pod, "ate-system/hermes-worker-7")
+        self.assertEqual(parsed["agent-deadbeef"].version, 3)
+        self.assertEqual(parsed["agent-00112233"].state, "ACTOR_STATE_SUSPENDED")
+        self.assertEqual(parsed["agent-00112233"].worker_pod, "")
+        self.assertEqual(gw.parse_kubectl_ate_actors_json("{}"), {})
+
+
+class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    """End-to-end HTTP tests exercising SQLite, mock router, telemetry, and IdleSuspender."""
+
+    async def asyncSetUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = pathlib.Path(self._tmpdir.name)
+        self.db_path = str(self.tmp_path / "sessions.db")
+        self.egress_policy_path = self.tmp_path / "egress-policy.yaml"
+        self.egress_policy_path.write_text(
+            "rules:\n  - http:\n      hostnames: [\"llmd.local\"]\n      ports:\n        numbers: [80]\n",
+            encoding="utf-8",
+        )
+        self.clock = FakeClock()
+        self.controller = FakeSubstrateController()
+        self.router = MockRouterServer(self.controller)
+        self.router_url = await self.router.start()
+
+        # Start a local mock vLLM metrics server on 127.0.0.1.
+        self.vllm_metrics_body = (
+            'vllm:prefix_cache_hits_total{engine="0"} 7500\n'
+            'vllm:prefix_cache_queries_total{engine="0"} 10000\n'
+            'vllm:kv_offload_total_bytes_total{engine="0",transfer_type="CPU_to_GPU"} 268435456\n'
+            'vllm:kv_offload_total_bytes_total{engine="0",transfer_type="GPU_to_CPU"} 536870912\n'
+        )
+        async def _handle_metrics(_req: web.Request) -> web.Response:
+            return web.Response(text=self.vllm_metrics_body)
+
+        vllm_app = web.Application()
+        vllm_app.router.add_get("/metrics", _handle_metrics)
+        self.vllm_server = TestServer(vllm_app, host="127.0.0.1")
+        await self.vllm_server.start_server()
+        vllm_url = f"http://127.0.0.1:{self.vllm_server.port}/metrics"
+
+        self.api_key = "test-hermes-secret-key-0123456789"
+        self.config = gw.GatewayConfig(
+            port=8080,
+            host="127.0.0.1",
+            db_path=self.db_path,
+            atenet_addr=self.router_url,
+            atespace="agent-hermes-interactive",
+            actor_template="hermes-interactive",
+            egress_policy_path=str(self.egress_policy_path),
+            hermes_api_key=self.api_key,
+            model_name="Qwen/Qwen3-32B",
+            inference_objective="premium-traffic",
+            idle_timeout_seconds=60.0,
+            idle_poll_interval_seconds=5.0,
+            router_timeout_seconds=30.0,
+            vllm_metrics_urls=(vllm_url,),
+        )
+        self.app = gw.create_app(
+            self.config,
+            controller=self.controller,
+            clock=self.clock,
+            start_background_tasks=False,
+        )
+        self.gateway: gw.SessionGateway = self.app[gw.GATEWAY_KEY]
+        self.server = TestServer(self.app, host="127.0.0.1")
+        self.client = TestClient(self.server)
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        await self.vllm_server.close()
+        await self.router.close()
+        self._tmpdir.cleanup()
+
+    async def test_health_ready_and_index_security_headers(self) -> None:
+        h = await self.client.get("/healthz")
+        self.assertEqual(h.status, 200)
+        self.assertEqual((await h.json())["status"], "ok")
+
+        r = await self.client.get("/readyz")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(await r.json(), {"status": "ready", "db": "ok"})
+
+        idx = await self.client.get("/")
+        self.assertEqual(idx.status, 200)
+        html = await idx.text()
+        csp = idx.headers.get("Content-Security-Policy", "")
+        self.assertIn("script-src 'self' 'nonce-", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertEqual(idx.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(idx.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertNotIn("__CSP_NONCE__", html)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotIn("\u2014", html)
+        self.assertIn('id="btn-view-chat"', html)
+        self.assertIn('id="btn-view-dashboard"', html)
+        self.assertIn('id="dashboard-pane"', html)
+        self.assertIn("Shallow-clone https://github.com/llm-d/llm-d-router", html)
+        self.assertIn("Without re-cloning, read /workspace/llm-d-router/pkg/epp/datalayer/endpoint_scope_bench_test.go", html)
+
+    async def test_zero_wake_history_read(self) -> None:
+        # 1. Create session (actor starts SUSPENDED; egress policy applied).
+        resp = await self.client.post("/api/sessions", json={"title": "Bench Session"})
+        self.assertEqual(resp.status, 201)
+        sess = await resp.json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+        self.assertRegex(sid, r"^sess-[0-9a-f]{8}$")
+        self.assertRegex(actor, r"^agent-[0-9a-f]{8}$")
+        self.assertIn(actor, self.controller.egress_policies)
+
+        # 2. Send Turn 1 so history has real persisted user + assistant messages.
+        turn = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Run prefix-cache benchmarks"},
+        )
+        self.assertEqual(turn.status, 200)
+        self.assertEqual(len(self.router.requests), 1)
+
+        # 3. Suspend actor back to SUSPENDED.
+        susp = await self.client.post(f"/api/sessions/{sid}/suspend")
+        self.assertEqual(susp.status, 200)
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_SUSPENDED)
+
+        # 4. Read session history + list sessions + telemetry -> ZERO router calls!
+        hist_resp = await self.client.get(f"/api/sessions/{sid}")
+        self.assertEqual(hist_resp.status, 200)
+        hist = await hist_resp.json()
+        self.assertEqual(hist["served_from"], "sqlite_zero_wake")
+        self.assertEqual(hist["session"]["state"], gw.ACTOR_STATE_SUSPENDED)
+        self.assertEqual(len(hist["messages"]), 2)
+        self.assertEqual(hist["messages"][0]["role"], "user")
+        self.assertEqual(hist["messages"][0]["content"], "Run prefix-cache benchmarks")
+        self.assertEqual(hist["messages"][1]["role"], "assistant")
+        self.assertEqual(hist["messages"][1]["woke_actor"], 1)
+
+        list_resp = await self.client.get("/api/sessions")
+        self.assertEqual(list_resp.status, 200)
+        tel_resp = await self.client.get("/api/telemetry")
+        self.assertEqual(tel_resp.status, 200)
+
+        # Assert router was NEVER invoked by GET /api/sessions/{id}, /api/sessions, or /api/telemetry.
+        self.assertEqual(len(self.router.requests), 1)
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_SUSPENDED)
+
+    async def test_lazy_wake_wire_headers_and_woke_actor_flag(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Turn 1 from SUSPENDED -> woke_actor = True.
+        r1 = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Turn 1 prompt"},
+        )
+        self.assertEqual(r1.status, 200)
+        d1 = await r1.json()
+        self.assertTrue(d1["woke_actor"])
+        self.assertEqual(d1["assistant_message"]["woke_actor"], 1)
+        self.assertEqual(d1["session"]["state"], gw.ACTOR_STATE_RUNNING)
+        self.assertEqual(d1["session"]["inflight"], 0)
+        self.assertGreaterEqual(d1["latency_ms"], 0.0)
+
+        # Verify exact wire headers sent to atenet-router.
+        req1 = self.router.requests[0]
+        self.assertEqual(
+            req1["headers"]["ate-target-actor"],
+            f"agent-hermes-interactive/{actor}",
+        )
+        self.assertEqual(req1["headers"]["x-hermes-session-id"], sid)
+        self.assertEqual(
+            req1["headers"]["x-llm-d-inference-objective"], "premium-traffic"
+        )
+        self.assertEqual(req1["headers"]["authorization"], f"Bearer {self.api_key}")
+        self.assertEqual(req1["body"]["model"], "Qwen/Qwen3-32B")
+        self.assertEqual(
+            req1["body"]["messages"], [{"role": "user", "content": "Turn 1 prompt"}]
+        )
+
+        # Turn 2 while already RUNNING -> woke_actor = False, custom objective forwarded.
+        r2 = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Turn 2 prompt", "inference_objective": "standard-traffic"},
+        )
+        self.assertEqual(r2.status, 200)
+        d2 = await r2.json()
+        self.assertFalse(d2["woke_actor"])
+        self.assertEqual(d2["assistant_message"]["woke_actor"], 0)
+        self.assertEqual(
+            self.router.requests[1]["headers"]["x-llm-d-inference-objective"],
+            "standard-traffic",
+        )
+
+        # Manual suspend -> Turn 3 wakes again -> woke_actor = True.
+        await self.client.post(f"/api/sessions/{sid}/suspend")
+        r3 = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Turn 3 after suspend"},
+        )
+        self.assertEqual(r3.status, 200)
+        self.assertTrue((await r3.json())["woke_actor"])
+
+    async def test_idle_suspender_respects_timeout_and_inflight_guard(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Wake the actor via Turn 1.
+        r1 = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "Wake up"}
+        )
+        self.assertEqual(r1.status, 200)
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_RUNNING)
+
+        # Advance 30s (< 60s timeout) -> must NOT suspend.
+        self.clock.advance(30.0)
+        suspended = await self.gateway.idle_suspender.run_once()
+        self.assertEqual(suspended, [])
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_RUNNING)
+
+        # Start a slow in-flight turn blocked on router gate.
+        self.router.gate = asyncio.Event()
+        self.router.entered_gate = asyncio.Event()
+        turn_task = asyncio.create_task(
+            self.client.post(
+                f"/api/sessions/{sid}/messages",
+                json={"content": "Long go test -bench run"},
+            )
+        )
+        await asyncio.wait_for(self.router.entered_gate.wait(), timeout=5.0)
+        self.assertEqual(self.gateway.get_inflight(actor), 1)
+
+        # Manual suspend and delete must return 409 while turn is in flight.
+        conflict_susp = await self.client.post(f"/api/sessions/{sid}/suspend")
+        self.assertEqual(conflict_susp.status, 409)
+        conflict_del = await self.client.delete(f"/api/sessions/{sid}")
+        self.assertEqual(conflict_del.status, 409)
+
+        # Advance clock well beyond IDLE_TIMEOUT_SECONDS while turn is in flight.
+        self.clock.advance(300.0)
+        suspended_inflight = await self.gateway.idle_suspender.run_once()
+        self.assertEqual(suspended_inflight, [])
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_RUNNING)
+
+        # Complete the turn; last_active_at updates to current clock before inflight -> 0.
+        self.router.gate.set()
+        turn_resp = await turn_task
+        self.assertEqual(turn_resp.status, 200)
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+        # Immediately 5s after completion -> must NOT suspend.
+        self.clock.advance(5.0)
+        self.assertEqual(await self.gateway.idle_suspender.run_once(), [])
+
+        # Advance past 60s idle with inflight == 0 -> MUST suspend!
+        self.clock.advance(60.0)
+        suspended_now = await self.gateway.idle_suspender.run_once()
+        self.assertEqual(suspended_now, [actor])
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_SUSPENDED)
+        stored = self.gateway.store.get_session(sid)
+        assert stored is not None
+        self.assertEqual(stored["last_state"], gw.ACTOR_STATE_SUSPENDED)
+
+    async def test_telemetry_endpoint_and_manual_suspend_and_delete(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        await self.client.post(f"/api/sessions/{sid}/messages", json={"content": "Hi"})
+        self.clock.advance(15.0)
+
+        tel_resp = await self.client.get("/api/telemetry")
+        self.assertEqual(tel_resp.status, 200)
+        tel = await tel_resp.json()
+        self.assertEqual(tel["atespace"], "agent-hermes-interactive")
+        self.assertEqual(tel["actor_counts"]["ACTOR_STATE_RUNNING"], 1)
+        self.assertEqual(tel["vllm"]["pods_scraped"], 1)
+        self.assertAlmostEqual(tel["vllm"]["prefix_cache_hit_pct"], 75.0)
+        self.assertAlmostEqual(tel["vllm"]["kv_offload_cpu_to_gpu_bytes"], 268435456.0)
+        self.assertAlmostEqual(tel["vllm"]["kv_offload_gpu_to_cpu_bytes"], 536870912.0)
+        self.assertEqual(len(tel["sessions"]), 1)
+        self.assertAlmostEqual(tel["sessions"][0]["idle_seconds_remaining"], 45.0)
+
+        # Manual suspend.
+        susp_resp = await self.client.post(f"/api/sessions/{sid}/suspend")
+        self.assertEqual(susp_resp.status, 200)
+        self.assertEqual((await susp_resp.json())["state"], gw.ACTOR_STATE_SUSPENDED)
+        self.assertEqual(self.controller.actors[actor].state, gw.ACTOR_STATE_SUSPENDED)
+
+        # Delete session -> deletes egress policy + actor + SQLite row.
+        del_resp = await self.client.delete(f"/api/sessions/{sid}")
+        self.assertEqual(del_resp.status, 200)
+        self.assertTrue((await del_resp.json())["deleted"])
+        self.assertNotIn(actor, self.controller.actors)
+        self.assertNotIn(actor, self.controller.egress_policies)
+
+        missing = await self.client.get(f"/api/sessions/{sid}")
+        self.assertEqual(missing.status, 404)
+
+    async def test_create_session_rolls_back_actor_on_egress_policy_failure(self) -> None:
+        self.controller.fail_egress_policy = True
+        resp = await self.client.post("/api/sessions", json={})
+        self.assertEqual(resp.status, 502)
+        self.assertEqual(self.controller.actors, {})
+        self.assertEqual(self.gateway.store.list_sessions(), [])
+        call_names = [c[0] for c in self.controller.calls]
+        self.assertEqual(
+            call_names, ["create_actor", "apply_egress_policy", "delete_actor"]
+        )
+
+    async def test_boundary_validation_rejects_bad_inputs(self) -> None:
+        bad_id = await self.client.get("/api/sessions/not-a-valid-id")
+        self.assertEqual(bad_id.status, 400)
+
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+
+        empty_msg = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "   "}
+        )
+        self.assertEqual(empty_msg.status, 400)
+
+        bad_obj = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "hello", "inference_objective": "bad header\r\ninject"},
+        )
+        self.assertEqual(bad_obj.status, 400)
+
+    async def test_create_session_fails_hard_on_missing_egress_policy_path(self) -> None:
+        self.egress_policy_path.unlink()
+        resp = await self.client.post("/api/sessions", json={})
+        self.assertEqual(resp.status, 500)
+        body = await resp.json()
+        self.assertIn("EGRESS_POLICY_PATH", body["error"])
+        # Must fail before creating any actor or SQLite session row.
+        self.assertEqual(self.controller.calls, [])
+        self.assertEqual(self.controller.actors, {})
+        self.assertEqual(self.gateway.store.list_sessions(), [])
+
+    async def test_concurrent_post_message_vs_suspend_and_delete_races(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Wake actor first so it is RUNNING.
+        wake = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "Wake actor"}
+        )
+        self.assertEqual(wake.status, 200)
+        self.assertEqual(len(self.router.requests), 1)
+
+        # Hold suspend_actor in flight and verify post_message, delete, duplicate suspend,
+        # and IdleSuspender all see explicit busy state and cannot race.
+        self.controller.suspend_gate = asyncio.Event()
+        self.controller.suspend_entered = asyncio.Event()
+        suspend_task = asyncio.create_task(
+            self.client.post(f"/api/sessions/{sid}/suspend")
+        )
+        await asyncio.wait_for(self.controller.suspend_entered.wait(), timeout=5.0)
+        self.assertEqual(self.gateway.get_lifecycle_op(actor), "suspending")
+
+        r_msg = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "Racing turn"}
+        )
+        self.assertEqual(r_msg.status, 409)
+        self.assertEqual(len(self.router.requests), 1)
+
+        r_del = await self.client.delete(f"/api/sessions/{sid}")
+        self.assertEqual(r_del.status, 409)
+
+        r_dup_susp = await self.client.post(f"/api/sessions/{sid}/suspend")
+        self.assertEqual(r_dup_susp.status, 409)
+
+        self.clock.advance(120.0)
+        self.assertEqual(await self.gateway.idle_suspender.run_once(), [])
+
+        self.controller.suspend_gate.set()
+        susp_resp = await suspend_task
+        self.assertEqual(susp_resp.status, 200)
+        self.assertIsNone(self.gateway.get_lifecycle_op(actor))
+
+        # Hold delete_actor in flight and verify post_message and suspend return 409,
+        # and that per-actor lock & lifecycle state are cleaned up after delete.
+        self.controller.suspend_gate = None
+        self.controller.suspend_entered = None
+        self.controller.delete_gate = asyncio.Event()
+        self.controller.delete_entered = asyncio.Event()
+        delete_task = asyncio.create_task(self.client.delete(f"/api/sessions/{sid}"))
+        await asyncio.wait_for(self.controller.delete_entered.wait(), timeout=5.0)
+        self.assertEqual(self.gateway.get_lifecycle_op(actor), "deleting")
+
+        r_msg_del = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "Turn during delete"}
+        )
+        self.assertEqual(r_msg_del.status, 409)
+
+        r_susp_del = await self.client.post(f"/api/sessions/{sid}/suspend")
+        self.assertEqual(r_susp_del.status, 409)
+
+        self.controller.delete_gate.set()
+        del_resp = await delete_task
+        self.assertEqual(del_resp.status, 200)
+        self.assertIsNone(self.gateway.get_lifecycle_op(actor))
+        self.assertNotIn(actor, self.gateway._actor_locks)
+
+    async def test_concurrent_turn_failure_timeout_and_refresh_preservation(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Simulate concurrent poll not yet seeing newly created actor -> must retain in cache.
+        saved_actor = self.controller.actors.pop(actor)
+        refreshed = await self.gateway.refresh_actor_states(allow_stale=False)
+        self.assertIn(actor, refreshed)
+        self.assertEqual(refreshed[actor].state, gw.ACTOR_STATE_SUSPENDED)
+        self.controller.actors[actor] = saved_actor
+
+        # Start Turn 1 (held on gate, keeps actor SUSPENDED in controller to simulate stale poll).
+        self.router.auto_mark_running = False
+        self.router.gate = asyncio.Event()
+        self.router.entered_gate = asyncio.Event()
+        self.router.gate_match_substring = "SLOW_TURN"
+        self.router.fail_match_substring = "FAIL_TURN"
+
+        t1 = asyncio.create_task(
+            self.client.post(
+                f"/api/sessions/{sid}/messages", json={"content": "SLOW_TURN"}
+            )
+        )
+        try:
+            await asyncio.wait_for(self.router.entered_gate.wait(), timeout=5.0)
+            self.assertEqual(self.gateway.get_inflight(actor), 1)
+
+            # Concurrent Turn 2 fails -> remaining == 1 so it must NOT revert state to SUSPENDED
+            # or prematurely promote RESUMING to RUNNING.
+            r2 = await self.client.post(
+                f"/api/sessions/{sid}/messages", json={"content": "FAIL_TURN"}
+            )
+            self.assertEqual(r2.status, 502)
+            self.assertEqual(self.gateway.get_inflight(actor), 1)
+            cached_during = self.gateway.get_cached_actor_info(actor)
+            assert cached_during is not None
+            self.assertEqual(cached_during.state, gw.ACTOR_STATE_RESUMING)
+
+            # Stale poll returning SUSPENDED while inflight > 0 must preserve RESUMING in cache.
+            polled = await self.gateway.refresh_actor_states(allow_stale=False)
+            self.assertEqual(polled[actor].state, gw.ACTOR_STATE_RESUMING)
+        finally:
+            self.router.gate.set()
+
+        # Complete Turn 1 -> inflight drops to 0 and state becomes RUNNING.
+        r1 = await t1
+        self.assertEqual(r1.status, 200)
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+        cached_after = self.gateway.get_cached_actor_info(actor)
+        assert cached_after is not None
+        self.assertEqual(cached_after.state, gw.ACTOR_STATE_RUNNING)
+
+        # Timeout on sole turn -> sets ACTOR_STATE_UNKNOWN so live polling reconciles.
+        await self.client.post(f"/api/sessions/{sid}/suspend")
+        self.router.gate = asyncio.Event()
+        self.router.entered_gate = None
+        self.router.gate_match_substring = "TIMEOUT_TURN"
+        self.gateway.config = gw.GatewayConfig(
+            port=self.config.port,
+            host=self.config.host,
+            db_path=self.config.db_path,
+            atenet_addr=self.config.atenet_addr,
+            atespace=self.config.atespace,
+            actor_template=self.config.actor_template,
+            egress_policy_path=self.config.egress_policy_path,
+            hermes_api_key=self.config.hermes_api_key,
+            model_name=self.config.model_name,
+            inference_objective=self.config.inference_objective,
+            idle_timeout_seconds=self.config.idle_timeout_seconds,
+            idle_poll_interval_seconds=self.config.idle_poll_interval_seconds,
+            router_timeout_seconds=0.1,
+            vllm_metrics_urls=self.config.vllm_metrics_urls,
+        )
+        r_timeout = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "TIMEOUT_TURN"}
+        )
+        self.assertEqual(r_timeout.status, 504)
+        self.router.gate.set()
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+        cached_to = self.gateway.get_cached_actor_info(actor)
+        assert cached_to is not None
+        self.assertEqual(cached_to.state, gw.ACTOR_STATE_UNKNOWN)
+        stored_to = self.gateway.store.get_session(sid)
+        assert stored_to is not None
+        self.assertEqual(stored_to["last_state"], gw.ACTOR_STATE_UNKNOWN)
+
+    async def test_cold_wake_empty_504_retries_and_non_empty_504_fails_fast(self) -> None:
+        self.gateway.config = gw.GatewayConfig(
+            port=self.config.port,
+            host=self.config.host,
+            db_path=self.config.db_path,
+            atenet_addr=self.config.atenet_addr,
+            atespace=self.config.atespace,
+            actor_template=self.config.actor_template,
+            egress_policy_path=self.config.egress_policy_path,
+            hermes_api_key=self.config.hermes_api_key,
+            model_name=self.config.model_name,
+            inference_objective=self.config.inference_objective,
+            idle_timeout_seconds=self.config.idle_timeout_seconds,
+            idle_poll_interval_seconds=self.config.idle_poll_interval_seconds,
+            router_timeout_seconds=10.0,
+            wake_retry_attempts=3,
+            wake_retry_delay_seconds=0.01,
+            vllm_metrics_urls=self.config.vllm_metrics_urls,
+        )
+
+        # Case 1: Suspended actor hits two Envoy ext_proc empty-body 504s during cold
+        # image pull, then succeeds on attempt 3.
+        sess1 = await (await self.client.post("/api/sessions", json={})).json()
+        self.router.requests.clear()
+        self.router.scripted_responses = [(504, ""), (504, ""), (200, "")]
+        r1 = await self.client.post(
+            f"/api/sessions/{sess1['id']}/messages", json={"content": "cold wake turn"}
+        )
+        self.assertEqual(r1.status, 200)
+        body1 = await r1.json()
+        self.assertTrue(body1["woke_actor"])
+        self.assertEqual(len(self.router.requests), 3)
+
+        # Case 2: Non-empty 504 (from upstream handler) must fail fast without retrying.
+        sess2 = await (await self.client.post("/api/sessions", json={})).json()
+        self.router.requests.clear()
+        self.router.scripted_responses = [(504, "upstream actor timeout"), (200, "")]
+        r2 = await self.client.post(
+            f"/api/sessions/{sess2['id']}/messages", json={"content": "upstream timeout"}
+        )
+        self.assertEqual(r2.status, 502)
+        self.assertEqual(len(self.router.requests), 1)
+
+    async def test_turn_trace_parsing_additive_math_sqlite_and_api_traces(self) -> None:
+        sess_a = await (await self.client.post("/api/sessions", json={"title": "Trace A"})).json()
+        sess_b = await (await self.client.post("/api/sessions", json={"title": "Trace B"})).json()
+        sid_a = sess_a["id"]
+        sid_b = sess_b["id"]
+
+        # Delay router by 60ms while actor reports turn_server_ms=30.0 so
+        # actor_resume_ms = total_ms - turn_server_ms is strictly positive and exact.
+        self.router.response_delay_seconds = 0.06
+        trace_header_a = {
+            "turn_server_ms": 30.0,
+            "inference_ms": 18.5,
+            "actor_exec_ms": 11.5,
+            "llm_call_count": 2,
+            "calls": [
+                {
+                    "started_at": 1700000001.1,
+                    "duration_ms": 10.0,
+                    "status_code": 200,
+                    "target_host": "llmd-epp.svc:80",
+                    "path": "/v1/chat/completions",
+                    "model": "Qwen/Qwen3-32B",
+                    "request_id": "chatcmpl-call-1",
+                    "routed_endpoint": "10.0.0.11:8000",
+                    "envoy_upstream_ms": 9.2,
+                    "finish_reason": "tool_calls",
+                    "usage": {
+                        "prompt_tokens": 1200,
+                        "completion_tokens": 80,
+                        "total_tokens": 1280,
+                        "cached_tokens": 900,
+                    },
+                },
+                {
+                    "started_at": 1700000001.2,
+                    "duration_ms": 8.5,
+                    "status_code": 200,
+                    "target_host": "llmd-epp.svc:80",
+                    "path": "/v1/chat/completions",
+                    "model": "Qwen/Qwen3-32B",
+                    "request_id": "chatcmpl-call-2",
+                    "routed_endpoint": None,
+                    "envoy_upstream_ms": None,
+                    "finish_reason": "stop",
+                    "usage": {
+                        "prompt_tokens": 1400,
+                        "completion_tokens": 120,
+                        "total_tokens": 1520,
+                        "cached_tokens": None,
+                    },
+                },
+            ],
+        }
+        self.router.next_response_headers = {
+            "X-Hermes-Turn-Trace": json.dumps(trace_header_a)
+        }
+        r_a = await self.client.post(
+            f"/api/sessions/{sid_a}/messages",
+            json={"content": "Run traced benchmark"},
+        )
+        self.assertEqual(r_a.status, 200)
+        d_a = await r_a.json()
+        tr_a = d_a["trace"]
+        self.assertEqual(tr_a["turn_server_ms"], 30.0)
+        self.assertEqual(tr_a["inference_ms"], 18.5)
+        self.assertEqual(tr_a["actor_exec_ms"], 11.5)
+        self.assertEqual(tr_a["llm_call_count"], 2)
+        self.assertEqual(tr_a["prompt_tokens"], 2600)
+        self.assertEqual(tr_a["completion_tokens"], 200)
+        self.assertEqual(tr_a["cached_tokens"], 900)
+        # Verify exact additive latency math: actor_resume_ms + inference_ms + actor_exec_ms == total_ms
+        expected_resume = round(max(0.0, tr_a["total_ms"] - 30.0), 2)
+        self.assertEqual(tr_a["actor_resume_ms"], expected_resume)
+        self.assertGreater(tr_a["actor_resume_ms"], 0.0)
+        self.assertAlmostEqual(
+            tr_a["actor_resume_ms"] + tr_a["inference_ms"] + tr_a["actor_exec_ms"],
+            tr_a["total_ms"],
+            places=1,
+        )
+        self.assertEqual(len(tr_a["calls"]), 2)
+        self.assertEqual(tr_a["calls"][0]["routed_endpoint"], "10.0.0.11:8000")
+        self.assertIsNone(tr_a["calls"][1]["routed_endpoint"])
+        self.assertIsNone(tr_a["calls"][1]["cached_tokens"])
+        # Trace must also be attached on assistant_message and persisted for zero-wake GET /api/sessions/{id}.
+        self.assertEqual(d_a["assistant_message"]["trace"]["id"], tr_a["id"])
+
+        # Turn on Session B with NO cached_tokens anywhere (must stay None, never 0).
+        self.router.response_delay_seconds = 0.02
+        trace_header_b = {
+            "turn_server_ms": 10.0,
+            "inference_ms": 6.0,
+            "actor_exec_ms": 4.0,
+            "llm_call_count": 1,
+            "calls": [
+                {
+                    "started_at": 1700000002.0,
+                    "duration_ms": 6.0,
+                    "status_code": 200,
+                    "target_host": "llmd-epp.svc:80",
+                    "path": "/v1/chat/completions",
+                    "model": "Qwen/Qwen3-32B",
+                    "request_id": "chatcmpl-call-b1",
+                    "routed_endpoint": None,
+                    "finish_reason": "stop",
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 50,
+                        "total_tokens": 550,
+                        "cached_tokens": None,
+                    },
+                }
+            ],
+        }
+        self.router.next_response_headers = {
+            "X-Hermes-Turn-Trace": json.dumps(trace_header_b)
+        }
+        r_b = await self.client.post(
+            f"/api/sessions/{sid_b}/messages",
+            json={"content": "Session B turn"},
+        )
+        self.assertEqual(r_b.status, 200)
+        d_b = await r_b.json()
+        self.assertIsNone(d_b["trace"]["cached_tokens"])
+
+        # Suspend both actors, then verify GET /api/traces and GET /api/sessions/{id} are strictly zero-wake!
+        await self.client.post(f"/api/sessions/{sid_a}/suspend")
+        await self.client.post(f"/api/sessions/{sid_b}/suspend")
+        router_calls_before = len(self.router.requests)
+
+        all_traces_resp = await self.client.get("/api/traces")
+        self.assertEqual(all_traces_resp.status, 200)
+        all_traces = await all_traces_resp.json()
+        self.assertEqual(all_traces["served_from"], "sqlite_zero_wake")
+        self.assertEqual(len(all_traces["turn_traces"]), 2)
+        self.assertEqual(len(all_traces["llm_calls"]), 3)
+        self.assertEqual(all_traces["summary"]["total_turns"], 2)
+        self.assertEqual(all_traces["summary"]["total_llm_calls"], 3)
+        self.assertEqual(all_traces["summary"]["total_prompt_tokens"], 3100)
+        self.assertEqual(all_traces["summary"]["total_completion_tokens"], 250)
+        self.assertEqual(all_traces["summary"]["total_cached_tokens"], 900)
+
+        # Filter by session_id.
+        filt_resp = await self.client.get(f"/api/traces?session_id={sid_b}")
+        self.assertEqual(filt_resp.status, 200)
+        filt = await filt_resp.json()
+        self.assertEqual(len(filt["turn_traces"]), 1)
+        self.assertEqual(filt["turn_traces"][0]["session_id"], sid_b)
+        self.assertEqual(len(filt["llm_calls"]), 1)
+        self.assertEqual(filt["llm_calls"][0]["request_id"], "chatcmpl-call-b1")
+        self.assertEqual(filt["summary"]["total_turns"], 1)
+        self.assertIsNone(filt["summary"]["total_cached_tokens"])
+
+        # Invalid session_id rejected at boundary.
+        bad_filt = await self.client.get("/api/traces?session_id=bad-id")
+        self.assertEqual(bad_filt.status, 400)
+
+        # Verify GET /api/sessions/{sid_a} attaches persisted trace on assistant message without waking actor.
+        hist_a = await (await self.client.get(f"/api/sessions/{sid_a}")).json()
+        self.assertEqual(hist_a["messages"][1]["trace"]["inference_ms"], 18.5)
+        self.assertEqual(len(self.router.requests), router_calls_before)
+        self.assertEqual(self.controller.actors[sess_a["actor_name"]].state, gw.ACTOR_STATE_SUSPENDED)
+
+    async def test_missing_turn_trace_header_stores_nulls_zero_fallback(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+
+        # Legacy actor image omits X-Hermes-Turn-Trace completely.
+        self.router.next_response_headers = {}
+        r = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Legacy actor turn"},
+        )
+        self.assertEqual(r.status, 200)
+        d = await r.json()
+        tr = d["trace"]
+        self.assertGreaterEqual(tr["total_ms"], 0.0)
+        self.assertIsNone(tr["turn_server_ms"])
+        self.assertIsNone(tr["actor_resume_ms"])
+        self.assertIsNone(tr["inference_ms"])
+        self.assertIsNone(tr["actor_exec_ms"])
+        self.assertIsNone(tr["llm_call_count"])
+        self.assertIsNone(tr["prompt_tokens"])
+        self.assertIsNone(tr["completion_tokens"])
+        self.assertIsNone(tr["cached_tokens"])
+        self.assertEqual(tr["calls"], [])
+
+        traces_resp = await (await self.client.get(f"/api/traces?session_id={sid}")).json()
+        self.assertEqual(len(traces_resp["turn_traces"]), 1)
+        self.assertIsNone(traces_resp["turn_traces"][0]["actor_resume_ms"])
+        self.assertIsNone(traces_resp["summary"]["avg_actor_resume_ms"])
+        self.assertIsNone(traces_resp["summary"]["avg_inference_ms"])
+        self.assertIsNone(traces_resp["summary"]["avg_actor_exec_ms"])
+        self.assertIsNone(traces_resp["summary"]["total_prompt_tokens"])
+        self.assertEqual(traces_resp["llm_calls"], [])
+
+
+class KubectlAteControllerTests(unittest.IsolatedAsyncioTestCase):
+    """Behavioral tests for KubectlAteController argv generation and idempotency."""
+
+    async def test_argv_generation_and_idempotent_deletes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            token_file = tmp_path / "token"
+            token_file.write_text("sa-jwt-token", encoding="utf-8")
+            policy_file = tmp_path / "egress-policy.yaml"
+            policy_file.write_text("rules: []\n", encoding="utf-8")
+
+            cfg = gw.GatewayConfig(
+                atespace="agent-hermes-interactive",
+                actor_template="hermes-interactive",
+                ate_api_endpoint="api.ate-system.svc:443",
+                ate_token_file=str(token_file),
+                egress_policy_path=str(policy_file),
+            )
+            ctrl = gw.KubectlAteController(cfg)
+
+            recorded_argvs: list[tuple[str, ...]] = []
+            responses: list[tuple[int, bytes, bytes]] = []
+
+            class _FakeProc:
+                def __init__(self, rc: int, out: bytes, err: bytes) -> None:
+                    self.returncode = rc
+                    self._out = out
+                    self._err = err
+
+                async def communicate(self) -> tuple[bytes, bytes]:
+                    return (self._out, self._err)
+
+                def kill(self) -> None:
+                    pass
+
+                async def wait(self) -> int:
+                    return self.returncode
+
+            async def _fake_exec(*argv: str, **_kwargs: Any) -> _FakeProc:
+                recorded_argvs.append(argv)
+                rc, out, err = responses.pop(0)
+                return _FakeProc(rc, out, err)
+
+            base = (
+                "kubectl",
+                "ate",
+                "--endpoint",
+                "api.ate-system.svc:443",
+                "--token-file",
+                str(token_file),
+            )
+
+            with mock.patch.object(asyncio, "create_subprocess_exec", side_effect=_fake_exec):
+                responses.extend(
+                    [
+                        (0, b"", b""),  # create_actor
+                        (0, b"", b""),  # apply_egress_policy
+                        (0, b"", b""),  # suspend_actor
+                        (
+                            0,
+                            json.dumps(
+                                {
+                                    "actors": [
+                                        {
+                                            "metadata": {"name": "agent-12345678"},
+                                            "status": {"state": "ACTOR_STATE_RUNNING"},
+                                        }
+                                    ]
+                                }
+                            ).encode("utf-8"),
+                            b"",
+                        ),  # list_actors
+                        (1, b"", b"Error: actor agent-12345678 Not Found"),  # delete_actor idempotent
+                        (1, b"", b"Error: actor has no egress policy"),  # delete_egress_policy idempotent
+                        (1, b"", b"Error: egress policy not found"),  # delete_egress_policy idempotent
+                        (1, b"", b"Error: permission denied"),  # delete_actor non-404 fails hard
+                    ]
+                )
+
+                await ctrl.create_actor("agent-12345678")
+                await ctrl.apply_egress_policy("agent-12345678", str(policy_file))
+                await ctrl.suspend_actor("agent-12345678")
+                actors = await ctrl.list_actors()
+                self.assertEqual(actors["agent-12345678"].state, gw.ACTOR_STATE_RUNNING)
+
+                # Idempotent deletes ignore "not found" and "has no egress policy".
+                await ctrl.delete_actor("agent-12345678")
+                await ctrl.delete_egress_policy("agent-12345678")
+                await ctrl.delete_egress_policy("agent-12345678")
+
+                # Non-idempotent errors must still fail hard.
+                with self.assertRaises(gw.SubstrateCommandError):
+                    await ctrl.delete_actor("agent-12345678")
+
+            self.assertEqual(
+                recorded_argvs[0],
+                base
+                + (
+                    "create",
+                    "actor",
+                    "-a",
+                    "agent-hermes-interactive",
+                    "--template",
+                    "hermes-interactive",
+                    "agent-12345678",
+                ),
+            )
+            self.assertEqual(
+                recorded_argvs[1],
+                base
+                + (
+                    "create",
+                    "egress-policy",
+                    "agent-12345678",
+                    "-a",
+                    "agent-hermes-interactive",
+                    "-f",
+                    str(policy_file.resolve()),
+                ),
+            )
+            self.assertEqual(
+                recorded_argvs[2],
+                base
+                + ("suspend", "actor", "-a", "agent-hermes-interactive", "agent-12345678"),
+            )
+            self.assertEqual(
+                recorded_argvs[3],
+                base + ("get", "actors", "-a", "agent-hermes-interactive", "-o", "json"),
+            )
+            self.assertEqual(
+                recorded_argvs[4],
+                base + ("delete", "actor", "-a", "agent-hermes-interactive", "agent-12345678"),
+            )
+            self.assertEqual(
+                recorded_argvs[5],
+                base
+                + (
+                    "delete",
+                    "egress-policy",
+                    "agent-12345678",
+                    "-a",
+                    "agent-hermes-interactive",
+                ),
+            )
+
+            # Missing egress policy file fails hard before executing subprocess.
+            with self.assertRaises(gw.SubstrateCommandError):
+                await ctrl.apply_egress_policy(
+                    "agent-12345678", str(tmp_path / "does-not-exist.yaml")
+                )
+
+
+class RouterTLSProviderTests(unittest.TestCase):
+    """Behavioral tests for RouterTLSProvider missing-cert failure and cert rotation."""
+
+    @staticmethod
+    def _generate_self_signed_bundle(target_dir: pathlib.Path, cn: str) -> tuple[bytes, bytes]:
+        key_path = target_dir / f"{cn}.key"
+        cert_path = target_dir / f"{cn}.crt"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-keyout",
+                str(key_path),
+                "-out",
+                str(cert_path),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                f"/CN={cn}",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        cert_bytes = cert_path.read_bytes()
+        key_bytes = key_path.read_bytes()
+        return cert_bytes, cert_bytes + key_bytes
+
+    def test_http_skips_tls_and_missing_certs_fail_hard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = gw.RouterTLSProvider(tmp)
+            self.assertFalse(provider.get_ssl_param("http://127.0.0.1:8080"))
+            with self.assertRaises(RuntimeError):
+                provider.get_ssl_param("https://atenet-router.ate-system.svc:443")
+
+    def test_caches_context_and_reloads_on_cert_rotation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cert_dir = pathlib.Path(tmp)
+            ca_file = cert_dir / "router-ca.pem"
+            bundle_file = cert_dir / "credential-bundle.pem"
+
+            ca_v1, bundle_v1 = self._generate_self_signed_bundle(cert_dir, "router-v1")
+            ca_file.write_bytes(ca_v1)
+            bundle_file.write_bytes(bundle_v1)
+
+            provider = gw.RouterTLSProvider(str(cert_dir))
+            ctx1 = provider.get_ssl_param("https://atenet-router.ate-system.svc:443")
+            self.assertIsInstance(ctx1, ssl.SSLContext)
+            assert isinstance(ctx1, ssl.SSLContext)
+            self.assertEqual(ctx1.minimum_version, ssl.TLSVersion.TLSv1_2)
+
+            # Identical stat key reuses cached SSLContext.
+            ctx2 = provider.get_ssl_param("https://atenet-router.ate-system.svc:443")
+            self.assertIs(ctx1, ctx2)
+
+            # Rotate credential-bundle.pem via atomic rename while keeping identical mtime_ns
+            # to verify inode/size cache key invalidation.
+            orig_st = bundle_file.stat()
+            _, bundle_v2 = self._generate_self_signed_bundle(cert_dir, "router-v2-rotated")
+            staged = cert_dir / "credential-bundle.pem.new"
+            staged.write_bytes(bundle_v2)
+            os.utime(staged, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            os.replace(staged, bundle_file)
+
+            ctx3 = provider.get_ssl_param("https://atenet-router.ate-system.svc:443")
+            self.assertIsInstance(ctx3, ssl.SSLContext)
+            self.assertIsNot(ctx1, ctx3)
+
+            # Rotate router-ca.pem and confirm reload again.
+            ca_v2, _ = self._generate_self_signed_bundle(cert_dir, "router-ca-v2")
+            staged_ca = cert_dir / "router-ca.pem.new"
+            staged_ca.write_bytes(ca_v2)
+            os.replace(staged_ca, ca_file)
+
+            ctx4 = provider.get_ssl_param("https://atenet-router.ate-system.svc:443")
+            self.assertIsInstance(ctx4, ssl.SSLContext)
+            self.assertIsNot(ctx3, ctx4)
+
+
+if __name__ == "__main__":
+    unittest.main()

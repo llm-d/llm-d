@@ -765,3 +765,9 @@ The sandbox nodes keep the label and taint from Step 6. Remove them if the nodes
 kubectl taint nodes -l pool=hermes ate.dev/sandboxClass=hermes:NoSchedule-
 kubectl label nodes -l pool=hermes pool-
 ```
+
+---
+
+## Sub-Guides
+
+- [Interactive Stateful Coding Agents with Zero-Wake History](./interactive-agent/README.md): Layers an on-demand web chat UI, a real-time dual-plane observability dashboard, zero-wake SQLite history, and 60-second idle auto-suspend on top of this deployment, using a developer-ready Hermes coding sandbox (`git`, `curl`, `ripgrep`, Go) as the reference runtime for any OpenAI-compatible agent harness.
