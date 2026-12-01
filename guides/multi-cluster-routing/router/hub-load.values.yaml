@@ -49,6 +49,9 @@ router:
               - pluginRef: queue
                 weight: 1
               - pluginRef: picker
+        # Pass priority and tenant headers on to the cluster routers.
+        requestHandler:
+          forwardInputControlHeaders: true
         dataLayer:
           discovery:
             endpoints:
