@@ -7,13 +7,25 @@
 
 This sub-guide layers an interactive web chat UI and a real-time dual-plane observability dashboard on top of the parent `agent-substrate` deployment. It reuses the parent stack's `vLLM` model servers, `llm-d` Router (`agent-substrate-epp`), `InferenceObjective` priority tiers, and Agent Substrate installation without duplicating any inference manifests. Instead of driving 1,000 batch actors from a script, you create on-demand developer sandboxes from a browser backed by an always-on Session Gateway (`session-gateway`).
 
-### Works with Any In-Actor Agent Harness
+### Composable Directory and Harness Contract
 
-This Topology 1 pattern works with any in-actor agent harness. The guide ships [Hermes Agent](https://github.com/NousResearch/hermes-agent) (paired with local `terminal` and `file` tools, `git`, `curl`, `ripgrep`, and Go) as the reference runtime inside each gVisor sandbox (`2 vCPU`, `4 GiB`). The same architecture, combining an always-on Session Gateway, an external SQLite transcript store, `IdleSuspender`, `atenet-router` implicit resume, a read-only `EgressPolicy`, `llm-d` prefix-cache and session-affine routing, and dual-plane observability, works for OpenClaw, Claude Code, OpenCode, ADK, LangGraph, or a custom agent loop with minimal changes:
+This Topology 1 pattern separates the shared session gateway and Kubernetes manifests from the in-actor agent runtime. The guide ships two pluggable reference harnesses inside `actors/`: [Hermes Agent](https://github.com/NousResearch/hermes-agent) (`actors/hermes/`, Python runtime with local `terminal` and `file` tools) and [OpenCode](https://github.com/anomalyco/opencode) (`actors/opencode/`, `v1.19.6`, fronting `opencode serve` through an in-container adapter and loopback tracing proxy). Both images include `git`, `curl`, `ripgrep`, and Go inside a `2 vCPU`, `4 GiB` gVisor sandbox with no pre-cloned repositories or embedded secrets.
 
-- **Swap the actor image**: Update `containers[0].image` in [`manifests/interactive-template.yaml.tmpl`](./manifests/interactive-template.yaml.tmpl) to any runtime exposing `POST /v1/chat/completions` on port `80` and a readiness probe (`wakeupProbe`).
-- **Propagate the session header**: Forward `X-Hermes-Session-Id` (or whichever session header `llm-d-router`'s `agent-identity` plugin reads) on outbound `llm-d` requests so `session-affinity-scorer` and Flow Control keep each session bound to its warm model server replica.
-- **Optionally emit turn traces**: Return the `X-Hermes-Turn-Trace` JSON response header to populate the 3-way latency breakdown and per-LLM-call routing trace table. If your harness omits this header, the Dashboard still works and displays `N/A` for trace breakdown fields.
+```text
+interactive-agent/
+├── gateway/                # Shared Session Gateway, SQLite store, IdleSuspender, Chat + Dashboard UI
+├── manifests/              # Shared WorkerPool, parameterized ActorTemplate, EgressPolicy, session-gateway
+└── actors/
+    ├── hermes/             # Reference Harness A: Hermes Agent + sitecustomize.py turn tracer
+    └── opencode/           # Reference Harness B: OpenCode v1.19.6 + 2-port adapter & loopback proxy
+```
+
+Any in-actor agent harness (Hermes Agent, OpenCode, OpenClaw, Claude Code, ADK, LangGraph, or a custom agent loop) plugs into the shared `gateway/` and `manifests/` by implementing four contract points:
+
+1. **Turn endpoint (`:80 POST /v1/chat/completions`)**: Accept OpenAI-compatible chat completion requests on port `80`, authenticated with `Authorization: Bearer <API_SERVER_KEY>`, and expose `GET /healthz`.
+2. **Readiness probe (`:8081 GET /ready`)**: Return HTTP `200` on port `8081` only after the in-actor runtime finishes startup and warm-up so Agent Substrate's `wakeupProbe` and golden-snapshot capture succeed deterministically.
+3. **Session header propagation**: Forward `X-Hermes-Session-Id` and `x-llm-d-inference-objective` onto every outbound request to `MODEL_BASE_URL` so `llm-d`'s `agent-identity` plugin, `session-affinity-scorer`, and Flow Control keep each session bound to its warm model server replica.
+4. **Optional turn trace (`X-Hermes-Turn-Trace`)**: Return the `X-Hermes-Turn-Trace` JSON response header with `inference_ms`, `actor_exec_ms`, and per-LLM-call routing metadata to populate the 3-way latency breakdown and routing trace table. If a harness omits this header, the Dashboard continues to work and displays `N/A` for trace breakdown fields.
 
 ## Architecture
 
@@ -23,7 +35,7 @@ flowchart LR
   GW["session-gateway<br/>SQLite history &amp; traces<br/>IdleSuspender · Telemetry"]
   ATEAPI["ate-api-server<br/>(ate-system)"]
   Router["atenet-router<br/>(SPIFFE mTLS)"]
-  Actor["Generic Substrate Actor<br/>(Ref: Hermes · gVisor 2 vCPU, 4 GiB)<br/>SNAPSHOT_FIDELITY_MEMORY"]
+  Actor["Pluggable Substrate Actor<br/>(Hermes or OpenCode · gVisor 2 vCPU, 4 GiB)<br/>SNAPSHOT_FIDELITY_MEMORY"]
   Egress["atenet-egress<br/>Read-only EgressPolicy"]
   LLMD["llm-d-router (EPP)<br/>agent-identity · session-affinity<br/>prefix-cache · premium-traffic"]
   VLLM["vLLM Replicas<br/>HBM + Host-DRAM KV Offload"]
@@ -42,8 +54,8 @@ flowchart LR
 
 Four architectural properties work together across every session:
 
-1. **Split presence from cognition**: `session-gateway` owns the user connection and stores transcripts and turn traces in its own SQLite PVC. Reloading the UI or browsing old threads reads directly from SQLite in `0 ms` and never wakes a suspended actor. After 60 seconds without a message (or when you click **Suspend Actor Now**), `IdleSuspender` checkpoints the actor with `SNAPSHOT_FIDELITY_MEMORY` and releases its worker pod. Sending a new prompt triggers an implicit `ResumeActor` through `atenet-router`, restoring process memory, `/workspace`, and the Go build cache.
-2. **Generic zero-credential sandbox**: The actor image includes no pre-cloned repositories and no embedded secrets. Agent Substrate blocks all actor egress by default, and [`manifests/interactive-egress-policy.yaml.tmpl`](./manifests/interactive-egress-policy.yaml.tmpl) opens only cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus read-only HTTPS TLS passthrough on port `443` to public GitHub and Go module mirrors.
+1. **Split presence from cognition**: `session-gateway` owns the user connection and stores transcripts and turn traces in its own SQLite PVC. Reloading the UI or browsing old threads reads directly from SQLite in `0 ms` and never wakes a suspended actor. After 60 seconds without a message (or when you click **Suspend Actor Now**), `IdleSuspender` checkpoints the actor with `SNAPSHOT_FIDELITY_MEMORY` and releases its worker pod. Sending a new prompt triggers an implicit `ResumeActor` through `atenet-router`, restoring process memory, `/workspace`, `/data` session state, and the Go build cache.
+2. **Generic zero-credential sandbox**: Neither harness image includes pre-cloned repositories or embedded secrets. Agent Substrate blocks all actor egress by default, and [`manifests/interactive-egress-policy.yaml.tmpl`](./manifests/interactive-egress-policy.yaml.tmpl) opens only cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus read-only HTTPS TLS passthrough on port `443` to public GitHub and Go module mirrors.
 3. **Dual-plane latency breakdown**: Each completed turn decomposes end-to-end latency into three parts: `total_ms = actor_resume_ms + inference_ms + actor_exec_ms`. The actor reports `inference_ms`, `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Hermes-Turn-Trace`, while `session-gateway` computes `actor_resume_ms` by subtracting in-actor execution time from total gateway round-trip time. Pairing actor control-plane state with scraped `vLLM` `:8000/metrics` exposes both sandbox and inference behavior in one dashboard.
 4. **Prefix-cache affinity across suspend and resume**: Every turn propagates `X-Hermes-Session-Id` with `x-llm-d-inference-objective: premium-traffic` from `session-gateway` through the actor to `llm-d-router`. When a sandbox wakes after suspension, `session-affinity-scorer` steers the request back to the `vLLM` replica holding that session's resident HBM or offloaded Host-DRAM KV blocks.
 
@@ -65,31 +77,54 @@ kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
 
 ## Build and Deploy
 
-Start from the environment exported in the parent guide (`REPO_ROOT`, `GUIDE_NAME`, `NAMESPACE`, `MODEL_NAME`, `LLMD_HOST`, `SUBSTRATE_WORKER_IMAGE`), then export the sub-guide variables:
+Start from the environment exported in the parent guide (`REPO_ROOT`, `GUIDE_NAME`, `NAMESPACE`, `MODEL_NAME`, `LLMD_HOST`, `SUBSTRATE_WORKER_IMAGE`), then export the shared sub-guide variables:
 
 ```bash
 export INTERACTIVE_ATESPACE=agent-hermes-interactive
 export INTERACTIVE_WORKER_REPLICAS=4
-export INTERACTIVE_HERMES_IMAGE_REPO="<registry>/<repository>/hermes-interactive"
 export SESSION_GATEWAY_IMAGE_REPO="<registry>/<repository>/session-gateway"
 export LLMD_BASE_URL="http://${LLMD_HOST}:80/v1"
 ```
 
-### 1. Build and Push the Generic Interactive Actor Image
+### 1. Choose Your Agent Harness (`hermes` or `opencode`)
 
-Build [`actor/Dockerfile`](./actor/Dockerfile) with `guides/agent-substrate/` as the build context so it reuses `hermes/actor/{warmup.py,entrypoint.sh,hermes-persona.md}` and layers [`actor/sitecustomize.py`](./actor/sitecustomize.py) for turn tracing without duplicating parent files. Pin `INTERACTIVE_HERMES_IMAGE` by digest so restored sandboxes always match the golden snapshot:
+Both harnesses share the same `WorkerPool`, [`manifests/interactive-template.yaml.tmpl`](./manifests/interactive-template.yaml.tmpl), [`manifests/interactive-egress-policy.yaml.tmpl`](./manifests/interactive-egress-policy.yaml.tmpl), and `session-gateway`. Pick Option A or Option B to set `ACTOR_TEMPLATE`, build and push the actor image, and pin `INTERACTIVE_ACTOR_IMAGE` by digest so restored sandboxes always match the golden snapshot.
+
+#### Option A: Hermes Agent (`ACTOR_TEMPLATE=hermes-interactive`)
+
+Build [`actors/hermes/Dockerfile`](./actors/hermes/Dockerfile) with `guides/agent-substrate` as the build context so it reuses `hermes/actor/{warmup.py,entrypoint.sh,hermes-persona.md}` and layers [`actors/hermes/sitecustomize.py`](./actors/hermes/sitecustomize.py) and [`actors/hermes/config.yaml.tmpl`](./actors/hermes/config.yaml.tmpl) without duplicating parent files:
 
 ```bash
+export ACTOR_TEMPLATE=hermes-interactive
+export INTERACTIVE_ACTOR_IMAGE="<registry>/<repository>/hermes-interactive:5ffbea8"
+
+cd "${REPO_ROOT}"
 docker build --platform linux/amd64 \
-  -f ${REPO_ROOT}/guides/${GUIDE_NAME}/interactive-agent/actor/Dockerfile \
-  -t "${INTERACTIVE_HERMES_IMAGE_REPO}:5ffbea8" \
-  ${REPO_ROOT}/guides/${GUIDE_NAME}
-docker push "${INTERACTIVE_HERMES_IMAGE_REPO}:5ffbea8"
-export INTERACTIVE_HERMES_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${INTERACTIVE_HERMES_IMAGE_REPO}:5ffbea8")"
+  -f guides/agent-substrate/interactive-agent/actors/hermes/Dockerfile \
+  -t "${INTERACTIVE_ACTOR_IMAGE}" \
+  guides/agent-substrate
+docker push "${INTERACTIVE_ACTOR_IMAGE}"
+export INTERACTIVE_ACTOR_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${INTERACTIVE_ACTOR_IMAGE}")"
+```
+
+#### Option B: OpenCode (`ACTOR_TEMPLATE=opencode-interactive`)
+
+Build [`actors/opencode/Dockerfile`](./actors/opencode/Dockerfile) directly from `guides/agent-substrate/interactive-agent/actors/opencode`. Its [`actors/opencode/entrypoint.sh`](./actors/opencode/entrypoint.sh) renders [`actors/opencode/opencode.json.tmpl`](./actors/opencode/opencode.json.tmpl), starts `opencode serve` on `127.0.0.1:4096`, and launches [`actors/opencode/adapter.py`](./actors/opencode/adapter.py) to serve `:80` and `:8081` while proxying outbound `llm-d` traffic over loopback `:8082` with `X-Hermes-Session-Id` and `X-Hermes-Turn-Trace`:
+
+```bash
+export ACTOR_TEMPLATE=opencode-interactive
+export INTERACTIVE_ACTOR_IMAGE="<registry>/<repository>/opencode-interactive:v1.19.6"
+
+cd "${REPO_ROOT}"
+docker build --platform linux/amd64 \
+  -t "${INTERACTIVE_ACTOR_IMAGE}" \
+  guides/agent-substrate/interactive-agent/actors/opencode
+docker push "${INTERACTIVE_ACTOR_IMAGE}"
+export INTERACTIVE_ACTOR_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${INTERACTIVE_ACTOR_IMAGE}")"
 ```
 
 > [!NOTE]
-> On GKE clusters with Workload Identity enabled, `atelet` pulls `INTERACTIVE_HERMES_IMAGE` as the `ate-system/atelet` Kubernetes ServiceAccount rather than the node's GCE ServiceAccount. If your container registry is private (for example, Google Artifact Registry), grant `roles/artifactregistry.reader` on the repository to `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/ate-system/sa/atelet`.
+> On GKE clusters with Workload Identity enabled, `atelet` pulls `INTERACTIVE_ACTOR_IMAGE` as the `ate-system/atelet` Kubernetes ServiceAccount rather than the node's GCE ServiceAccount. If your container registry is private (for example, Google Artifact Registry), grant `roles/artifactregistry.reader` on the repository to `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/ate-system/sa/atelet`.
 
 ### 2. Build and Push the Session Gateway Image
 
@@ -105,7 +140,7 @@ export SESSION_GATEWAY_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}
 
 ### 3. Deploy the Interactive `WorkerPool`, Access Policy, and `ActorTemplate`
 
-Create the dedicated `2 vCPU`, `4 GiB` worker pool (`interactive-workerpool.yaml.tmpl`), create the `agent-hermes-interactive` `atespace`, and grant the `session-gateway` ServiceAccount the `editor` role on that `atespace` so it can create, configure egress for, suspend, and delete actors:
+Create the dedicated `2 vCPU`, `4 GiB` worker pool ([`manifests/interactive-workerpool.yaml.tmpl`](./manifests/interactive-workerpool.yaml.tmpl)), create the `agent-hermes-interactive` `atespace`, and grant the `session-gateway` ServiceAccount the `editor` role on that `atespace` so it can create, configure egress for, suspend, and delete actors:
 
 ```bash
 envsubst '${INTERACTIVE_ATESPACE} ${INTERACTIVE_WORKER_REPLICAS} ${SUBSTRATE_WORKER_IMAGE}' \
@@ -124,18 +159,18 @@ bindings:
 EOF
 ```
 
-Register the `hermes-interactive` `ActorTemplate` (`SNAPSHOT_FIDELITY_MEMORY`, `2 vCPU`, `4 GiB`) and wait for Agent Substrate to capture its pre-warmed golden snapshot:
+Register `${ACTOR_TEMPLATE}` (`SNAPSHOT_FIDELITY_MEMORY`, `2 vCPU`, `4 GiB`) from [`manifests/interactive-template.yaml.tmpl`](./manifests/interactive-template.yaml.tmpl) and wait for Agent Substrate to capture its pre-warmed golden snapshot:
 
 ```bash
 HERMES_API_KEY=$(kubectl get secret hermes-api-key -n ${NAMESPACE} -o jsonpath='{.data.HERMES_API_KEY}' | base64 -d)
 HERMES_API_KEY="${HERMES_API_KEY}" \
-  envsubst '${INTERACTIVE_ATESPACE} ${INTERACTIVE_HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME}' \
+  envsubst '${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${INTERACTIVE_ACTOR_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME}' \
   < ${REPO_ROOT}/guides/${GUIDE_NAME}/interactive-agent/manifests/interactive-template.yaml.tmpl \
   | kubectl ate create actor-template -f -
 unset HERMES_API_KEY
 
 while :; do
-  GOLDEN=$(kubectl ate get actor-template -a ${INTERACTIVE_ATESPACE} hermes-interactive -o json \
+  GOLDEN=$(kubectl ate get actor-template -a ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} -o json \
     | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -144,7 +179,7 @@ gs = (t.get("status") or {}).get("goldenSnapshotStatus") or {}
 print("error: " + gs["errorMessage"] if gs.get("errorMessage") else "ready" if gs.get("goldenTag") else "pending")
 ')
   [ "${GOLDEN}" = "pending" ] || break
-  echo "Waiting for hermes-interactive golden snapshot..."
+  echo "Waiting for ${ACTOR_TEMPLATE} golden snapshot..."
   sleep 5
 done
 echo "Golden snapshot: ${GOLDEN}"
@@ -164,12 +199,25 @@ kubectl create configmap interactive-egress-policy \
   -n ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
 rm -f "${INTERACTIVE_EGRESS_FILE}"
 
-envsubst '${SESSION_GATEWAY_IMAGE} ${INTERACTIVE_ATESPACE} ${MODEL_NAME} ${GUIDE_NAME}' \
+envsubst '${SESSION_GATEWAY_IMAGE} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}' \
   < ${REPO_ROOT}/guides/${GUIDE_NAME}/interactive-agent/manifests/session-gateway.yaml \
   | kubectl apply -n ${NAMESPACE} -f -
 
 kubectl wait --for=condition=Available deployment/session-gateway -n ${NAMESPACE} --timeout=180s
 ```
+
+### Switching Between Hermes and OpenCode
+
+Switching a running gateway between Hermes Agent and OpenCode requires zero gateway code changes. Build and register the second `ActorTemplate` using Steps 1 and 3, then point `deploy/session-gateway` at the new template:
+
+```bash
+kubectl set env deployment/session-gateway \
+  ACTOR_TEMPLATE=opencode-interactive \
+  -n ${NAMESPACE}
+kubectl rollout status deployment/session-gateway -n ${NAMESPACE} --timeout=180s
+```
+
+New sessions launch actors from the updated `ActorTemplate`, while existing sessions from both harnesses continue working side by side in the same SQLite history and Dual-Plane Dashboard.
 
 ## Walkthrough
 
@@ -200,8 +248,8 @@ Select the **Dashboard** tab in the top-right header to monitor both the Agent S
 
 Run through the full create, suspend, zero-wake reload, warm resume, and delete lifecycle in the UI:
 
-1. **Create a session and run a benchmark**: Click **+ New Session**, then click **1. Clone & Benchmark llm-d-router** (or send a prompt asking the agent to clone `https://github.com/llm-d/llm-d-router.git` into `/workspace` and run `go test -bench`). `session-gateway` creates a new actor from `hermes-interactive`, attaches `interactive-egress-policy`, and routes the turn through `atenet-router`. The sandbox clones the repository over read-only TLS passthrough, runs the Go benchmarks inside gVisor, and reports the results with the inline 3-way latency breakdown pill.
-2. **Auto-suspend or suspend manually**: Leave the session idle for 60 seconds, or click **Suspend Actor Now** (or **Suspend** in the Dashboard fleet table). `session-gateway` suspends the actor with `SNAPSHOT_FIDELITY_MEMORY`, checkpointing memory, `/workspace/llm-d-router`, the Go build cache, and `/data/.hermes`. Verify that the actor switches to `ACTOR_STATE_SUSPENDED` and holds no worker pod:
+1. **Create a session and run a benchmark**: Click **+ New Session**, then click **1. Clone & Benchmark llm-d-router** (or send a prompt asking the agent to clone `https://github.com/llm-d/llm-d-router.git` into `/workspace` and run `go test -bench`). `session-gateway` creates a new actor from `${ACTOR_TEMPLATE}`, attaches `interactive-egress-policy`, and routes the turn through `atenet-router`. The sandbox clones the repository over read-only TLS passthrough, runs the Go benchmarks inside gVisor, and reports the results with the inline 3-way latency breakdown pill.
+2. **Auto-suspend or suspend manually**: Leave the session idle for 60 seconds, or click **Suspend Actor Now** (or **Suspend** in the Dashboard fleet table). `session-gateway` suspends the actor with `SNAPSHOT_FIDELITY_MEMORY`, checkpointing memory, `/workspace/llm-d-router`, the Go build cache, and `/data` session state (`/data/.hermes` for Hermes or `/data/.local/share` and `/data/opencode-sessions.json` for OpenCode). Verify that the actor switches to `ACTOR_STATE_SUSPENDED` and holds no worker pod:
 
 ```bash
 kubectl ate get actors -a ${INTERACTIVE_ATESPACE}
@@ -227,6 +275,7 @@ if kubectl ate get atespace ${INTERACTIVE_ATESPACE} >/dev/null 2>&1; then
   done
   kubectl ate delete access-policy -a ${INTERACTIVE_ATESPACE} || true
   kubectl ate delete actor-template -a ${INTERACTIVE_ATESPACE} hermes-interactive || true
+  kubectl ate delete actor-template -a ${INTERACTIVE_ATESPACE} opencode-interactive || true
   kubectl ate delete atespace ${INTERACTIVE_ATESPACE} || true
 fi
 
