@@ -78,6 +78,53 @@ _HOP_BY_HOP_HEADERS = frozenset(
 _MAX_TRACE_CALLS = 32
 # Stay safely below aiohttp's 8190-byte default header limit and Envoy 8 KiB limits.
 _MAX_TRACE_HEADER_BYTES = 6144
+_VLLM_MAX_TOKENS_OVERFLOW_RE = re.compile(
+    r"maximum context length is (\d+) tokens and your request has (\d+) input tokens",
+    re.IGNORECASE,
+)
+_MIN_RETRY_COMPLETION_TOKENS = 128
+
+
+def clamp_max_tokens_for_overflow(
+    outbound_body: bytes, error_body: bytes
+) -> bytes | None:
+    """Return a clamped JSON body if upstream rejected `max_tokens` for a valid remaining budget.
+
+    vLLM rejects requests where `input_tokens + max_tokens > max_model_len` with HTTP 400.
+    When at least `_MIN_RETRY_COMPLETION_TOKENS` remain, clamping `max_tokens` /
+    `max_completion_tokens` to the exact remaining budget lets the call succeed without
+    forcing an unnecessary compaction cycle. When fewer tokens remain, returns `None` so
+    the 400 propagates and OpenCode compacts the conversation.
+    """
+    if not outbound_body or not error_body:
+        return None
+    error_text = error_body.decode("utf-8", errors="replace")
+    match = _VLLM_MAX_TOKENS_OVERFLOW_RE.search(error_text)
+    if not match:
+        return None
+
+    max_context = int(match.group(1))
+    input_tokens = int(match.group(2))
+    remaining = max_context - input_tokens
+    if remaining < _MIN_RETRY_COMPLETION_TOKENS:
+        return None
+
+    try:
+        parsed = json.loads(outbound_body.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    mutated = False
+    for key in ("max_tokens", "max_completion_tokens"):
+        val = parsed.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val > remaining:
+            parsed[key] = remaining
+            mutated = True
+    if not mutated:
+        return None
+    return json.dumps(parsed).encode("utf-8")
 
 
 class AdapterConfigError(ValueError):
@@ -828,85 +875,103 @@ class OpenCodeActorAdapter:
             and request.method == "POST"
             and upstream_path.endswith("/chat/completions")
         )
-        started_at = time.time()
-        t0 = time.monotonic()
+        can_clamp_retry = (
+            request.method == "POST"
+            and upstream_path.endswith("/chat/completions")
+            and bool(outbound_body)
+        )
         timeout = aiohttp.ClientTimeout(total=self.config.upstream_timeout_seconds)
+        current_body = outbound_body
 
         try:
-            async with self.http_client.request(
-                request.method,
-                upstream_url,
-                headers=outbound_headers,
-                data=outbound_body if outbound_body else None,
-                timeout=timeout,
-            ) as upstream:
-                resp_headers = {
-                    k: v
-                    for k, v in upstream.headers.items()
-                    if k.lower() not in _HOP_BY_HOP_HEADERS
-                }
-                content_type = (upstream.headers.get("content-type") or "").lower()
-                is_sse = "text/event-stream" in content_type
-
-                entry: dict[str, Any] | None = None
-                if should_trace and trace_list is not None:
-                    entry = {
-                        "started_at": round(started_at, 3),
-                        "duration_ms": round((time.monotonic() - t0) * 1000.0, 2),
-                        "status_code": int(upstream.status),
-                        "target_host": format_target_host(upstream_url),
-                        "path": upstream_path,
-                        "model": req_model,
-                        "request_id": (upstream.headers.get("x-request-id") or "").strip()
-                        or None,
-                        "routed_endpoint": _extract_routed_endpoint(upstream.headers),
-                        "envoy_upstream_ms": _parse_envoy_upstream_ms(upstream.headers),
-                        "finish_reason": None,
-                        "usage": None,
+            for attempt in range(2):
+                started_at = time.time()
+                t0 = time.monotonic()
+                async with self.http_client.request(
+                    request.method,
+                    upstream_url,
+                    headers=outbound_headers,
+                    data=current_body if current_body else None,
+                    timeout=timeout,
+                ) as upstream:
+                    resp_headers = {
+                        k: v
+                        for k, v in upstream.headers.items()
+                        if k.lower() not in _HOP_BY_HOP_HEADERS
                     }
-                    if len(trace_list) < _MAX_TRACE_CALLS:
-                        trace_list.append(entry)
+                    content_type = (upstream.headers.get("content-type") or "").lower()
+                    is_sse = "text/event-stream" in content_type
 
-                if is_sse:
-                    stream_resp = web.StreamResponse(
+                    entry: dict[str, Any] | None = None
+                    if should_trace and trace_list is not None:
+                        entry = {
+                            "started_at": round(started_at, 3),
+                            "duration_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                            "status_code": int(upstream.status),
+                            "target_host": format_target_host(upstream_url),
+                            "path": upstream_path,
+                            "model": req_model,
+                            "request_id": (upstream.headers.get("x-request-id") or "").strip()
+                            or None,
+                            "routed_endpoint": _extract_routed_endpoint(upstream.headers),
+                            "envoy_upstream_ms": _parse_envoy_upstream_ms(upstream.headers),
+                            "finish_reason": None,
+                            "usage": None,
+                        }
+                        if len(trace_list) < _MAX_TRACE_CALLS:
+                            trace_list.append(entry)
+
+                    if is_sse:
+                        stream_resp = web.StreamResponse(
+                            status=upstream.status,
+                            headers=resp_headers,
+                        )
+                        await stream_resp.prepare(request)
+                        tap = (
+                            SSETraceTap(entry, t0, parse_sse=True)
+                            if entry is not None
+                            else None
+                        )
+                        try:
+                            async for chunk in upstream.content.iter_any():
+                                if not chunk:
+                                    continue
+                                if tap is not None:
+                                    tap.feed(chunk)
+                                await stream_resp.write(chunk)
+                        finally:
+                            if tap is not None:
+                                tap.finish()
+                        await stream_resp.write_eof()
+                        return stream_resp
+
+                    resp_body = await upstream.read()
+                    if entry is not None:
+                        entry["duration_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
+                        if resp_body and ("json" in content_type or not content_type):
+                            try:
+                                parsed_resp = json.loads(resp_body.decode("utf-8"))
+                                if isinstance(parsed_resp, dict):
+                                    _apply_completion_payload(entry, parsed_resp)
+                            except Exception:
+                                pass
+
+                    if attempt == 0 and can_clamp_retry and upstream.status == 400:
+                        clamped_body = clamp_max_tokens_for_overflow(
+                            current_body, resp_body
+                        )
+                        if clamped_body is not None:
+                            LOGGER.info(
+                                "Clamping max_tokens after upstream HTTP 400 overflow and retrying once"
+                            )
+                            current_body = clamped_body
+                            continue
+
+                    return web.Response(
                         status=upstream.status,
+                        body=resp_body,
                         headers=resp_headers,
                     )
-                    await stream_resp.prepare(request)
-                    tap = (
-                        SSETraceTap(entry, t0, parse_sse=True)
-                        if entry is not None
-                        else None
-                    )
-                    try:
-                        async for chunk in upstream.content.iter_any():
-                            if not chunk:
-                                continue
-                            if tap is not None:
-                                tap.feed(chunk)
-                            await stream_resp.write(chunk)
-                    finally:
-                        if tap is not None:
-                            tap.finish()
-                    await stream_resp.write_eof()
-                    return stream_resp
-
-                resp_body = await upstream.read()
-                if entry is not None:
-                    entry["duration_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
-                    if resp_body and ("json" in content_type or not content_type):
-                        try:
-                            parsed_resp = json.loads(resp_body.decode("utf-8"))
-                            if isinstance(parsed_resp, dict):
-                                _apply_completion_payload(entry, parsed_resp)
-                        except Exception:
-                            pass
-
-                return web.Response(
-                    status=upstream.status,
-                    body=resp_body,
-                    headers=resp_headers,
-                )
         except asyncio.TimeoutError:
             LOGGER.error("Upstream llm-d timeout for %s %s", request.method, upstream_url)
             return web.json_response(

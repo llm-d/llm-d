@@ -168,6 +168,35 @@ class PureHelperTests(unittest.TestCase):
                 api_port=70000,
             )
 
+    def test_clamp_max_tokens_for_overflow(self) -> None:
+        err = json.dumps(
+            {
+                "object": "error",
+                "message": (
+                    "'max_tokens' or 'max_completion_tokens' is too large: 4096. "
+                    "This model's maximum context length is 16384 tokens and your "
+                    "request has 14003 input tokens (4096 > 16384 - 14003)."
+                ),
+            }
+        ).encode("utf-8")
+        req_body = json.dumps(
+            {"model": "m", "max_tokens": 4096, "max_completion_tokens": 4096}
+        ).encode("utf-8")
+        clamped = adapter.clamp_max_tokens_for_overflow(req_body, err)
+        self.assertIsNotNone(clamped)
+        parsed = json.loads(clamped.decode("utf-8"))
+        self.assertEqual(parsed["max_tokens"], 2381)
+        self.assertEqual(parsed["max_completion_tokens"], 2381)
+
+        # Too little budget left (< 128) -> propagate 400 so OpenCode compacts.
+        tiny_err = (
+            b"This model's maximum context length is 16384 tokens and your request has 16300 input tokens"
+        )
+        self.assertIsNone(adapter.clamp_max_tokens_for_overflow(req_body, tiny_err))
+
+        # Unrelated 400 -> do not retry.
+        self.assertIsNone(adapter.clamp_max_tokens_for_overflow(req_body, b"invalid model"))
+
 
 class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -179,6 +208,8 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.oc_healthy = True
         self.oc_return_error = False
         self.stream_mode = True
+        self.llmd_max_context: int | None = None
+        self.llmd_simulated_input_tokens: int = 0
 
         # 1. Mock llm-d OpenAI server.
         llmd_app = web.Application()
@@ -249,6 +280,23 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.observed_llmd_headers.append(dict(request.headers))
         self.observed_llmd_bodies.append(body)
         await asyncio.sleep(0.01)
+
+        if self.llmd_max_context is not None:
+            req_max = body.get("max_tokens") or body.get("max_completion_tokens") or 0
+            remaining = self.llmd_max_context - self.llmd_simulated_input_tokens
+            if req_max > remaining:
+                return web.json_response(
+                    {
+                        "object": "error",
+                        "message": (
+                            f"'max_tokens' or 'max_completion_tokens' is too large: {req_max}. "
+                            f"This model's maximum context length is {self.llmd_max_context} tokens "
+                            f"and your request has {self.llmd_simulated_input_tokens} input tokens "
+                            f"({req_max} > {self.llmd_max_context} - {self.llmd_simulated_input_tokens})."
+                        ),
+                    },
+                    status=400,
+                )
 
         if self.stream_mode and body.get("stream"):
             resp = web.StreamResponse(
@@ -461,6 +509,42 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status, 502)
             data = await resp.json()
             self.assertIn("upstream boom", data["error"]["message"])
+
+    async def test_proxy_clamps_vllm_max_tokens_overflow_and_retries_once(self) -> None:
+        proxy_url = f"http://127.0.0.1:{self.proxy_port}/v1/chat/completions"
+        self.stream_mode = False
+        self.llmd_max_context = 16384
+        self.llmd_simulated_input_tokens = 14003
+
+        async with self.client.post(
+            proxy_url,
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "max_tokens": 4096,
+                "messages": [{"role": "user", "content": "large prompt"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            body = await resp.json()
+            self.assertEqual(body["choices"][0]["message"]["content"], "Buffered OK")
+
+        self.assertEqual(len(self.observed_llmd_bodies), 2)
+        self.assertEqual(self.observed_llmd_bodies[0]["max_tokens"], 4096)
+        self.assertEqual(self.observed_llmd_bodies[1]["max_tokens"], 2381)
+
+        # When remaining context is below 128 tokens, 400 propagates with no retry.
+        self.observed_llmd_bodies.clear()
+        self.llmd_simulated_input_tokens = 16320
+        async with self.client.post(
+            proxy_url,
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "max_tokens": 4096,
+                "messages": [{"role": "user", "content": "full prompt"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 400)
+        self.assertEqual(len(self.observed_llmd_bodies), 1)
 
 
 if __name__ == "__main__":
