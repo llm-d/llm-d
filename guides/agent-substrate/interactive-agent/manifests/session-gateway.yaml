@@ -12,8 +12,8 @@
 #     `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist
 #
 # Apply after substituting `${SESSION_GATEWAY_IMAGE}`, `${INTERACTIVE_ATESPACE}`,
-# `${MODEL_NAME}`, and `${GUIDE_NAME}`:
-#   envsubst '${SESSION_GATEWAY_IMAGE} ${INTERACTIVE_ATESPACE} ${MODEL_NAME} ${GUIDE_NAME}' \
+# `${ACTOR_TEMPLATE}`, `${MODEL_NAME}`, and `${GUIDE_NAME}`:
+#   envsubst '${SESSION_GATEWAY_IMAGE} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}' \
 #     < manifests/session-gateway.yaml | kubectl apply -n <namespace> -f -
 apiVersion: v1
 kind: ServiceAccount
@@ -122,7 +122,7 @@ spec:
             - name: ATESPACE
               value: "${INTERACTIVE_ATESPACE}"
             - name: ACTOR_TEMPLATE
-              value: "hermes-interactive"
+              value: "${ACTOR_TEMPLATE}"
             - name: EGRESS_POLICY_PATH
               value: "/etc/session-gateway/egress-policy.yaml"
             - name: HERMES_KEY_FILE

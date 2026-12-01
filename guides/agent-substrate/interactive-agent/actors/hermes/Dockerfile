@@ -5,7 +5,7 @@
 # `hermes/actor/{warmup.py,entrypoint.sh,hermes-persona.md}` without duplication
 # while layering the interactive-agent `sitecustomize.py` turn tracer:
 #   docker build --platform linux/amd64 \
-#     -f guides/agent-substrate/interactive-agent/actor/Dockerfile \
+#     -f guides/agent-substrate/interactive-agent/actors/hermes/Dockerfile \
 #     -t <registry>/<repo>/hermes-interactive:5ffbea8 \
 #     guides/agent-substrate
 #
@@ -46,10 +46,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /workspace /data/.hermes
 
-COPY interactive-agent/actor/sitecustomize.py /usr/local/lib/python3.13/site-packages/sitecustomize.py
+COPY interactive-agent/actors/hermes/sitecustomize.py /usr/local/lib/python3.13/site-packages/sitecustomize.py
 COPY hermes/actor/entrypoint.sh /usr/local/bin/hermes-entrypoint
 COPY hermes/actor/warmup.py hermes/actor/hermes-persona.md /opt/hermes/
-COPY interactive-agent/actor/config.yaml.tmpl /opt/hermes/config.yaml.tmpl
+COPY interactive-agent/actors/hermes/config.yaml.tmpl /opt/hermes/config.yaml.tmpl
 RUN chmod +x /usr/local/bin/hermes-entrypoint
 
 WORKDIR /workspace
