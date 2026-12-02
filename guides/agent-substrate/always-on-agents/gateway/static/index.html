@@ -2378,8 +2378,18 @@
         return card;
       }
 
+      function isLiveTurnMounted(liveTurn) {
+        return Boolean(
+          liveTurn &&
+          state.activeSessionId === liveTurn.sessionId &&
+          liveTurn.dom &&
+          liveTurn.dom.row &&
+          liveTurn.dom.row.isConnected
+        );
+      }
+
       function renderLiveTools(liveTurn) {
-        if (!liveTurn || !liveTurn.dom || !liveTurn.dom.toolsWrap) return;
+        if (!isLiveTurnMounted(liveTurn) || !liveTurn.dom.toolsWrap) return;
         const wrap = liveTurn.dom.toolsWrap;
         wrap.replaceChildren();
         for (const t of liveTurn.tools) {
@@ -2388,7 +2398,7 @@
       }
 
       function renderLiveContent(liveTurn) {
-        if (!liveTurn || !liveTurn.dom || !liveTurn.dom.contentWrap) return;
+        if (!isLiveTurnMounted(liveTurn) || !liveTurn.dom.contentWrap) return;
         const wrap = liveTurn.dom.contentWrap;
         wrap.replaceChildren();
         if (liveTurn.text) {
@@ -2406,11 +2416,11 @@
       }
 
       function scheduleLiveContentRender(liveTurn) {
-        if (!liveTurn || liveTurn.renderScheduled) return;
+        if (!isLiveTurnMounted(liveTurn) || liveTurn.renderScheduled) return;
         liveTurn.renderScheduled = true;
         window.requestAnimationFrame(() => {
           liveTurn.renderScheduled = false;
-          if (state.liveTurn !== liveTurn) return;
+          if (state.liveTurn !== liveTurn || !isLiveTurnMounted(liveTurn)) return;
           const shouldScroll = isTranscriptNearBottom();
           renderLiveContent(liveTurn);
           if (shouldScroll) {
@@ -2420,7 +2430,7 @@
       }
 
       function updateLiveStatusDom(liveTurn) {
-        if (!liveTurn || !liveTurn.dom) return;
+        if (!isLiveTurnMounted(liveTurn)) return;
         if (liveTurn.dom.statusDot) {
           liveTurn.dom.statusDot.className = `live-pulse-dot phase-${liveTurn.phase || "running"}`;
         }
@@ -2438,10 +2448,11 @@
         if (!liveTurn) return;
         const sec = ((Date.now() - liveTurn.startedAt) / 1000).toFixed(1);
         el.inflightIndicator.textContent = `${liveTurn.statusText || "Running agent turn..."} (${sec}s)`;
-        if (liveTurn.dom && liveTurn.dom.statusTimer) {
+        if (!isLiveTurnMounted(liveTurn)) return;
+        if (liveTurn.dom.statusTimer) {
           liveTurn.dom.statusTimer.textContent = `${sec}s`;
         }
-        if (liveTurn.dom && liveTurn.dom.toolsWrap) {
+        if (liveTurn.dom.toolsWrap) {
           const runningDurEls = liveTurn.dom.toolsWrap.querySelectorAll(".tool-duration[data-tool-call-id]");
           for (const node of runningDurEls) {
             const cid = node.dataset.toolCallId;
@@ -2504,8 +2515,6 @@
         row.appendChild(meta);
 
         liveTurn.dom = { row, statusDot, statusText, statusTimer, toolsWrap, contentWrap };
-        renderLiveTools(liveTurn);
-        renderLiveContent(liveTurn);
         return row;
       }
 
@@ -2514,6 +2523,9 @@
         const active = getActiveSession();
 
         if (!active) {
+          if (state.liveTurn) {
+            state.liveTurn.dom = null;
+          }
           const box = document.createElement("div");
           box.className = "empty-state";
           const h2 = document.createElement("h2");
@@ -2528,6 +2540,9 @@
         }
 
         const hasLiveForActive = Boolean(state.liveTurn && state.liveTurn.sessionId === active.id);
+        if (state.liveTurn && !hasLiveForActive) {
+          state.liveTurn.dom = null;
+        }
         if (state.activeMessages.length === 0 && !hasLiveForActive) {
           el.transcript.appendChild(makeSessionReadyCard(active));
           return;
@@ -2578,6 +2593,9 @@
 
         if (hasLiveForActive) {
           el.transcript.appendChild(makeLiveTurnRow(state.liveTurn));
+          renderLiveTools(state.liveTurn);
+          renderLiveContent(state.liveTurn);
+          updateLiveStatusDom(state.liveTurn);
         }
 
         scrollTranscriptToBottom(true);
@@ -3211,6 +3229,18 @@
         onEvent(eventName, parsed);
       }
 
+      function upsertActiveMessage(msg) {
+        if (!msg) return;
+        if (msg.id !== undefined && msg.id !== null) {
+          const existingIdx = state.activeMessages.findIndex((m) => m && m.id === msg.id);
+          if (existingIdx >= 0) {
+            state.activeMessages[existingIdx] = msg;
+            return;
+          }
+        }
+        state.activeMessages.push(msg);
+      }
+
       function applyTurnDonePayload(targetSessionId, data) {
         state.liveTurn = null;
         if (data.session) {
@@ -3221,12 +3251,12 @@
         }
         if (state.activeSessionId === targetSessionId) {
           state.activeMessages = state.activeMessages.filter((m) => m.id !== -1);
-          if (data.user_message) state.activeMessages.push(data.user_message);
+          if (data.user_message) upsertActiveMessage(data.user_message);
           if (data.assistant_message) {
             if (data.trace && !data.assistant_message.trace) {
               data.assistant_message.trace = data.trace;
             }
-            state.activeMessages.push(data.assistant_message);
+            upsertActiveMessage(data.assistant_message);
           }
           renderTranscript();
         }
@@ -3361,9 +3391,11 @@
                   startedAt: Date.now(),
                 });
               }
-              const shouldScroll = isTranscriptNearBottom();
-              renderLiveTools(liveTurn);
-              if (shouldScroll) scrollTranscriptToBottom(true);
+              if (isLiveTurnMounted(liveTurn)) {
+                const shouldScroll = isTranscriptNearBottom();
+                renderLiveTools(liveTurn);
+                if (shouldScroll) scrollTranscriptToBottom(true);
+              }
               return;
             }
             if (eventName === "assistant.delta") {

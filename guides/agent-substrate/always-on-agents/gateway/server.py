@@ -90,6 +90,15 @@ class SubstrateCommandError(RuntimeError):
     """Raised when a `kubectl ate` lifecycle operation fails."""
 
 
+class _UpstreamStreamError(RuntimeError):
+    """Raised when an upstream SSE stream emits an error frame."""
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.detail = detail
+
+
 @dataclass(frozen=True)
 class GatewayConfig:
     port: int = 8080
@@ -707,36 +716,53 @@ def deserialize_tool_events(raw_json: str | None) -> list[dict[str, Any]]:
 class _SSEFrameParser:
     """Incremental SSE parser yielding `(event_name, data_str)` for each complete frame."""
 
-    def __init__(self) -> None:
+    _MAX_BUF_BYTES = 1024 * 1024
+
+    def __init__(self, *, max_buf_bytes: int = _MAX_BUF_BYTES) -> None:
         self._buf = bytearray()
+        self._max_buf_bytes = max_buf_bytes
+        self._event_name: str | None = None
+        self._data_lines: list[str] = []
+        self._frame_bytes = 0
+        self._dropping_frame = False
 
-    def _find_separator(self) -> tuple[int, int]:
-        lf_idx = self._buf.find(b"\n\n")
-        crlf_idx = self._buf.find(b"\r\n\r\n")
-        if lf_idx < 0 and crlf_idx < 0:
-            return -1, 0
-        if lf_idx >= 0 and (crlf_idx < 0 or lf_idx < crlf_idx):
-            return lf_idx, 2
-        return crlf_idx, 4
+    def _reset_frame(self) -> None:
+        self._event_name = None
+        self._data_lines.clear()
+        self._frame_bytes = 0
+        self._dropping_frame = False
 
-    @staticmethod
-    def _parse_block(raw_block: bytes) -> tuple[str | None, str] | None:
-        text = raw_block.decode("utf-8", errors="replace")
-        event_name: str | None = None
-        data_lines: list[str] = []
-        for line in text.splitlines():
-            if not line or line.startswith(":"):
-                continue
-            if line.startswith("event:"):
-                event_name = line[6:].strip() or None
-            elif line.startswith("data:"):
-                val = line[5:]
-                if val.startswith(" "):
-                    val = val[1:]
-                data_lines.append(val)
-        if not data_lines:
+    def _flush_frame(self) -> tuple[str | None, str] | None:
+        if self._dropping_frame or not self._data_lines:
+            self._reset_frame()
             return None
-        return (event_name, "\n".join(data_lines))
+        frame = (self._event_name, "\n".join(self._data_lines))
+        self._reset_frame()
+        return frame
+
+    def _process_raw_line(self, raw_line: bytes) -> tuple[str | None, str] | None:
+        if raw_line.endswith(b"\r"):
+            raw_line = raw_line[:-1]
+        if not raw_line:
+            return self._flush_frame()
+        if self._dropping_frame or raw_line.startswith(b":"):
+            return None
+        if self._frame_bytes + len(raw_line) > self._max_buf_bytes:
+            self._event_name = None
+            self._data_lines.clear()
+            self._frame_bytes = 0
+            self._dropping_frame = True
+            return None
+        self._frame_bytes += len(raw_line)
+        line = raw_line.decode("utf-8", errors="replace")
+        if line.startswith("event:"):
+            self._event_name = line[6:].strip() or None
+        elif line.startswith("data:"):
+            val = line[5:]
+            if val.startswith(" "):
+                val = val[1:]
+            self._data_lines.append(val)
+        return None
 
     def feed(self, chunk: bytes) -> list[tuple[str | None, str]]:
         if not chunk:
@@ -744,23 +770,71 @@ class _SSEFrameParser:
         self._buf.extend(chunk)
         frames: list[tuple[str | None, str]] = []
         while True:
-            sep_idx, sep_len = self._find_separator()
-            if sep_idx < 0:
+            nl = self._buf.find(b"\n")
+            if nl < 0:
+                if len(self._buf) > self._max_buf_bytes:
+                    self._buf.clear()
+                    self._event_name = None
+                    self._data_lines.clear()
+                    self._frame_bytes = 0
+                    self._dropping_frame = True
                 break
-            raw_block = bytes(self._buf[:sep_idx])
-            del self._buf[: sep_idx + sep_len]
-            parsed = self._parse_block(raw_block)
+            raw_line = bytes(self._buf[:nl])
+            del self._buf[: nl + 1]
+            parsed = self._process_raw_line(raw_line)
             if parsed is not None:
                 frames.append(parsed)
         return frames
 
     def flush(self) -> list[tuple[str | None, str]]:
-        if not self._buf:
-            return []
-        raw_block = bytes(self._buf)
-        self._buf.clear()
-        parsed = self._parse_block(raw_block)
-        return [parsed] if parsed is not None else []
+        frames: list[tuple[str | None, str]] = []
+        if self._buf:
+            raw_line = bytes(self._buf)
+            self._buf.clear()
+            parsed = self._process_raw_line(raw_line)
+            if parsed is not None:
+                frames.append(parsed)
+        tail = self._flush_frame()
+        if tail is not None:
+            frames.append(tail)
+        return frames
+
+
+def _extract_upstream_sse_error(data_str: str) -> tuple[str, str]:
+    """Extract `(error_message, detail)` from an upstream SSE error payload."""
+    raw = data_str.strip()
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return (raw[:500] or "Upstream stream error", "")
+    if not isinstance(obj, dict):
+        return (raw[:500] or "Upstream stream error", "")
+    err_val = obj.get("error")
+    detail_val = obj.get("detail")
+    detail = (
+        detail_val.strip()[:500]
+        if isinstance(detail_val, str) and detail_val.strip()
+        else ""
+    )
+    if isinstance(err_val, dict):
+        msg = err_val.get("message") or err_val.get("detail") or err_val.get("error")
+        if isinstance(msg, str) and msg.strip():
+            err_detail = err_val.get("detail")
+            if (
+                not detail
+                and isinstance(err_detail, str)
+                and err_detail.strip()
+                and err_detail.strip() != msg.strip()
+            ):
+                detail = err_detail.strip()[:500]
+            return (msg.strip()[:500], detail)
+        return (json.dumps(err_val, separators=(",", ":"))[:500], detail)
+    if isinstance(err_val, str) and err_val.strip():
+        return (err_val.strip()[:500], detail)
+    msg = obj.get("message")
+    if isinstance(msg, str) and msg.strip():
+        return (msg.strip()[:500], detail)
+    return (raw[:500] or "Upstream stream error", detail)
 
 
 def extract_assistant_reply(raw_body: str) -> str:
@@ -2430,181 +2504,184 @@ class SessionGateway:
             if inflight_held:
                 remaining = max(0, self.get_inflight(actor_name) - 1)
                 applied_state = final_state if remaining == 0 else None
-                # Update last_active_at BEFORE decrementing inflight so IdleSuspender
-                # can never observe inflight == 0 with a stale pre-turn timestamp.
-                self.store.update_session_activity(
-                    session_id,
-                    last_active_at=finish_time,
-                    last_state=applied_state,
-                )
-                if applied_state is not None:
-                    self.set_cached_actor_state(actor_name, applied_state)
-                if remaining == 0:
-                    self._inflight.pop(actor_name, None)
-                else:
-                    self._inflight[actor_name] = remaining
-                inflight_held = False
+                try:
+                    # Update last_active_at BEFORE decrementing inflight so IdleSuspender
+                    # can never observe inflight == 0 with a stale pre-turn timestamp.
+                    self.store.update_session_activity(
+                        session_id,
+                        last_active_at=finish_time,
+                        last_state=applied_state,
+                    )
+                    if applied_state is not None:
+                        self.set_cached_actor_state(actor_name, applied_state)
+                finally:
+                    if remaining == 0:
+                        self._inflight.pop(actor_name, None)
+                    else:
+                        self._inflight[actor_name] = remaining
+                    inflight_held = False
             return finish_time
 
-        transient_state = (
-            ACTOR_STATE_RESUMING
-            if (was_suspended or prior_state == ACTOR_STATE_RESUMING)
-            else ACTOR_STATE_RUNNING
-        )
-        self.store.update_session_activity(
-            session_id,
-            last_active_at=now,
-            last_state=transient_state,
-            title=new_title,
-        )
-        self.set_cached_actor_state(actor_name, transient_state)
-
-        t0 = time.monotonic()
-        if wants_stream:
-            return await self._handle_post_message_stream(
-                request=request,
-                session_id=session_id,
-                session=session,
-                actor_name=actor_name,
-                content=content,
-                objective=objective,
-                api_key=api_key,
-                user_msg=user_msg,
-                was_suspended=was_suspended,
-                prior_state=prior_state,
-                now=now,
-                t0=t0,
-                release_inflight=_release_inflight,
-            )
-
         try:
-            router_url = f"{self.config.router_base_url}/v1/chat/completions"
-            ssl_param = self._tls_provider.get_ssl_param(self.config.router_base_url)
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "ate-target-actor": f"{self.config.atespace}/{actor_name}",
-                "X-Hermes-Session-Id": session_id,
-                "x-llm-d-inference-objective": objective,
-            }
-            req_body = {
-                "model": self.config.model_name,
-                "messages": [{"role": "user", "content": content}],
-            }
-            max_attempts = (
-                self.config.wake_retry_attempts if was_suspended else 1
+            transient_state = (
+                ACTOR_STATE_RESUMING
+                if (was_suspended or prior_state == ACTOR_STATE_RESUMING)
+                else ACTOR_STATE_RUNNING
             )
-            deadline = t0 + self.config.router_timeout_seconds
-            resp_status = 0
-            raw_reply = ""
-            raw_trace_header: str | None = None
-            for attempt in range(1, max_attempts + 1):
-                remaining_timeout = deadline - time.monotonic()
-                if remaining_timeout <= 0:
-                    raise asyncio.TimeoutError()
-                timeout = aiohttp.ClientTimeout(total=remaining_timeout)
-                async with self.http_client.post(
-                    router_url,
-                    json=req_body,
-                    headers=headers,
-                    ssl=ssl_param,
-                    timeout=timeout,
-                ) as resp:
-                    resp_status = resp.status
-                    raw_trace_header = resp.headers.get("X-Hermes-Turn-Trace")
-                    raw_reply = await resp.text()
-                # Envoy ext_proc RequestHeaders returns HTTP 504 with an empty body
-                # before forwarding to the actor if a cold worker node takes >10s
-                # to pull the OCI image or restore a large snapshot. ResumeActor
-                # continues in the background, so retrying safely avoids surfacing
-                # a transient cold-wake error without risking duplicate execution.
-                if (
-                    resp_status == 504
-                    and not raw_reply.strip()
-                    and attempt < max_attempts
-                ):
-                    LOGGER.warning(
-                        "atenet-router cold-wake 504 for %s/%s (attempt %d/%d); retrying",
+            self.store.update_session_activity(
+                session_id,
+                last_active_at=now,
+                last_state=transient_state,
+                title=new_title,
+            )
+            self.set_cached_actor_state(actor_name, transient_state)
+
+            t0 = time.monotonic()
+            if wants_stream:
+                return await self._handle_post_message_stream(
+                    request=request,
+                    session_id=session_id,
+                    session=session,
+                    actor_name=actor_name,
+                    content=content,
+                    objective=objective,
+                    api_key=api_key,
+                    user_msg=user_msg,
+                    was_suspended=was_suspended,
+                    prior_state=prior_state,
+                    now=now,
+                    t0=t0,
+                    release_inflight=_release_inflight,
+                )
+
+            try:
+                router_url = f"{self.config.router_base_url}/v1/chat/completions"
+                ssl_param = self._tls_provider.get_ssl_param(self.config.router_base_url)
+                headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                    "ate-target-actor": f"{self.config.atespace}/{actor_name}",
+                    "X-Hermes-Session-Id": session_id,
+                    "x-llm-d-inference-objective": objective,
+                }
+                req_body = {
+                    "model": self.config.model_name,
+                    "messages": [{"role": "user", "content": content}],
+                }
+                max_attempts = (
+                    self.config.wake_retry_attempts if was_suspended else 1
+                )
+                deadline = t0 + self.config.router_timeout_seconds
+                resp_status = 0
+                raw_reply = ""
+                raw_trace_header: str | None = None
+                for attempt in range(1, max_attempts + 1):
+                    remaining_timeout = deadline - time.monotonic()
+                    if remaining_timeout <= 0:
+                        raise asyncio.TimeoutError()
+                    timeout = aiohttp.ClientTimeout(total=remaining_timeout)
+                    async with self.http_client.post(
+                        router_url,
+                        json=req_body,
+                        headers=headers,
+                        ssl=ssl_param,
+                        timeout=timeout,
+                    ) as resp:
+                        resp_status = resp.status
+                        raw_trace_header = resp.headers.get("X-Hermes-Turn-Trace")
+                        raw_reply = await resp.text()
+                    # Envoy ext_proc RequestHeaders returns HTTP 504 with an empty body
+                    # before forwarding to the actor if a cold worker node takes >10s
+                    # to pull the OCI image or restore a large snapshot. ResumeActor
+                    # continues in the background, so retrying safely avoids surfacing
+                    # a transient cold-wake error without risking duplicate execution.
+                    if (
+                        resp_status == 504
+                        and not raw_reply.strip()
+                        and attempt < max_attempts
+                    ):
+                        LOGGER.warning(
+                            "atenet-router cold-wake 504 for %s/%s (attempt %d/%d); retrying",
+                            self.config.atespace,
+                            actor_name,
+                            attempt,
+                            max_attempts,
+                        )
+                        delay = min(
+                            self.config.wake_retry_delay_seconds,
+                            max(0.0, deadline - time.monotonic()),
+                        )
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        continue
+                    break
+
+                if resp_status != 200:
+                    LOGGER.error(
+                        "atenet-router error for %s/%s: HTTP %d",
                         self.config.atespace,
                         actor_name,
-                        attempt,
-                        max_attempts,
+                        resp_status,
                     )
-                    delay = min(
-                        self.config.wake_retry_delay_seconds,
-                        max(0.0, deadline - time.monotonic()),
+                    _release_inflight(prior_state)
+                    return web.json_response(
+                        {
+                            "error": f"Router returned HTTP {resp_status}",
+                            "detail": raw_reply[:500],
+                            "user_message": user_msg,
+                        },
+                        status=502,
                     )
-                    if delay > 0:
-                        await asyncio.sleep(delay)
-                    continue
-                break
 
-            if resp_status != 200:
-                LOGGER.error(
-                    "atenet-router error for %s/%s: HTTP %d",
-                    self.config.atespace,
-                    actor_name,
-                    resp_status,
+                reply_text = extract_assistant_reply(raw_reply)
+                latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                parsed_trace = parse_turn_trace_header(raw_trace_header)
+                persisted = self._persist_completed_turn(
+                    session_id=session_id,
+                    actor_name=actor_name,
+                    reply_text=reply_text,
+                    latency_ms=latency_ms,
+                    was_suspended=was_suspended,
+                    parsed_trace=parsed_trace,
                 )
-                _release_inflight(prior_state)
+                if persisted is None:
+                    _release_inflight()
+                    return web.json_response({"error": "Session not found"}, status=404)
+                assistant_msg, trace_record, _ = persisted
+                done_at = _release_inflight(ACTOR_STATE_RUNNING)
+
+                updated = self.store.get_session(session_id)
+                if updated is None:
+                    return web.json_response({"error": "Session not found"}, status=404)
                 return web.json_response(
                     {
-                        "error": f"Router returned HTTP {resp_status}",
-                        "detail": raw_reply[:500],
+                        "user_message": user_msg,
+                        "assistant_message": assistant_msg,
+                        "trace": trace_record,
+                        "latency_ms": latency_ms,
+                        "woke_actor": was_suspended,
+                        "session": self._enrich_session(
+                            updated, self._actor_cache, done_at
+                        ),
+                    }
+                )
+            except asyncio.TimeoutError:
+                LOGGER.error("Router turn timed out for %s", actor_name)
+                _release_inflight(ACTOR_STATE_UNKNOWN)
+                return web.json_response(
+                    {
+                        "error": f"Actor turn timed out after {self.config.router_timeout_seconds:.0f}s",
                         "user_message": user_msg,
                     },
+                    status=504,
+                )
+            except Exception as exc:
+                LOGGER.error("Router call failed for %s: %s", actor_name, exc)
+                _release_inflight(prior_state)
+                return web.json_response(
+                    {"error": f"Router request failed: {exc}", "user_message": user_msg},
                     status=502,
                 )
-
-            reply_text = extract_assistant_reply(raw_reply)
-            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
-            parsed_trace = parse_turn_trace_header(raw_trace_header)
-            persisted = self._persist_completed_turn(
-                session_id=session_id,
-                actor_name=actor_name,
-                reply_text=reply_text,
-                latency_ms=latency_ms,
-                was_suspended=was_suspended,
-                parsed_trace=parsed_trace,
-            )
-            if persisted is None:
-                _release_inflight()
-                return web.json_response({"error": "Session not found"}, status=404)
-            assistant_msg, trace_record, _ = persisted
-            done_at = _release_inflight(ACTOR_STATE_RUNNING)
-
-            updated = self.store.get_session(session_id)
-            if updated is None:
-                return web.json_response({"error": "Session not found"}, status=404)
-            return web.json_response(
-                {
-                    "user_message": user_msg,
-                    "assistant_message": assistant_msg,
-                    "trace": trace_record,
-                    "latency_ms": latency_ms,
-                    "woke_actor": was_suspended,
-                    "session": self._enrich_session(
-                        updated, self._actor_cache, done_at
-                    ),
-                }
-            )
-        except asyncio.TimeoutError:
-            LOGGER.error("Router turn timed out for %s", actor_name)
-            _release_inflight(ACTOR_STATE_UNKNOWN)
-            return web.json_response(
-                {
-                    "error": f"Actor turn timed out after {self.config.router_timeout_seconds:.0f}s",
-                    "user_message": user_msg,
-                },
-                status=504,
-            )
-        except Exception as exc:
-            LOGGER.error("Router call failed for %s: %s", actor_name, exc)
-            _release_inflight(prior_state)
-            return web.json_response(
-                {"error": f"Router request failed: {exc}", "user_message": user_msg},
-                status=502,
-            )
         finally:
             _release_inflight()
 
@@ -2663,13 +2740,6 @@ class SessionGateway:
                 if handler_task is not None and not handler_task.done():
                     handler_task.cancel()
 
-        async def _emit_error_best_effort(payload_dict: dict[str, Any]) -> None:
-            try:
-                await _emit_sse("turn.error", payload_dict)
-                await stream_resp.write_eof()
-            except Exception:
-                pass
-
         async def _stop_task(task: asyncio.Task[None] | None) -> None:
             if task is not None and not task.done():
                 task.cancel()
@@ -2677,6 +2747,19 @@ class SessionGateway:
                     await task
                 except (asyncio.CancelledError, Exception):
                     pass
+
+        async def _emit_error_best_effort(payload_dict: dict[str, Any]) -> None:
+            nonlocal wake_poller_task, keepalive_task
+            await _stop_task(wake_poller_task)
+            wake_poller_task = None
+            await _stop_task(keepalive_task)
+            keepalive_task = None
+            try:
+                await _emit_sse("turn.error", payload_dict)
+                async with write_lock:
+                    await stream_resp.write_eof()
+            except Exception:
+                pass
 
         try:
             await stream_resp.prepare(request)
@@ -2795,6 +2878,9 @@ class SessionGateway:
                 nonlocal parsed_trace, current_phase
                 if data_str.strip() == "[DONE]":
                     return True
+                if evt_name == "error":
+                    err_msg, err_detail = _extract_upstream_sse_error(data_str)
+                    raise _UpstreamStreamError(err_msg, detail=err_detail)
                 if evt_name == "hermes.turn.trace":
                     parsed_trace = parse_turn_trace_header(
                         data_str, max_bytes=_MAX_TURN_TRACE_BYTES
@@ -2877,6 +2963,9 @@ class SessionGateway:
                     return False
                 if not isinstance(chunk_obj, dict):
                     return False
+                if isinstance(chunk_obj.get("error"), dict):
+                    err_msg, err_detail = _extract_upstream_sse_error(data_str)
+                    raise _UpstreamStreamError(err_msg, detail=err_detail)
                 choices = chunk_obj.get("choices")
                 if not isinstance(choices, list) or not choices:
                     return False
@@ -3046,6 +3135,8 @@ class SessionGateway:
                             )
                 break
 
+            await _stop_task(wake_poller_task)
+            wake_poller_task = None
             await _stop_task(keepalive_task)
             keepalive_task = None
 
@@ -3091,9 +3182,23 @@ class SessionGateway:
                     "session": enriched_session,
                 },
             )
-            await stream_resp.write_eof()
+            async with write_lock:
+                await stream_resp.write_eof()
             return stream_resp
 
+        except _UpstreamStreamError as exc:
+            LOGGER.error("Upstream SSE stream error for %s: %s", actor_name, exc.message)
+            release_inflight(
+                ACTOR_STATE_UNKNOWN if upstream_connected else prior_state
+            )
+            err_payload: dict[str, Any] = {
+                "error": exc.message,
+                "user_message": user_msg,
+            }
+            if exc.detail:
+                err_payload["detail"] = exc.detail
+            await _emit_error_best_effort(err_payload)
+            return stream_resp
         except asyncio.TimeoutError:
             LOGGER.error("Router streaming turn timed out for %s", actor_name)
             release_inflight(ACTOR_STATE_UNKNOWN)
@@ -3128,7 +3233,9 @@ class SessionGateway:
             return stream_resp
         finally:
             await _stop_task(wake_poller_task)
+            wake_poller_task = None
             await _stop_task(keepalive_task)
+            keepalive_task = None
             release_inflight()
 
     async def handle_get_traces(self, request: web.Request) -> web.Response:
