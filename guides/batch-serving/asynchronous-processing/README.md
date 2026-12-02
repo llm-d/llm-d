@@ -71,7 +71,7 @@ Set up one queue backend and fill in its `values.yaml`; [Step 3](#step-3-deploy-
 
 GCP Pub/Sub is the default backend: cloud-native, scalable messaging on Google Cloud. You need a GCP project with the Pub/Sub API enabled. The chart runs the processor under a Kubernetes service account named after the Helm release (`llm-d-async` in the namespace you install into) and does not annotate it; grant that identity access as described below.
 
-**Topics and subscription.** We recommend a topic *per model and priority*, i.e. per inference objective. For one model and one use case, create a single request topic, and a result topic and a dead-letter topic (DLQ):
+**Topics and subscriptions.** We recommend a topic *per model and priority*, i.e. per inference objective. For one model and one use case, create a request topic, a result topic, and a dead-letter topic (DLQ). Create the result subscription before publishing any requests so it can receive the first result. With default topic settings, Pub/Sub discards messages published before a subscription exists. See [Pub/Sub publishing best practices](https://docs.cloud.google.com/pubsub/docs/publish-best-practices#attach-subscription).
 
 <!-- llm-d-cicd:skip start -->
 ```bash
@@ -79,10 +79,12 @@ export REQUEST_TOPIC_NAME=async-proc-requests   # request topic
 export SUBSCRIPTION_NAME=async-proc-requests-sub # subscription for the request topic
 export DLQ_NAME=async-proc-requests-dlq          # dead-letter topic
 export RESULT_TOPIC_NAME=async-proc-results      # result topic
+export RESULT_SUBSCRIPTION_NAME=async-proc-results-sub
 
 gcloud pubsub topics create $REQUEST_TOPIC_NAME
 gcloud pubsub topics create $DLQ_NAME
 gcloud pubsub topics create $RESULT_TOPIC_NAME
+gcloud pubsub subscriptions create "${RESULT_SUBSCRIPTION_NAME}" --topic="${RESULT_TOPIC_NAME}"
 ```
 <!-- llm-d-cicd:skip end -->
 
@@ -96,7 +98,8 @@ gcloud pubsub subscriptions create sub-$DLQ_NAME \
 gcloud pubsub subscriptions create $SUBSCRIPTION_NAME \
     --topic=$REQUEST_TOPIC_NAME \
     --dead-letter-topic=$DLQ_NAME \
-    --max-delivery-attempts=35   \
+    --max-delivery-attempts=35 \
+    --min-retry-delay=10s --max-retry-delay=600s \
     --enable-exactly-once-delivery
 ```
 <!-- llm-d-cicd:skip end -->
@@ -218,20 +221,25 @@ Then enqueue a request and read its result. In the request, `deadline` and `crea
 <details open>
 <summary><b>GCP Pub/Sub</b></summary>
 
-1. **Publish a message.** On Pub/Sub the request is published on its own, **not** wrapped in an `InternalRequest` envelope; the consumer builds that itself from the Pub/Sub message.
+1. **Publish a message.** On Pub/Sub, publish the request directly. The consumer builds the `InternalRequest` envelope. The example uses `jq` to construct the JSON payload. Set `MODEL` to the model served by your inference stack.
 
    <!-- llm-d-cicd:skip start -->
    ```bash
-   gcloud pubsub topics publish $REQUEST_TOPIC_NAME --message='{"id":"testmsg","created":1700000000,"deadline":1999999999,"payload":{"model":"your-model","prompt":"Hi, good morning"}}'
+   MODEL=Qwen/Qwen3-32B
+   REQUEST_CREATED=$(date +%s)
+   REQUEST_ID="testmsg-${REQUEST_CREATED}-$$"
+   REQUEST_PAYLOAD=$(jq -cn --arg id "${REQUEST_ID}" --arg model "${MODEL}" \
+     --argjson created "${REQUEST_CREATED}" --argjson deadline "$((REQUEST_CREATED + 300))" \
+     '{id: $id, created: $created, deadline: $deadline, payload: {model: $model, prompt: "Hi, good morning"}}')
+   gcloud pubsub topics publish "${REQUEST_TOPIC_NAME}" --message="${REQUEST_PAYLOAD}"
    ```
    <!-- llm-d-cicd:skip end -->
 
-2. **Pull the result.** Create a subscription for the result topic if you haven't already, then pull from it:
+2. **Pull the result.** Use the result subscription from [Step 2](#step-2-set-up-the-queue-backend). A pull can return no messages while the processor is working. Repeat it until the result with your `REQUEST_ID` appears and check that its `status_code` is `200`.
 
    <!-- llm-d-cicd:skip start -->
    ```bash
-   gcloud pubsub subscriptions create async-proc-results-sub --topic=$RESULT_TOPIC_NAME
-   gcloud pubsub subscriptions pull async-proc-results-sub --auto-ack --limit=1
+   gcloud pubsub subscriptions pull "${RESULT_SUBSCRIPTION_NAME}" --auto-ack --limit=1
    ```
    <!-- llm-d-cicd:skip end -->
 
@@ -266,6 +274,14 @@ Requests are consumed as an `InternalRequest` envelope: a `request_kind` tag (`r
 ```bash
 helm uninstall llm-d-async -n ${NAMESPACE}
 ```
+
+If you created the Pub/Sub result subscription for this walkthrough, delete it when you no longer need its results.
+
+<!-- llm-d-cicd:skip start -->
+```bash
+gcloud pubsub subscriptions delete "${RESULT_SUBSCRIPTION_NAME}"
+```
+<!-- llm-d-cicd:skip end -->
 
 ## Related
 
