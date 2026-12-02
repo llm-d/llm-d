@@ -163,8 +163,8 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 
 ### Supported Hardware Backends
 
-| Backend           | Directory               | Notes                                                            |
-| ----------------- | ----------------------- | ---------------------------------------------------------------- |
+| Backend           | Directory               | Notes                                                                   |
+| ----------------- | ----------------------- | ----------------------------------------------------------------------- |
 | NVIDIA GPU (vLLM) | `modelserver/gpu/vllm/` | Default configuration (`base`, `coreweave`, `gke`, and `ocp` providers) |
 
 > [!NOTE]
