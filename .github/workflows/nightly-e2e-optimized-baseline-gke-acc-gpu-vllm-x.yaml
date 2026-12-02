@@ -47,11 +47,11 @@ on:
         required: false
         default: 'true'
         type: string
-      update_badge:
-        description: 'Update the badge on gh-pages ("true", "false")'
-        required: false
-        default: 'true'
-        type: string
+#      update_badge:
+#        description: 'Update the badge on gh-pages ("true", "false")'
+#        required: false
+#        default: 'true'
+#        type: string
       matrix_type:
         description: 'Will this workflow be part of a "nightly" (default) run or "release-X.Y.Z[rc]" run?'
         required: false
@@ -67,11 +67,11 @@ on:
 #    branches:
 #      - main
 
-  schedule:
-    - cron: '0 10 * * *'  # 10:00 UTC daily
+#  schedule:
+#    - cron: '0 10 * * *'  # 10:00 UTC daily
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
@@ -81,8 +81,10 @@ concurrency:
 jobs:
   nightly:
     if: github.repository == 'llm-d/llm-d'
-    uses: llm-d/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark.yaml@main
+    uses: VincyZhang/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark-lens.yaml@feat/reusable-nightly-lens
     with:
+      test_only: true
+      deployment_tool: 'lens'
       scenario_dir: 'guides'
       standup_method: 'kustomize'
       standup_scenario: 'optimized-baseline'
@@ -95,9 +97,9 @@ jobs:
       cluster_namespace: 'llm-d-nightly-optimized-baseline-gke-gpu'
       helm_release: 'llmdbenchcicdr-gke'
       workspace_dir: '/tmp/llmdbenchcicdk-gke'
-      bucket_project: 'llm-d-scale'
-      bucket_provider: 'gcs'
-      bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
+    #      bucket_project: 'llm-d-scale'
+    #      bucket_provider: 'gcs'
+    #      bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
       dry_run: ${{ inputs.dry_run || 'false' }}
@@ -110,14 +112,14 @@ jobs:
       harness_resources: ${{ inputs.harness_resources || '32/64Gi' }}
     secrets: inherit
 
-  update-badge:
-    needs: [nightly]
-    if: always() && github.repository == 'llm-d/llm-d' && inputs.update_badge != 'false'
-    uses: llm-d/llm-d-infra/.github/workflows/reusable-update-badge.yaml@main
-    with:
-      badge_name: optimized-baseline-gke
-      badge_label: "VLLM GPU"
-      result: ${{ needs.nightly.result }}
-      dry_run: ${{ inputs.dry_run || 'false' }}
-      failure_category: ${{ needs.nightly.outputs.failure_category }}
-      matrix_type: ${{ inputs.matrix_type || 'nightly' }}
+#  update-badge:
+#    needs: [nightly]
+#    if: always() && github.repository == 'llm-d/llm-d' && inputs.update_badge != 'false'
+#    uses: llm-d/llm-d-infra/.github/workflows/reusable-update-badge.yaml@main
+#    with:
+#      badge_name: optimized-baseline-gke
+#      badge_label: "VLLM GPU"
+#      result: ${{ needs.nightly.result }}
+#      dry_run: ${{ inputs.dry_run || 'false' }}
+#      failure_category: ${{ needs.nightly.outputs.failure_category }}
+#      matrix_type: ${{ inputs.matrix_type || 'nightly' }}
