@@ -533,3 +533,85 @@ def test_non_sse_stream_response_is_not_modified(monkeypatch, tmp_path) -> None:
 
     resp = asyncio.run(mw(req, binary_handler))
     assert b"".join(resp.written) == b"data: [DONE]\n\n"
+
+
+class _CloneableRequest:
+    def __init__(self, method: str, path: str, headers: dict[str, str]):
+        self.method = method
+        self.path = path
+        self.headers = dict(headers)
+        self.cloned = False
+
+    def clone(self, *, headers=None):
+        cloned = _CloneableRequest(
+            self.method,
+            self.path,
+            dict(self.headers if headers is None else headers),
+        )
+        cloned.cloned = True
+        return cloned
+
+
+def test_generic_session_header_bridges_to_hermes_session_header_in_middleware(
+    monkeypatch, tmp_path
+) -> None:
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+    app = web_mod.Application()
+    mw = app.middlewares[0]
+    req = _CloneableRequest(
+        "POST",
+        "/v1/chat/completions",
+        {
+            "X-Session-Id": "sess-generic-42",
+            "X-LLM-D-Inference-Objective": "premium-traffic",
+        },
+    )
+    seen_headers: dict[str, str] = {}
+
+    async def handler(request):
+        seen_headers.update(request.headers)
+        sys.modules["httpx"].Client().send(
+            _chat({"model": "Qwen/Qwen3-32B", "messages": []})
+        )
+        return web_mod.Response(body=b'{"choices":[]}')
+
+    asyncio.run(mw(req, handler))
+    assert seen_headers["X-Hermes-Session-Id"] == "sess-generic-42"
+    assert seen_headers["X-Session-Id"] == "sess-generic-42"
+    assert "X-Hermes-Session-Id" not in req.headers
+    (sent,) = mod.sent
+    assert sent.headers["x-session-id"] == "sess-generic-42"
+    assert sent.headers["x-llm-d-inference-objective"] == "premium-traffic"
+
+
+def test_explicit_hermes_session_header_is_not_overwritten_by_generic_session_header(
+    monkeypatch, tmp_path
+) -> None:
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+    app = web_mod.Application()
+    mw = app.middlewares[0]
+    req = _CloneableRequest(
+        "POST",
+        "/v1/chat/completions",
+        {
+            "X-Session-Id": "sess-generic-42",
+            "x-hermes-session-id": "hermes-explicit-99",
+        },
+    )
+    seen_request = None
+
+    async def handler(request):
+        nonlocal seen_request
+        seen_request = request
+        sys.modules["httpx"].Client().send(
+            _chat({"model": "Qwen/Qwen3-32B", "messages": []})
+        )
+        return web_mod.Response(body=b'{"choices":[]}')
+
+    asyncio.run(mw(req, handler))
+    assert seen_request is req
+    assert seen_request.headers["x-hermes-session-id"] == "hermes-explicit-99"
+    assert "X-Hermes-Session-Id" not in seen_request.headers
+    (sent,) = mod.sent
+    assert sent.headers["x-session-id"] == "sess-generic-42"
+    assert sent.headers["x-hermes-session-id"] == "hermes-explicit-99"

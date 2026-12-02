@@ -13,8 +13,10 @@ sandboxes talk directly to the llm-d Router (`MODEL_BASE_URL`) with no proxy:
      conversation that merely mentions the marker is sent to llm-d as usual.
   2. Captures validated inbound `X-Session-Id`, `X-Hermes-Session-Id`, and
      `x-llm-d-inference-objective` headers on the `aiohttp` request context
-     (including worker-thread handoffs via `run_in_executor`) and attaches them
-     to outbound `httpx` requests to llm-d.
+     (including worker-thread handoffs via `run_in_executor`), bridges
+     `X-Session-Id` onto `X-Hermes-Session-Id` for Hermes's local session
+     store when `X-Hermes-Session-Id` is absent, and attaches the captured
+     headers to outbound `httpx` requests to llm-d.
   3. Defaults `chat_template_kwargs.enable_thinking = False` on outbound
      `/chat/completions` payloads so reasoning-default models (`Qwen/Qwen3-32B`)
      emit concise visible replies within per-turn `max_tokens` budgets.
@@ -496,6 +498,21 @@ def _install_aiohttp_hook() -> None:
             state_token = _TURN_TRACE_STATE.set(trace_state)
 
         try:
+            if (
+                "x-session-id" in headers
+                and not any(
+                    str(k).lower() == "x-hermes-session-id"
+                    for k in request.headers
+                )
+                and hasattr(request, "clone")
+            ):
+                merged_headers = (
+                    request.headers.copy()
+                    if hasattr(request.headers, "copy")
+                    else dict(request.headers)
+                )
+                merged_headers["X-Hermes-Session-Id"] = headers["x-session-id"]
+                request = request.clone(headers=merged_headers)
             resp = await handler(request)
             if (
                 should_trace
