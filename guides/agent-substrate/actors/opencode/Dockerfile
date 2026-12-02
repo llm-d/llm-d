@@ -10,7 +10,7 @@
 # Build directly from this directory:
 #   docker build --platform linux/amd64 \
 #     -t <registry>/<repo>/opencode-interactive:v1.19.6 \
-#     guides/agent-substrate/interactive-agent/actors/opencode
+#     guides/agent-substrate/actors/opencode
 #
 # Contains standard CLI developer tooling (git, curl, ripgrep, Go) and zero
 # pre-cloned repositories or embedded credentials.

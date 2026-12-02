@@ -1,14 +1,16 @@
-# Agent Substrate WorkerPool for 1,000 Hermes Agent sandboxes (Substrate v1.0.0+).
+# Agent Substrate WorkerPool for Hermes Agent sandboxes (Substrate v1.0.0+).
 #
-# Sizing notes (validated on 18 x c4d-standard-16 nodes = ~56 agents/node):
-#   - `HERMES_WORKER_REPLICAS=1080` (60 workers x 18 nodes) leaves ~4 spare
-#     workers per node, enough for every agent to run at once. A suspended
-#     agent holds no worker, so a fleet that is suspended between turns can
-#     run on a smaller pool sized to its concurrent turns.
-#   - `limits.memory: 1536Mi` covers the ~180 MiB Hermes RSS, gVisor sentry, and
-#     the ~150 MiB checkpoint page cache charged during suspend.
-#   - `requests.memory: 880Mi` evenly spreads ~60 workers per 64 GiB node
-#     without needing topologySpreadConstraints on WorkerPool.
+# Defaults (1,000-agent fleet benchmark, 18 x c4d-standard-16 nodes):
+#   - WORKLOAD_LABEL=hermes, HERMES_WORKER_REPLICAS=1080
+#   - WORKER_CPU_REQUEST=10m, WORKER_MEM_REQUEST=880Mi
+#   - WORKER_CPU_LIMIT=1, WORKER_MEM_LIMIT=1536Mi
+#   (`1536Mi` covers ~180 MiB Hermes RSS, gVisor sentry, and ~150 MiB checkpoint
+#   page cache during suspend; `880Mi` spreads ~60 workers per 64 GiB node.)
+#
+# Interactive coding pools can override with larger per-worker budgets
+# (for example WORKLOAD_LABEL=hermes-interactive, HERMES_WORKER_REPLICAS=4,
+# WORKER_CPU_REQUEST=2, WORKER_MEM_REQUEST=4Gi, WORKER_CPU_LIMIT=2,
+# WORKER_MEM_LIMIT=4608Mi).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -17,10 +19,10 @@ metadata:
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
-  name: hermes-workerpool
+  name: ${WORKLOAD_LABEL}-workerpool
   namespace: ${ATESPACE}
   labels:
-    workload: hermes
+    workload: ${WORKLOAD_LABEL}
     llm-d.ai/guide: agent-substrate
 spec:
   replicas: ${HERMES_WORKER_REPLICAS}
@@ -38,8 +40,8 @@ spec:
         effect: NoSchedule
     resources:
       limits:
-        cpu: "1"
-        memory: 1536Mi
+        cpu: "${WORKER_CPU_LIMIT}"
+        memory: ${WORKER_MEM_LIMIT}
       requests:
-        cpu: 10m
-        memory: 880Mi
+        cpu: "${WORKER_CPU_REQUEST}"
+        memory: ${WORKER_MEM_REQUEST}

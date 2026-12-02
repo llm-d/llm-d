@@ -1,4 +1,4 @@
-name: agent-substrate
+name: agent-substrate-fleet-benchmark
 
 env:
   static:
@@ -20,8 +20,21 @@ env:
 
     # Agent Substrate fleet sizing (18 nodes x 60 workers = 1,080 workers for 1,000 agents).
     ATESPACE: {default: "agent-hermes"}
+    WORKLOAD_LABEL: {default: "hermes"}
+    ACTOR_TEMPLATE: {default: "hermes-dense"}
     HERMES_AGENTS: {default: "1000"}
     HERMES_WORKER_REPLICAS: {default: "1080"}
+    WORKER_CPU_REQUEST: {default: "10m"}
+    WORKER_MEM_REQUEST: {default: "880Mi"}
+    WORKER_CPU_LIMIT: {default: "1"}
+    WORKER_MEM_LIMIT: {default: "1536Mi"}
+    MAX_TOKENS: {default: "64"}
+    CONTEXT_LENGTH: {default: "65536"}
+    HERMES_TOOLSETS: {default: "'[]'"}
+    HERMES_CWD: {default: "/data"}
+    HERMES_TURN_TRACE: {default: "0"}
+    ACTOR_CPU_MILLICORES: {default: "1000"}
+    ACTOR_MEM_BYTES: {default: "1073741824"}
     # Keep the worker image at the Agent Substrate release installed on the cluster (v1.0.0 or later).
     SUBSTRATE_VERSION: {default: "v1.0.0"}
     SUBSTRATE_WORKER_IMAGE: {default: "ghcr.io/agent-substrate/substrate/ateworker-gvisor:${SUBSTRATE_VERSION}"}
@@ -96,7 +109,7 @@ deploy:
     - skip_in: [ci]
       run: |
         kubectl create configmap hermes-fleet-driver-script \
-          --from-file=hermes_fleet_driver.py=${REPO_ROOT}/guides/${GUIDE_NAME}/scripts/hermes_fleet_driver.py \
+          --from-file=hermes_fleet_driver.py=${REPO_ROOT}/guides/${GUIDE_NAME}/fleet-benchmark/hermes_fleet_driver.py \
           -n ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
         kubectl create configmap hermes-fleet-driver-config \
           --from-literal=LLMD_BASE_URL="http://${LLMD_HOST}:80/v1" \
@@ -104,7 +117,7 @@ deploy:
           --from-literal=ATENET_ADDR="atenet-router.ate-system.svc:443" \
           --from-literal=ATESPACE="${ATESPACE}" \
           -n ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
-        kubectl apply -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/hermes-driver.yaml -n ${NAMESPACE}
+        kubectl apply -f ${REPO_ROOT}/guides/${GUIDE_NAME}/fleet-benchmark/hermes-driver.yaml -n ${NAMESPACE}
         kubectl wait --for=condition=Available deployment/hermes-fleet-driver -n ${NAMESPACE} --timeout=180s
 
   substrate_image:
@@ -112,7 +125,7 @@ deploy:
       run: |
         export HERMES_IMAGE_REPO="<registry>/<repository>/agent-hermes"
         # The sandbox nodes are x86-64; --platform keeps a build on an Arm machine usable.
-        docker build --platform linux/amd64 -t "${HERMES_IMAGE_REPO}:5ffbea8" ${REPO_ROOT}/guides/${GUIDE_NAME}/hermes/actor
+        docker build --platform linux/amd64 --target base -t "${HERMES_IMAGE_REPO}:5ffbea8" ${REPO_ROOT}/guides/${GUIDE_NAME}/actors/hermes
         docker push "${HERMES_IMAGE_REPO}:5ffbea8"
         # The pushed image's digest reference: <repository>@sha256:<digest>
         export HERMES_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${HERMES_IMAGE_REPO}:5ffbea8")"
@@ -128,7 +141,7 @@ deploy:
   substrate_pool:
     - skip_in: [ci]
       run: |
-        envsubst '${ATESPACE} ${HERMES_WORKER_REPLICAS} ${SUBSTRATE_WORKER_IMAGE}' \
+        envsubst '${ATESPACE} ${WORKLOAD_LABEL} ${HERMES_WORKER_REPLICAS} ${SUBSTRATE_WORKER_IMAGE} ${WORKER_CPU_REQUEST} ${WORKER_MEM_REQUEST} ${WORKER_CPU_LIMIT} ${WORKER_MEM_LIMIT}' \
           < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/hermes-workerpool.yaml.tmpl \
           | kubectl apply -f -
 
@@ -139,7 +152,7 @@ deploy:
         HERMES_API_KEY=$(kubectl get secret hermes-api-key -n ${NAMESPACE} -o jsonpath='{.data.HERMES_API_KEY}' | base64 -d)
         kubectl ate create atespace ${ATESPACE} || true
         HERMES_API_KEY="${HERMES_API_KEY}" \
-          envsubst '${ATESPACE} ${HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME}' \
+          envsubst '${ATESPACE} ${ACTOR_TEMPLATE} ${WORKLOAD_LABEL} ${HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME} ${MAX_TOKENS} ${CONTEXT_LENGTH} ${HERMES_TOOLSETS} ${HERMES_CWD} ${HERMES_TURN_TRACE} ${ACTOR_CPU_MILLICORES} ${ACTOR_MEM_BYTES}' \
           < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/hermes-template.yaml.tmpl \
           | kubectl ate create actor-template -f -
         unset HERMES_API_KEY
@@ -152,7 +165,7 @@ deploy:
         # A failed build (for example a warm-up turn that did not complete) is
         # reported instead of waited on.
         while :; do
-          GOLDEN=$(kubectl ate get actor-template -a ${ATESPACE} hermes-dense -o json \
+          GOLDEN=$(kubectl ate get actor-template -a ${ATESPACE} ${ACTOR_TEMPLATE} -o json \
             | python3 -c '
         import json, sys
         d = json.load(sys.stdin)
@@ -161,7 +174,7 @@ deploy:
         print("error: " + gs["errorMessage"] if gs.get("errorMessage") else "ready" if gs.get("goldenTag") else "pending")
         ')
           [ "${GOLDEN}" = "pending" ] || break
-          echo "Waiting for hermes-dense golden snapshot..."
+          echo "Waiting for ${ACTOR_TEMPLATE} golden snapshot..."
           sleep 5
         done
         echo "Golden snapshot: ${GOLDEN}"
@@ -170,7 +183,7 @@ deploy:
     - skip_in: [ci]
       run: |
         seq -f "agent-%04g" 1 ${HERMES_AGENTS} \
-          | xargs -P 32 -I {} kubectl ate create actor -a ${ATESPACE} --template hermes-dense {}
+          | xargs -P 32 -I {} kubectl ate create actor -a ${ATESPACE} --template ${ACTOR_TEMPLATE} {}
         # Every agent must exist before continuing. New agents are listed as
         # ACTOR_STATE_SUSPENDED until their first request.
         echo "actors: $(kubectl ate get actors -a ${ATESPACE} 2>/dev/null | grep -c 'agent-') / ${HERMES_AGENTS}"
@@ -297,12 +310,12 @@ cleanup:
           | xargs -P 32 -I {} kubectl ate delete egress-policy {} -a ${ATESPACE} || true
         seq -f "agent-%04g" 1 ${HERMES_AGENTS} \
           | xargs -P 32 -I {} kubectl ate delete actor -a ${ATESPACE} {} || true
-        kubectl ate delete actor-template -a ${ATESPACE} hermes-dense || true
+        kubectl ate delete actor-template -a ${ATESPACE} ${ACTOR_TEMPLATE} || true
         kubectl ate delete atespace ${ATESPACE} || true
       fi
       kubectl delete namespace ${ATESPACE} --ignore-not-found=true
   - run: |
-      kubectl delete -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/hermes-driver.yaml -n ${NAMESPACE} --ignore-not-found=true
+      kubectl delete -f ${REPO_ROOT}/guides/${GUIDE_NAME}/fleet-benchmark/hermes-driver.yaml -n ${NAMESPACE} --ignore-not-found=true
       kubectl delete configmap hermes-fleet-driver-script hermes-fleet-driver-config -n ${NAMESPACE} --ignore-not-found=true
       kubectl delete secret hermes-api-key -n ${NAMESPACE} --ignore-not-found=true
   - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
