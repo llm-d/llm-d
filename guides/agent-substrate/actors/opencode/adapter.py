@@ -733,7 +733,7 @@ class OpenCodeEventTranslator:
                 return []
             part_id = str(props.get("partID") or "").strip()
             part_type = self.part_types.get(part_id)
-            if part_type is not None and part_type != "text":
+            if part_type != "text":
                 return []
             delta = props.get("delta")
             if not isinstance(delta, str) or not delta:
@@ -1093,7 +1093,7 @@ class OpenCodeActorAdapter:
         turn_headers = sanitize_turn_headers(request.headers)
         session_key = turn_headers.get("x-hermes-session-id") or "default"
 
-        if bool(payload.get("stream")):
+        if payload.get("stream") is True:
             return await self._handle_streaming_chat_completions(
                 request,
                 prompt=prompt,
@@ -1371,7 +1371,14 @@ class OpenCodeActorAdapter:
                     name=f"opencode-message-{oc_session_id}",
                 )
 
-                await stream_resp.write(
+                last_write_mono = time.monotonic()
+
+                async def _write_stream(raw: bytes) -> None:
+                    nonlocal last_write_mono
+                    await stream_resp.write(raw)
+                    last_write_mono = time.monotonic()
+
+                await _write_stream(
                     _format_openai_chunk(
                         completion_id=completion_id,
                         created=created,
@@ -1383,26 +1390,35 @@ class OpenCodeActorAdapter:
 
                 event_eof = False
                 while not message_task.done():
+                    now_mono = time.monotonic()
+                    if now_mono - last_write_mono >= self.config.sse_keepalive_seconds:
+                        await _write_stream(b": keepalive\n\n")
+                        continue
+                    wait_timeout = max(
+                        0.0,
+                        self.config.sse_keepalive_seconds
+                        - (now_mono - last_write_mono),
+                    )
                     if event_eof:
                         done, _ = await asyncio.wait(
                             {message_task},
-                            timeout=self.config.sse_keepalive_seconds,
+                            timeout=wait_timeout,
                             return_when=asyncio.FIRST_COMPLETED,
                         )
                         if not done:
-                            await stream_resp.write(b": keepalive\n\n")
+                            await _write_stream(b": keepalive\n\n")
                         continue
 
                     queue_get_task = asyncio.create_task(event_queue.get())
                     done, _ = await asyncio.wait(
                         {queue_get_task, message_task},
-                        timeout=self.config.sse_keepalive_seconds,
+                        timeout=wait_timeout,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if not done:
                         await _stop_task(queue_get_task)
                         queue_get_task = None
-                        await stream_resp.write(b": keepalive\n\n")
+                        await _write_stream(b": keepalive\n\n")
                         continue
 
                     if queue_get_task in done:
@@ -1414,7 +1430,7 @@ class OpenCodeActorAdapter:
                             for frame in translator.handle_event(
                                 evt, now_mono=time.monotonic()
                             ):
-                                await stream_resp.write(frame)
+                                await _write_stream(frame)
                     else:
                         await _stop_task(queue_get_task)
                         queue_get_task = None
@@ -1489,7 +1505,7 @@ class OpenCodeActorAdapter:
                     )
                     return stream_resp
 
-                if oc_error and not assistant_text and not translator.streamed_any_text:
+                if oc_error and not assistant_text:
                     LOGGER.error(
                         "opencode assistant error for %s: %r", session_key, oc_error
                     )

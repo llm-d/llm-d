@@ -304,6 +304,55 @@ class PureHelperTests(unittest.TestCase):
             [],
         )
 
+        # Delta for an undeclared partID is ignored until declared as type="text".
+        self.assertEqual(
+            tr.handle_event(
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "partID": "prt_unknown",
+                        "field": "text",
+                        "delta": "should drop",
+                    },
+                },
+                now_mono=1.35,
+            ),
+            [],
+        )
+        self.assertFalse(tr.streamed_any_text)
+
+        tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_text_ok",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "text",
+                    }
+                },
+            },
+            now_mono=1.4,
+        )
+        text_frames = tr.handle_event(
+            {
+                "type": "message.part.delta",
+                "properties": {
+                    "sessionID": "ses_1",
+                    "messageID": "msg_a1",
+                    "partID": "prt_text_ok",
+                    "field": "text",
+                    "delta": "visible",
+                },
+            },
+            now_mono=1.45,
+        )
+        self.assertEqual(len(text_frames), 1)
+        self.assertTrue(tr.streamed_any_text)
+
         # Tool pending (no label) -> running (upgrades label) -> running (duplicate suppressed) -> completed.
         f1 = tr.handle_event(
             {
@@ -522,7 +571,10 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.created_oc_sessions: list[dict] = []
         self.oc_event_queues: list[asyncio.Queue[dict | None]] = []
         self.oc_message_events_builder = None
+        self.oc_message_async_emitter = None
         self.oc_message_delay_seconds: float = 0.0
+        self.oc_message_started: asyncio.Event | None = None
+        self.oc_message_release: asyncio.Event | None = None
         self.oc_healthy = True
         self.oc_return_error = False
         self.stream_mode = True
@@ -582,6 +634,8 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.client = aiohttp.ClientSession()
 
     async def asyncTearDown(self) -> None:
+        if self.oc_message_release is not None:
+            self.oc_message_release.set()
         for q in list(self.oc_event_queues):
             await q.put(None)
         await self.client.close()
@@ -722,7 +776,21 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         oc_id = request.match_info["id"]
         body = await request.json()
         prompt = body["parts"][0]["text"]
+        started_ev = self.oc_message_started
+        release_ev = self.oc_message_release
+        if started_ev is not None:
+            started_ev.set()
+        if release_ev is not None:
+            await release_ev.wait()
+
+        if self.oc_message_async_emitter is not None:
+            await self.oc_message_async_emitter(oc_id, prompt)
+
         if self.oc_return_error:
+            if self.oc_message_events_builder is not None:
+                for evt in self.oc_message_events_builder(oc_id, prompt):
+                    await self._publish_oc_event(evt)
+                    await asyncio.sleep(0)
             return web.json_response(
                 {
                     "info": {
@@ -1271,6 +1339,18 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 },
             },
             {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_t1",
+                        "sessionID": oc_id,
+                        "messageID": "msg_a1",
+                        "type": "text",
+                        "text": "",
+                    }
+                },
+            },
+            {
                 "type": "message.part.delta",
                 "properties": {
                     "sessionID": oc_id,
@@ -1302,6 +1382,15 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         frames, _ = self._parse_sse_stream(raw)
         self.assertFalse(any(evt == "hermes.turn.trace" for evt, _ in frames))
         self.assertEqual(frames[-1], (None, "[DONE]"))
+        openai_chunks = [
+            json.loads(data)
+            for evt, data in frames
+            if evt is None and data != "[DONE]"
+        ]
+        streamed = "".join(
+            c["choices"][0]["delta"].get("content", "") for c in openai_chunks
+        )
+        self.assertEqual(streamed, "No trace")
 
     async def test_streaming_chat_completions_falls_back_to_final_message_text(self) -> None:
         # Emit zero message.part.delta events; adapter must emit final /message text.
@@ -1392,15 +1481,182 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "Echo from ses_mock_1: plain json",
         )
 
+        # String "false" for stream must NOT be treated as streaming.
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Hermes-Session-Id": "sess-keepalive-1",
+            },
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "stream": "false",
+                "messages": [{"role": "user", "content": "string false"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("application/json", resp.headers.get("Content-Type", ""))
+            body_str_false = await resp.json()
+        self.assertEqual(body_str_false["object"], "chat.completion")
+
+    async def test_streaming_keepalive_not_starved_by_suppressed_tool_updates(self) -> None:
+        orig_cfg = self.actor_adapter.config
+        self.actor_adapter.config = adapter.AdapterConfig(
+            api_server_key=orig_cfg.api_server_key,
+            model_base_url=orig_cfg.model_base_url,
+            model_name=orig_cfg.model_name,
+            opencode_base_url=orig_cfg.opencode_base_url,
+            session_map_path=orig_cfg.session_map_path,
+            sse_keepalive_seconds=0.05,
+        )
+
+        async def _emit_suppressed_tool_updates(oc_id: str, _prompt: str) -> None:
+            await self._publish_oc_event(
+                {
+                    "type": "message.updated",
+                    "properties": {
+                        "info": {"id": "msg_ka", "sessionID": oc_id, "role": "assistant"}
+                    },
+                }
+            )
+            # Initial running event with label is emitted.
+            await self._publish_oc_event(
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_ka",
+                            "sessionID": oc_id,
+                            "messageID": "msg_ka",
+                            "type": "tool",
+                            "callID": "call_ka_1",
+                            "tool": "bash",
+                            "state": {"status": "running", "input": {"command": "go test ./..."}},
+                        }
+                    },
+                }
+            )
+            # Send suppressed running updates every 15ms (faster than 50ms keepalive) for 180ms.
+            for idx in range(12):
+                await asyncio.sleep(0.015)
+                await self._publish_oc_event(
+                    {
+                        "type": "message.part.updated",
+                        "properties": {
+                            "part": {
+                                "id": "prt_tool_ka",
+                                "sessionID": oc_id,
+                                "messageID": "msg_ka",
+                                "type": "tool",
+                                "callID": "call_ka_1",
+                                "tool": "bash",
+                                "state": {
+                                    "status": "running",
+                                    "input": {"command": "go test ./..."},
+                                    "metadata": {"output": f"line {idx}\n"},
+                                },
+                            }
+                        },
+                    }
+                )
+            await self._publish_oc_event(
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_ka",
+                            "sessionID": oc_id,
+                            "messageID": "msg_ka",
+                            "type": "tool",
+                            "callID": "call_ka_1",
+                            "tool": "bash",
+                            "state": {"status": "completed", "title": "go test"},
+                        }
+                    },
+                }
+            )
+            await self._publish_oc_event({"type": "session.idle", "properties": {"sessionID": oc_id}})
+
+        self.oc_message_async_emitter = _emit_suppressed_tool_updates
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Hermes-Session-Id": "sess-keepalive-starve",
+            },
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "stream": True,
+                "messages": [{"role": "user", "content": "long tool"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            raw = await resp.read()
+
+        frames, comments = self._parse_sse_stream(raw)
+        self.assertIn("keepalive", comments)
+        tool_events = [
+            json.loads(data)
+            for evt, data in frames
+            if evt == "hermes.tool.progress"
+        ]
+        # Only initial running + final completed emitted (12 intermediate updates suppressed).
+        self.assertEqual(len(tool_events), 2)
+        self.assertEqual(tool_events[0]["status"], "running")
+        self.assertEqual(tool_events[1]["status"], "completed")
+        self.assertEqual(frames[-1], (None, "[DONE]"))
+
     async def test_streaming_upstream_error_and_client_disconnect_release_lock(self) -> None:
+        orig_cfg = self.actor_adapter.config
+        self.actor_adapter.config = adapter.AdapterConfig(
+            api_server_key=orig_cfg.api_server_key,
+            model_base_url=orig_cfg.model_base_url,
+            model_name=orig_cfg.model_name,
+            opencode_base_url=orig_cfg.opencode_base_url,
+            session_map_path=orig_cfg.session_map_path,
+            sse_keepalive_seconds=0.05,
+        )
         url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
         headers = {
             "Authorization": "Bearer test-key-secret",
             "X-Hermes-Session-Id": "sess-err-stream",
         }
 
-        # 1. Upstream OpenCode info.error emits SSE error frame + [DONE] and releases lock.
+        # 1. Upstream OpenCode info.error emits SSE error frame + [DONE] even if earlier
+        #    text was streamed, and releases lock.
         self.oc_return_error = True
+        self.oc_message_events_builder = lambda oc_id, _p: [
+            {
+                "type": "message.updated",
+                "properties": {
+                    "info": {"id": "msg_step1", "sessionID": oc_id, "role": "assistant"}
+                },
+            },
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_step1",
+                        "sessionID": oc_id,
+                        "messageID": "msg_step1",
+                        "type": "text",
+                        "text": "",
+                    }
+                },
+            },
+            {
+                "type": "message.part.delta",
+                "properties": {
+                    "sessionID": oc_id,
+                    "messageID": "msg_step1",
+                    "partID": "prt_step1",
+                    "field": "text",
+                    "delta": "partial step ",
+                },
+            },
+            {"type": "session.idle", "properties": {"sessionID": oc_id}},
+        ]
         async with self.client.post(
             url,
             headers=headers,
@@ -1414,31 +1670,53 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(err_frames), 1)
         self.assertIn("upstream boom", err_frames[0]["error"]["message"])
         self.assertEqual(frames[-1], (None, "[DONE]"))
+        self.assertFalse(self.actor_adapter._turn_lock.locked())
 
-        # 2. Client disconnect mid-stream cancels background tasks and releases lock.
+        # 2. Mid-turn client disconnect while /message is gated on an Event must trigger
+        #    keepalive-detected abort and release _turn_lock BEFORE the gate is opened.
         self.oc_return_error = False
-        self.oc_message_delay_seconds = 0.2
-        resp_disc = await self.client.post(
-            url,
-            headers=headers,
-            json={"stream": True, "messages": [{"role": "user", "content": "abort me"}]},
-        )
-        self.assertEqual(resp_disc.status, 200)
-        first_chunk = await resp_disc.content.readline()
-        self.assertTrue(first_chunk.startswith(b"data:"))
-        resp_disc.close()
-        await asyncio.sleep(0.05)
+        self.oc_message_events_builder = None
+        started_ev = asyncio.Event()
+        gate_ev = asyncio.Event()
+        self.oc_message_started = started_ev
+        self.oc_message_release = gate_ev
+        try:
+            resp_disc = await self.client.post(
+                url,
+                headers=headers,
+                json={"stream": True, "messages": [{"role": "user", "content": "abort me"}]},
+            )
+            self.assertEqual(resp_disc.status, 200)
+            await asyncio.wait_for(started_ev.wait(), timeout=2.0)
+            first_chunk = await resp_disc.content.readline()
+            self.assertTrue(first_chunk.startswith(b"data:"))
+            self.assertTrue(self.actor_adapter._turn_lock.locked())
+            resp_disc.close()
 
-        # 3. Subsequent turn acquires lock cleanly and succeeds.
-        self.oc_message_delay_seconds = 0.0
-        async with self.client.post(
-            url,
-            headers=headers,
-            json={"stream": False, "messages": [{"role": "user", "content": "after disconnect"}]},
-        ) as resp_ok:
-            self.assertEqual(resp_ok.status, 200)
-            body = await resp_ok.json()
-        self.assertIn("after disconnect", body["choices"][0]["message"]["content"])
+            # Wait for keepalive write failure to abort the turn and release _turn_lock
+            # while gate_ev is still unset.
+            for _ in range(40):
+                if not self.actor_adapter._turn_lock.locked():
+                    break
+                await asyncio.sleep(0.05)
+            self.assertFalse(self.actor_adapter._turn_lock.locked())
+
+            # 3. Subsequent turn acquires lock cleanly and succeeds even while gate_ev
+            #    from the aborted turn remains unset.
+            self.oc_message_started = None
+            self.oc_message_release = None
+            async with self.client.post(
+                url,
+                headers=headers,
+                json={"stream": False, "messages": [{"role": "user", "content": "after disconnect"}]},
+            ) as resp_ok:
+                self.assertEqual(resp_ok.status, 200)
+                body = await resp_ok.json()
+            self.assertIn("after disconnect", body["choices"][0]["message"]["content"])
+        finally:
+            gate_ev.set()
+            self.oc_message_started = None
+            self.oc_message_release = None
 
 
 if __name__ == "__main__":
