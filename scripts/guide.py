@@ -252,7 +252,7 @@ MARKER_PAIR = re.compile(
 ANY_START = re.compile(r"<!--\s*guide:(\S+)\s+start\s*-->")
 ANY_END = re.compile(r"<!--\s*guide:(\S+)\s+end\s*-->")
 
-BASH_FENCE = re.compile(r"```bash\n.*?\n```", re.DOTALL)
+BASH_FENCE = re.compile(r"```bash\n(?:.*?\n)??```", re.DOTALL)
 CICD_SKIP_MARKER = re.compile(r"<!--\s*llm-d-cicd:skip\s+(?:start|end)\s*-->")
 CICD_SKIP_START = "<!-- llm-d-cicd:skip start -->"
 CICD_SKIP_END = "<!-- llm-d-cicd:skip end -->"
@@ -791,11 +791,15 @@ def _check_support(guide: dict, f: Findings) -> None:
                     f.error(f"{path}: when: targets engine(s) supported on no accelerator: {', '.join(bad)}")
 
 
+# The value is a bare literal, or the fallback of an `inputs.x || 'literal'`
+# expression where that input is declared. Both spellings appear. Horizontal
+# whitespace only, so neither can match past the end of the line into a nested
+# input declaration.
 _WORKFLOW_ACCEL = re.compile(
-    r"accelerator_type:\s*\$\{\{\s*inputs\.accelerator_type\s*\|\|\s*'([^']+)'\s*\}\}"
+    r"accelerator_type:[ \t]*(?:\$\{\{[ \t]*inputs\.accelerator_type[ \t]*\|\|[ \t]*)?'([^']+)'"
 )
 _WORKFLOW_BACKEND = re.compile(
-    r"backend_type:\s*\$\{\{\s*inputs\.backend_type\s*\|\|\s*'([^']+)'\s*\}\}"
+    r"backend_type:[ \t]*(?:\$\{\{[ \t]*inputs\.backend_type[ \t]*\|\|[ \t]*)?'([^']+)'"
 )
 
 

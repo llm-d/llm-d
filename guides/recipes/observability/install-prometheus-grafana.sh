@@ -508,7 +508,7 @@ install_prometheus_grafana() {
     DISABLE_PROMETHEUS_OPERATOR="prometheusOperator:\n  enabled: false"
     OPERATOR_EXISTS=true
 
-    if [[ -n "$DETECTED_OPERATOR_VERSION" ]]; then
+    if [[ -n "${DETECTED_OPERATOR_VERSION:-}" ]]; then
       local major_minor=$(echo "$DETECTED_OPERATOR_VERSION" | cut -d. -f1,2)
       local major=$(echo "$major_minor" | cut -d. -f1)
       local minor=$(echo "$major_minor" | cut -d. -f2)

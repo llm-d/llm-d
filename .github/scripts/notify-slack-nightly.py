@@ -220,7 +220,9 @@ def resolve_owner_mentions(workflow_file: str, *, json_output: bool = False) -> 
     guide_path = None
     for line in workflow_path.read_text(encoding="utf-8").splitlines():
         if not scenario and re.match(r"^\s*standup_scenario:", line):
-            match = re.search(r"\|\|\s*['\"]([^'\"]+)['\"]", line)
+            # The value is a bare literal, or the fallback of an `inputs.x || 'literal'`
+            # expression where that input is declared. Both spellings appear.
+            match = re.search(r"(?:\|\|\s*)?['\"]([^'\"]+)['\"]", line)
             if match:
                 scenario = match.group(1)
         if not scenario and re.match(r"^\s*guide_name:", line):
