@@ -151,8 +151,10 @@ deploy:
         export LLMD_BASE_URL="http://${LLMD_HOST}:80/v1"
         HERMES_API_KEY=$(kubectl get secret hermes-api-key -n ${NAMESPACE} -o jsonpath='{.data.HERMES_API_KEY}' | base64 -d)
         kubectl ate create atespace ${ATESPACE} || true
+        TEMPLATE_VARS='${ATESPACE} ${ACTOR_TEMPLATE} ${WORKLOAD_LABEL} ${HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL}'
+        TEMPLATE_VARS="${TEMPLATE_VARS} "'${MODEL_NAME} ${MAX_TOKENS} ${CONTEXT_LENGTH} ${HERMES_TOOLSETS} ${HERMES_CWD} ${HERMES_TURN_TRACE} ${ACTOR_CPU_MILLICORES} ${ACTOR_MEM_BYTES}'
         HERMES_API_KEY="${HERMES_API_KEY}" \
-          envsubst '${ATESPACE} ${ACTOR_TEMPLATE} ${WORKLOAD_LABEL} ${HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME} ${MAX_TOKENS} ${CONTEXT_LENGTH} ${HERMES_TOOLSETS} ${HERMES_CWD} ${HERMES_TURN_TRACE} ${ACTOR_CPU_MILLICORES} ${ACTOR_MEM_BYTES}' \
+          envsubst "${TEMPLATE_VARS}" \
           < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/hermes-template.yaml.tmpl \
           | kubectl ate create actor-template -f -
         unset HERMES_API_KEY
