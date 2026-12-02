@@ -32,7 +32,7 @@ This guide includes configurations for the following accelerator and model serve
 | Google TPU v5p | `tpu/v5p` | `Qwen/Qwen3-32B` | ✅ validated | — | GKE only · 2 replicas × 4 chips (`2x2x1`, TP=4) · vLLM 0.31 · nightly runs on Spot capacity |
 | Google TPU v6e | `tpu/v6` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 2 replicas × 8 chips (`2x4`, TP=8) · Torch TPU vLLM (`torch-tpu-vllm` image, 16k context) · nightly moved to `tpu/v5p` while v6e capacity is unavailable |
 | Google TPU v7 | `tpu/v7` | `Qwen/Qwen3.5-397B-A17B-FP8` | 🟡 community | — | GKE only · 2 replicas × 4 chips (`2x2x1`, DP=2 × TP=4, EP) · Torch TPU vLLM |
-| CPU | `cpu` | `meta-llama/Llama-3.2-3B-Instruct` | 🟡 community | 🟡 community | x86 with AMX (Sapphire Rapids+) · 2 replicas × 64 cores / 64 GiB |
+| CPU | `cpu` | `Qwen/Qwen3-1.7B` | 🟡 community | 🟡 community | x86 with AMX (Sapphire Rapids+) · 2 replicas × 64 cores / 64 GiB (SGLang serves the gated `meta-llama/Llama-3.2-3B-Instruct`) |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -258,6 +258,8 @@ The pool runs 2 pods of 4 render workers each (`--renderer-num-workers=4`), spre
 ### 3. Deploy the Model Server
 
 For model sources, caching, and startup optimization, see the [Model Loading and Startup Acceleration operations guide](../../docs/operations/startup/model-loading-and-startup.md).
+
+**Upgrading a CPU vLLM install that served `Llama-3.2-3B-Instruct`:** the CPU vLLM overlay's `llm-d.ai/model` label is part of the Deployment's immutable selector, so `kubectl apply` fails with `field is immutable`. Delete the old Deployment first with `kubectl delete deployment -n ${NAMESPACE} precise-prefix-cache-routing-cpu-vllm-decode`.
 
 **Apply the Kustomize overlay** for your backend (`INFRA_PROVIDER=gke` applies only to accelerators available on GKE: NVIDIA GPU, TPU, and CPU; use `base` elsewhere). Every overlay starts the model server with KV-cache events enabled (`--kv-events-config`) and exposes the per-pod ZMQ socket (port `5556`) the router subscribes to:
 
