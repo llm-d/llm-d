@@ -19,6 +19,8 @@ This directory contains Kustomize Components that define the **default container
 ├── coordinator
 │   ├── nightly
 │   └── release
+├── cpu-sglang
+│   └── release
 ├── cpu-vllm
 │   ├── nightly
 │   └── release
@@ -37,6 +39,8 @@ This directory contains Kustomize Components that define the **default container
 ├── biren-vllm
 │   └── release
 ├── enflame-vllm
+│   └── release
+├── hygon-sglang
 │   └── release
 ├── metax-vllm
 │   └── release

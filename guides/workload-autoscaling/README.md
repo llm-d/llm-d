@@ -79,6 +79,12 @@ The [Token-Aware Autoscaling](./keda-epp-token-aware/README.md) path scales on *
 
 This path measures each phase in its own unit: prefill divides the EPP's in-flight token backlog by a calibrated `peakPrefillThroughput` to get **seconds of queue wait**, comparable directly against a share of your TTFT SLO, while decode reads per-pod KV cache occupancy. Overlays are provided for both topologies: P+D co-located (both phases in one pod) and P/D-disaggregated (split across pods). Best when prompt sizes vary widely, or when you want the prefill threshold derived from a latency target rather than tuned by trial. Requires one calibration run per hardware/model combination.
 
+#### Uncached-Concurrency Autoscaling
+
+The [Uncached-Concurrency Autoscaling](./keda-epp-uncached-concurrency/README.md) path sizes the prefill and decode roles of a P/D-disaggregated deployment independently. Prefill scales on the offered *uncached* prompt tokens per second. Decode scales on requests in progress, guarded by offered output-token demand, KV cache usage and inter-token latency (ITL).
+
+Choose it over token-aware autoscaling when prefix caching absorbs a large or changing share of prompt tokens, since a raw prompt-token count then overstates prefill work. It targets the P/D topology only.
+
 #### SLO-Aware Autoscaling (KEDA + estimated latency)
 
 A specialization of this path drives the HPA from the pool's **latency** rather than its queue depth. The [SLO-Aware Autoscaling](./slo-aware/README.md) sub-path scales directly against latency SLOs, using the EPP's **estimated** TTFT/TPOT as the signal: either its ML-predicted latency (from the online-trained predictor) or the actual measured latency aggregated in real time when the predictor isn't enabled.
@@ -97,13 +103,13 @@ WVA is designed for operators running multiple variants of the same model across
 
 ## Choosing a Scaling Signal
 
-| | [In-flight / Queue Autoscaling](./keda-epp/README.md) | [Saturation-based Autoscaling](../../docs/architecture/autoscaling/keda-epp.md#scaling-signals) | [Token-Aware Autoscaling](./keda-epp-token-aware/README.md) | [SLO-Aware Autoscaling](./slo-aware/README.md) | [KEDA + WVA Metrics](./wva/README.md) |
-| --- | --- | --- | --- | --- | --- |
-| **Best for** | Homogeneous deployments; scale on in-flight load (default) or absolute queue depth / running requests (per-deployment thresholds, no over-provisioning) | Homogeneous deployments; scale on a normalized saturation ratio (leading, more portable thresholds, can potentially over-provision) | Deployments with heterogeneous prompt sizes; scale on token backlog, with the prefill threshold derived from a TTFT SLO | Single-pool deployments with per-request latency SLOs, scaled on predicted latency | Multi-variant deployments with cost-aware placement across heterogeneous hardware |
-| **Scaling signal** | EPP in-flight requests (default, no Flow Control), or EPP queue depth plus running-request count (requires Flow Control) | normalized pool saturation level (0.0-1.0+) and running request count | EPP in-flight tokens ÷ calibrated prefill throughput (seconds of backlog), and per-pod KV cache occupancy | EPP estimated TTFT/TPOT (ML-predicted, or measured) vs the SLO | KV cache utilization, queue depth, performance budgets |
-| **Cost optimization** | None - scales based on load signals only | None - scales based on load signals only | None - scales based on load signals only | Minimizes replicas needed to meet the SLO | Optimizes across variants by preferring lower-cost hardware |
-| **Additional components** | KEDA and Prometheus only | KEDA and Prometheus only | KEDA and Prometheus, plus one `peakPrefillThroughput` calibration run | KEDA + one Prometheus recording rule | KEDA and WVA controller |
-| **Scale to zero** | Supported | Supported (Needs Validation) | Supported (Needs Validation) | Supported (via KEDA) | Supported |
+| | [In-flight / Queue Autoscaling](./keda-epp/README.md) | [Saturation-based Autoscaling](../../docs/architecture/autoscaling/keda-epp.md#scaling-signals) | [Token-Aware Autoscaling](./keda-epp-token-aware/README.md) | [Uncached-Concurrency Autoscaling](./keda-epp-uncached-concurrency/README.md) | [SLO-Aware Autoscaling](./slo-aware/README.md) | [KEDA + WVA Metrics](./wva/README.md) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Best for** | Homogeneous deployments; scale on in-flight load (default) or absolute queue depth / running requests (per-deployment thresholds, no over-provisioning) | Homogeneous deployments; scale on a normalized saturation ratio (leading, more portable thresholds, can potentially over-provision) | Deployments with heterogeneous prompt sizes; scale on token backlog, with the prefill threshold derived from a TTFT SLO | P/D deployments where prefix caching absorbs a large or changing share of prompt tokens; prefill scales on uncached prompt tokens, decode on concurrency | Single-pool deployments with per-request latency SLOs, scaled on predicted latency | Multi-variant deployments with cost-aware placement across heterogeneous hardware |
+| **Scaling signal** | EPP in-flight requests (default, no Flow Control), or EPP queue depth plus running-request count (requires Flow Control) | normalized pool saturation level (0.0-1.0+) and running request count | EPP in-flight tokens ÷ calibrated prefill throughput (seconds of backlog), and per-pod KV cache occupancy | Prefill: offered uncached prompt tokens/s. Decode: requests in progress, guarded by offered output-token demand, KV cache usage and ITL | EPP estimated TTFT/TPOT (ML-predicted, or measured) vs the SLO | KV cache utilization, queue depth, performance budgets |
+| **Cost optimization** | None - scales based on load signals only | None - scales based on load signals only | None - scales based on load signals only | None - scales based on load signals only | Minimizes replicas needed to meet the SLO | Optimizes across variants by preferring lower-cost hardware |
+| **Additional components** | KEDA and Prometheus only | KEDA and Prometheus only | KEDA and Prometheus, plus one `peakPrefillThroughput` calibration run | KEDA and Prometheus; constants calibrated per hardware/model | KEDA + one Prometheus recording rule | KEDA and WVA controller |
+| **Scale to zero** | Supported | Supported (Needs Validation) | Supported (Needs Validation) | Not supported (`minReplicaCount` is at least 1) | Supported (via KEDA) | Supported |
 
 ## Observability & Troubleshooting
 

@@ -73,11 +73,12 @@ The pipeline above is signal-agnostic: what changes between the deployable
 paths is which EPP metrics the triggers read and how thresholds are derived.
 
 | Signal | EPP metrics | Threshold is | Guide |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **In-flight load** (default) | `llm_d_epp_inflight_requests` | An absolute per-replica target (concurrency), tuned per deployment; no Flow Control required | [keda-epp (inflight signal)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Queue depth** | `llm_d_epp_flow_control_queue_size`, `llm_d_epp_request_running` | An absolute per-replica target, tuned per deployment | [keda-epp (queue signal)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Pool saturation** | `llm_d_epp_flow_control_pool_saturation`, `llm_d_epp_request_running` | A normalized ratio (0.0–1.0+), more portable across hardware | [keda-epp (saturation signal)](../../../guides/workload-autoscaling/keda-epp/README.md#choose-your-path) |
 | **Token backlog** | `llm_d_epp_inflight_tokens`, per-pod KV cache occupancy | Seconds of prefill queue wait, derived from a share of the TTFT SLO and a calibrated `peakPrefillThroughput` | [keda-epp-token-aware](../../../guides/workload-autoscaling/keda-epp-token-aware/README.md) |
+| **Uncached concurrency** (P/D only) | `llm_d_epp_prefix_prompt_tokens`, `llm_d_epp_request_total`, vLLM prompt-token, concurrency, KV cache and ITL series | Prefill: offered uncached prompt tokens/s per calibrated pod capacity; decode: requests in progress per pod, with offered-demand, KV and ITL guards | [keda-epp-uncached-concurrency](../../../guides/workload-autoscaling/keda-epp-uncached-concurrency/README.md) |
 | **Estimated latency** | EPP predicted/actual TTFT and TPOT histograms | Latency ÷ SLO, with a hysteresis band | [slo-aware](../../../guides/workload-autoscaling/slo-aware/README.md) |
 
 Queue depth and pool saturation are lagging-to-leading counts of unmet demand.
@@ -94,7 +95,7 @@ and active concurrency are both represented. The queue-based path is the
 canonical example:
 
 | Metric | Signal | KEDA metric type | Interpretation |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | EPP Flow Control queue size | Unfulfilled demand | `AverageValue` | Target aggregate queued requests per model server replica |
 | Running requests | Active concurrency | `AverageValue` | Target in-flight requests per model server replica |
 | Pool saturation ratio | Maximum endpoint saturation in the pool | `Value` | Compare the pool-wide ratio directly to the target; it is not divided by replicas |
