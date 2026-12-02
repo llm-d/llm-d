@@ -20,9 +20,12 @@ sandboxes talk directly to the llm-d Router (`MODEL_BASE_URL`) with no proxy:
      emit concise visible replies within per-turn `max_tokens` budgets.
   4. When `HERMES_TURN_TRACE=1` (off by default), records empirically measured
      wall-clock latency, routing headers, finish reasons, and token usage for
-     every non-warmup outbound LLM call in a turn (streaming SSE or JSON) and
-     attaches a bounded `X-Hermes-Turn-Trace` JSON header (<= 6144 bytes) to
-     the inbound `/v1/chat/completions` HTTP response.
+     every non-warmup outbound LLM call in a turn (streaming SSE or JSON),
+     requests uncompressed upstream SSE (`Accept-Encoding: identity`), and
+     attaches a bounded `X-Hermes-Turn-Trace` JSON header (<= 6144 bytes) on
+     non-streaming `/v1/chat/completions` responses or emits an
+     `event: hermes.turn.trace` SSE frame right before `data: [DONE]` on
+     streaming responses.
 """
 
 from __future__ import annotations
@@ -59,12 +62,29 @@ _ROUTED_ENDPOINT_HEADERS = (
 _MAX_TRACE_CALLS = 32
 # Stay safely below aiohttp's 8190-byte default header field limit and Envoy 8 KiB limits.
 _MAX_TRACE_HEADER_BYTES = 6144
+_MAX_TRACE_SSE_BYTES = 65536
+_SSE_DONE_MARKERS = (b"data: [DONE]\n\n", b"data: [DONE]\r\n\r\n")
+
+
+class _TurnTraceState:
+    """Per-turn trace context linking recorded LLM calls, start time, and SSE emission."""
+
+    __slots__ = ("calls", "turn_start", "sse_emitted")
+
+    def __init__(self, calls: list[dict[str, Any]], turn_start: float) -> None:
+        self.calls = calls
+        self.turn_start = turn_start
+        self.sse_emitted = False
+
 
 _TURN_HEADERS: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
     "llmd_hermes_turn_headers", default={}
 )
 _TURN_TRACE: contextvars.ContextVar[list[dict[str, Any]] | None] = (
     contextvars.ContextVar("llmd_hermes_turn_trace", default=None)
+)
+_TURN_TRACE_STATE: contextvars.ContextVar[_TurnTraceState | None] = (
+    contextvars.ContextVar("llmd_hermes_turn_trace_state", default=None)
 )
 _TRACE_APPEND_LOCK = threading.Lock()
 
@@ -334,6 +354,7 @@ def _serialize_turn_trace(
     calls: list[dict[str, Any]],
     *,
     turn_server_ms: float,
+    max_bytes: int = _MAX_TRACE_HEADER_BYTES,
 ) -> str:
     with _TRACE_APPEND_LOCK:
         snapshot = list(calls)
@@ -349,7 +370,7 @@ def _serialize_turn_trace(
         "calls": snapshot,
     }
     encoded = json.dumps(payload, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) <= _MAX_TRACE_HEADER_BYTES:
+    if len(encoded.encode("utf-8")) <= max_bytes:
         return encoded
 
     # Trim trailing call details cleanly while keeping exact turn totals.
@@ -359,12 +380,68 @@ def _serialize_turn_trace(
         payload["calls"] = trimmed
         payload["truncated"] = True
         encoded = json.dumps(payload, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) <= _MAX_TRACE_HEADER_BYTES:
+        if len(encoded.encode("utf-8")) <= max_bytes:
             return encoded
 
     payload["calls"] = []
     payload["truncated"] = True
     return json.dumps(payload, separators=(",", ":"))
+
+
+def _inject_sse_turn_trace(
+    resp,
+    data: Any,
+    state: _TurnTraceState | None,
+) -> bytes | None:
+    """Return rewritten SSE bytes with `event: hermes.turn.trace` before `[DONE]`, or None."""
+    if state is None or state.sse_emitted:
+        return None
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return None
+    if not getattr(resp, "prepared", False):
+        return None
+
+    ct = (getattr(resp, "content_type", "") or "").lower()
+    if not ct and hasattr(resp, "headers"):
+        ct = (resp.headers.get("content-type") or "").lower()
+    if "text/event-stream" not in ct:
+        return None
+
+    data_bytes = bytes(data)
+    marker = None
+    for candidate in _SSE_DONE_MARKERS:
+        if candidate in data_bytes:
+            marker = candidate
+            break
+    if marker is None:
+        return None
+
+    state.sse_emitted = True
+    turn_server_ms = round((time.monotonic() - state.turn_start) * 1000.0, 2)
+    encoded = _serialize_turn_trace(
+        state.calls,
+        turn_server_ms=turn_server_ms,
+        max_bytes=_MAX_TRACE_SSE_BYTES,
+    )
+    trace_frame = (
+        b"event: hermes.turn.trace\ndata: " + encoded.encode("utf-8") + b"\n\n"
+    )
+    prefix, suffix = data_bytes.split(marker, 1)
+    return prefix + trace_frame + marker + suffix
+
+
+def _set_identity_accept_encoding(request) -> None:
+    """Request uncompressed upstream responses so `_SSETraceTap` can parse SSE frames."""
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return
+    for key in list(headers.keys()):
+        if str(key).lower() == "accept-encoding" and key != "accept-encoding":
+            try:
+                del headers[key]
+            except Exception:
+                pass
+    headers["accept-encoding"] = "identity"
 
 
 def _install_context_executor_propagation() -> None:
@@ -399,11 +476,14 @@ def _install_aiohttp_hook() -> None:
         header_token = _TURN_HEADERS.set(headers) if headers else None
         trace_calls: list[dict[str, Any]] | None = None
         trace_token = None
+        state_token = None
         turn_start = 0.0
         if should_trace:
             trace_calls = []
             turn_start = time.monotonic()
+            trace_state = _TurnTraceState(calls=trace_calls, turn_start=turn_start)
             trace_token = _TURN_TRACE.set(trace_calls)
+            state_token = _TURN_TRACE_STATE.set(trace_state)
 
         try:
             resp = await handler(request)
@@ -422,21 +502,47 @@ def _install_aiohttp_hook() -> None:
                 )
             return resp
         finally:
+            if state_token is not None:
+                _TURN_TRACE_STATE.reset(state_token)
             if trace_token is not None:
                 _TURN_TRACE.reset(trace_token)
             if header_token is not None:
                 _TURN_HEADERS.reset(header_token)
 
     orig_init = aiohttp.web.Application.__init__
+    if not getattr(orig_init, "_llmd_trace_wrapped", False):
 
-    @functools.wraps(orig_init)
-    def _wrapped_init(self, *args, **kwargs):
-        middlewares = list(kwargs.get("middlewares") or ())
-        middlewares.insert(0, _llmd_header_middleware)
-        kwargs["middlewares"] = middlewares
-        orig_init(self, *args, **kwargs)
+        @functools.wraps(orig_init)
+        def _wrapped_init(self, *args, **kwargs):
+            middlewares = list(kwargs.get("middlewares") or ())
+            middlewares.insert(0, _llmd_header_middleware)
+            kwargs["middlewares"] = middlewares
+            orig_init(self, *args, **kwargs)
 
-    aiohttp.web.Application.__init__ = _wrapped_init  # type: ignore[assignment]
+        _wrapped_init._llmd_trace_wrapped = True  # type: ignore[attr-defined]
+        aiohttp.web.Application.__init__ = _wrapped_init  # type: ignore[assignment]
+
+    stream_resp_cls = getattr(aiohttp.web, "StreamResponse", None)
+    if stream_resp_cls is not None and hasattr(stream_resp_cls, "write"):
+        orig_write = stream_resp_cls.write
+        if not getattr(orig_write, "_llmd_trace_wrapped", False):
+
+            @functools.wraps(orig_write)
+            async def _wrapped_stream_write(self, data):
+                try:
+                    if _turn_trace_enabled():
+                        rewritten = _inject_sse_turn_trace(
+                            self, data, _TURN_TRACE_STATE.get()
+                        )
+                        if rewritten is not None:
+                            data = rewritten
+                except Exception:
+                    # Tracing must never break the SSE stream.
+                    pass
+                return await orig_write(self, data)
+
+            _wrapped_stream_write._llmd_trace_wrapped = True  # type: ignore[attr-defined]
+            stream_resp_cls.write = _wrapped_stream_write  # type: ignore[assignment]
 
 
 def _make_warmup_response(httpx_mod, request, raw_body: bytes = b""):
@@ -585,6 +691,7 @@ def _install_httpx_hook() -> None:
         if not should_trace:
             return orig_send(self, request, *args, **kwargs)
 
+        _set_identity_accept_encoding(request)
         req_model = _extract_request_model(raw_body)
         started_at = time.time()
         t0 = time.monotonic()
@@ -619,6 +726,7 @@ def _install_httpx_hook() -> None:
         if not should_trace:
             return await orig_async_send(self, request, *args, **kwargs)
 
+        _set_identity_accept_encoding(request)
         req_model = _extract_request_model(raw_body)
         started_at = time.time()
         t0 = time.monotonic()

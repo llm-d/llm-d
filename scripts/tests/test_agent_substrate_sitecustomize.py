@@ -341,3 +341,174 @@ def test_turn_trace_serialization_caps_header_at_6144_bytes(hook) -> None:
     assert parsed["truncated"] is True
     assert parsed["llm_call_count"] == 32
     assert len(parsed["calls"]) < 32
+
+
+def test_traced_outbound_requests_force_identity_accept_encoding(hook, monkeypatch) -> None:
+    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    calls: list = []
+    trace_token = hook._TURN_TRACE.set(calls)
+    try:
+        req = _chat({"model": "Qwen/Qwen3-32B", "messages": []})
+        req.headers["Accept-Encoding"] = "gzip, deflate, br"
+        _send(hook, req, TURN)
+
+        areq = _chat({"model": "Qwen/Qwen3-32B", "messages": []}, async_only=True)
+        areq.headers["Accept-Encoding"] = "gzip"
+        _asend(hook, areq, TURN)
+    finally:
+        hook._TURN_TRACE.reset(trace_token)
+
+    assert len(hook.sent) == 2
+    for sent in hook.sent:
+        ae_keys = [k for k in sent.headers if k.lower() == "accept-encoding"]
+        assert ae_keys == ["accept-encoding"]
+        assert sent.headers["accept-encoding"] == "identity"
+
+
+def _fake_aiohttp():
+    aiohttp_mod = types.ModuleType("aiohttp")
+    web_mod = types.ModuleType("aiohttp.web")
+
+    def middleware(fn):
+        return fn
+
+    class Application:
+        def __init__(self, *, middlewares=()):
+            self.middlewares = list(middlewares)
+
+    class Response:
+        def __init__(self, *, body=b"", headers=None, content_type="application/json"):
+            self.body = body
+            self.headers = dict(headers or {})
+            self.content_type = content_type
+            self.prepared = False
+
+    class StreamResponse:
+        def __init__(self, *, headers=None, content_type="text/event-stream"):
+            self.headers = dict(headers or {})
+            if content_type and "content-type" not in {k.lower() for k in self.headers}:
+                self.headers["content-type"] = content_type
+            self.content_type = content_type
+            self.prepared = False
+            self.written: list[bytes] = []
+
+        async def prepare(self, request):
+            self.prepared = True
+
+        async def write(self, data: bytes):
+            self.written.append(bytes(data))
+
+    web_mod.middleware = middleware
+    web_mod.Application = Application
+    web_mod.Response = Response
+    web_mod.StreamResponse = StreamResponse
+    aiohttp_mod.web = web_mod
+    return aiohttp_mod, web_mod
+
+
+def _load_hook_with_aiohttp(monkeypatch, tmp_path):
+    sent: list = []
+    aiohttp_mod, web_mod = _fake_aiohttp()
+    monkeypatch.setitem(sys.modules, "httpx", _fake_httpx(sent))
+    monkeypatch.setitem(sys.modules, "aiohttp", aiohttp_mod)
+    monkeypatch.setitem(sys.modules, "aiohttp.web", web_mod)
+    monkeypatch.setenv("WARMUP_DONE_FILE", str(tmp_path / "agent-warmup-done"))
+    monkeypatch.setattr(asyncio.BaseEventLoop, "run_in_executor", asyncio.BaseEventLoop.run_in_executor)
+    spec = importlib.util.spec_from_file_location("llmd_sitecustomize_aiohttp_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.sent = sent
+    return module, web_mod
+
+
+def test_streaming_turn_emits_sse_turn_trace_once_before_done(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+    # Re-installing the hook must remain idempotent.
+    mod._install_aiohttp_hook()
+
+    app = web_mod.Application()
+    mw = app.middlewares[0]
+    req = types.SimpleNamespace(
+        method="POST",
+        path="/v1/chat/completions",
+        headers=dict(TURN),
+    )
+
+    async def streaming_handler(request):
+        resp = web_mod.StreamResponse(content_type="text/event-stream")
+        await resp.prepare(request)
+        # Simulate two outbound LLM calls during the turn.
+        sys.modules["httpx"].Client().send(_chat({"model": "Qwen/Qwen3-32B", "messages": []}))
+        sys.modules["httpx"].Client().send(_chat({"model": "Qwen/Qwen3-32B", "messages": []}))
+        await resp.write(b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n')
+        await resp.write(b"data: [DONE]\n\n")
+        # A redundant second [DONE] must not emit a duplicate trace event.
+        await resp.write(b"data: [DONE]\n\n")
+        return resp
+
+    resp = asyncio.run(mw(req, streaming_handler))
+    assert "X-Hermes-Turn-Trace" not in resp.headers
+    wire = b"".join(resp.written).decode("utf-8")
+    assert wire.count("event: hermes.turn.trace\n") == 1
+
+    trace_idx = wire.index("event: hermes.turn.trace\n")
+    done_idx = wire.index("data: [DONE]\n\n")
+    assert trace_idx < done_idx
+
+    trace_block = wire[trace_idx:done_idx].strip()
+    lines = trace_block.splitlines()
+    assert lines[0] == "event: hermes.turn.trace"
+    assert lines[1].startswith("data: ")
+    trace = json.loads(lines[1][6:])
+    assert trace["llm_call_count"] == 2
+    assert len(trace["calls"]) == 2
+    assert trace["turn_server_ms"] >= 0.0
+    assert trace["inference_ms"] >= 0.0
+    assert trace["actor_exec_ms"] >= 0.0
+
+
+def test_non_streaming_turn_keeps_turn_trace_header_unchanged(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+
+    app = web_mod.Application()
+    mw = app.middlewares[0]
+    req = types.SimpleNamespace(
+        method="POST",
+        path="/v1/chat/completions",
+        headers=dict(TURN),
+    )
+
+    async def json_handler(request):
+        sys.modules["httpx"].Client().send(_chat({"model": "Qwen/Qwen3-32B", "messages": []}))
+        return web_mod.Response(body=b'{"choices":[]}')
+
+    resp = asyncio.run(mw(req, json_handler))
+    assert "X-Hermes-Turn-Trace" in resp.headers
+    trace = json.loads(resp.headers["X-Hermes-Turn-Trace"])
+    assert trace["llm_call_count"] == 1
+    assert len(trace["calls"]) == 1
+    assert trace["turn_server_ms"] >= 0.0
+
+
+def test_non_sse_stream_response_is_not_modified(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+
+    app = web_mod.Application()
+    mw = app.middlewares[0]
+    req = types.SimpleNamespace(
+        method="POST",
+        path="/v1/chat/completions",
+        headers=dict(TURN),
+    )
+
+    async def binary_handler(request):
+        resp = web_mod.StreamResponse(content_type="application/octet-stream")
+        await resp.prepare(request)
+        await resp.write(b"data: [DONE]\n\n")
+        return resp
+
+    resp = asyncio.run(mw(req, binary_handler))
+    assert b"".join(resp.written) == b"data: [DONE]\n\n"
