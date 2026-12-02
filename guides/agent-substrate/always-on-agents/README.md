@@ -244,9 +244,9 @@ Run through the full create, suspend, zero-wake reload, warm resume, and delete 
    with the inline 3-way latency breakdown pill.
 2. **Auto-suspend or suspend manually**: Leave the session idle for 60 seconds, or click **Suspend Actor Now** (or **Suspend** in the Dashboard fleet table). `session-gateway` suspends the actor with `SNAPSHOT_FIDELITY_MEMORY`, checkpointing memory, `/workspace/llm-d-router`, the Go build cache, and `/data/.hermes`. Verify that the actor switches to `ACTOR_STATE_SUSPENDED` and holds no worker pod:
 
-```bash
-kubectl ate get actors -a ${INTERACTIVE_ATESPACE}
-```
+   ```bash
+   kubectl ate get actors -a ${INTERACTIVE_ATESPACE}
+   ```
 
 3. **Reload history with zero wake**: Refresh the browser tab or re-open the suspended session from the sidebar. The UI loads the transcript and benchmark table from `session-gateway`'s SQLite PVC (`Zero-Wake History: 0ms`), and `kubectl ate get actors -a ${INTERACTIVE_ATESPACE}` continues to show `ACTOR_STATE_SUSPENDED`.
 4. **Warm resume with a follow-up turn**: Click **2. Follow-up (Warm Resume)** (or ask the agent to inspect a benchmark file already in `/workspace/llm-d-router`). `atenet-router` restores the actor from its `MEMORY` snapshot without re-cloning the repository, and `llm-d`'s `session-affinity-scorer` routes `X-Hermes-Session-Id` back to the `vLLM` replica holding the session's cached KV blocks. Switch to the **Dashboard** tab to inspect the stacked latency bar, HBM prefix-cache hit rate, Host-DRAM KV offload counters, and outbound routing trace.
