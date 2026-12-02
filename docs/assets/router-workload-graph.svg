@@ -26,20 +26,20 @@
   <rect x="1" y="1" width="798" height="426" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
   <!-- Header & Legend -->
   <text x="22" y="29" class="sans" font-size="14" font-weight="700" fill="#0f172a">Workload Hierarchy Across Priority Bands</text>
-  <g transform="translate(322, 14)">
-    <rect width="152" height="22" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
+  <g transform="translate(384, 14)">
+    <rect width="128" height="22" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
     <circle cx="13" cy="11" r="4.5" fill="#2563eb"/>
-    <text x="25" y="14" class="sans" font-size="11" font-weight="600" fill="#1e40af">Priority 100 · Critical</text>
+    <text x="24" y="14.5" class="sans" font-size="11" font-weight="600" fill="#1e40af">Pri 100 · Critical</text>
   </g>
-  <g transform="translate(482, 14)">
-    <rect width="148" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
+  <g transform="translate(520, 14)">
+    <rect width="132" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
     <circle cx="13" cy="11" r="4.5" fill="#0d9488"/>
-    <text x="25" y="14" class="sans" font-size="11" font-weight="600" fill="#115e59">Priority 0 · Standard</text>
+    <text x="24" y="14.5" class="sans" font-size="11" font-weight="600" fill="#115e59">Pri 0 · Standard</text>
   </g>
-  <g transform="translate(638, 14)">
-    <rect width="142" height="22" rx="11" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <g transform="translate(660, 14)">
+    <rect width="120" height="22" rx="11" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
     <circle cx="13" cy="11" r="4.5" fill="#d97706"/>
-    <text x="25" y="14" class="sans" font-size="11" font-weight="600" fill="#92400e">Priority -10 · Batch</text>
+    <text x="24" y="14.5" class="sans" font-size="11" font-weight="600" fill="#92400e">Pri -10 · Batch</text>
   </g>
   <line x1="20" y1="45" x2="780" y2="45" stroke="#e2e8f0" stroke-width="1"/>
   <!-- Column Headers -->
@@ -79,10 +79,10 @@
   <text x="394" y="139" class="sans" font-size="11" fill="#2563eb">Planner · Pri 100</text>
   <rect x="382" y="156" width="164" height="40" rx="6" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
   <text x="394" y="173" class="mono" font-size="11.5" font-weight="700" fill="#1e40af">t-worker-1</text>
-  <text x="394" y="187" class="sans" font-size="11" fill="#2563eb">Sub-agent · Pri 100</text>
+  <text x="394" y="187" class="sans" font-size="11" fill="#2563eb">Inherits Pri 100</text>
   <rect x="382" y="204" width="164" height="40" rx="6" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
   <text x="394" y="221" class="mono" font-size="11.5" font-weight="700" fill="#92400e">t-worker-2</text>
-  <text x="394" y="235" class="sans" font-size="11" fill="#d97706">Async bg · Pri -10</text>
+  <text x="394" y="235" class="sans" font-size="11" fill="#d97706">Opts down · Pri -10</text>
   <line x1="546" y1="128" x2="572" y2="128" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arr-blue)"/>
   <rect x="574" y="112" width="62" height="32" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
   <text x="605" y="132" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#1e40af">Turn 1</text>
@@ -112,7 +112,7 @@
   <rect x="382" y="272" width="4" height="28" fill="#0d9488" clip-path="url(#clip-thread-chat)"/>
   <rect x="382" y="300" width="4" height="28" fill="#d97706" clip-path="url(#clip-thread-chat)"/>
   <rect x="382" y="272" width="164" height="56" rx="7" fill="none" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="398" y="296" class="mono" font-size="11.5" font-weight="700" fill="#0f172a">chat-9 / eval-4</text>
+  <text x="398" y="296" class="mono" font-size="11.5" font-weight="700" fill="#0f172a">chat-9</text>
   <text x="398" y="314" class="sans" font-size="11" fill="#475569">Chat (0) or Eval (-10)</text>
   <line x1="546" y1="300" x2="572" y2="300" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-slate)"/>
   <rect x="574" y="284" width="56" height="32" rx="6" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1"/>

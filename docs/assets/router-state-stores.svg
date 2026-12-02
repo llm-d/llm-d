@@ -10,6 +10,9 @@
     <marker id="arr-teal" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#0d9488" />
     </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#7c3aed" />
+    </marker>
     <clipPath id="clip-stage-1"><rect x="24" y="62" width="212" height="74" rx="8"/></clipPath>
     <clipPath id="clip-stage-2"><rect x="272" y="62" width="252" height="74" rx="8"/></clipPath>
     <clipPath id="clip-stage-3"><rect x="560" y="62" width="216" height="74" rx="8"/></clipPath>
@@ -55,22 +58,26 @@
   <line x1="236" y1="114" x2="270" y2="114" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-teal)"/>
   <line x1="524" y1="88" x2="558" y2="88" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
   <line x1="524" y1="114" x2="558" y2="114" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-teal)"/>
-  <!-- Middle Join Band: Tap 1 -->
-  <line x1="130" y1="136" x2="130" y2="218" stroke="#7c3aed" stroke-width="1.5"/>
-  <rect x="52" y="166" width="156" height="22" rx="11" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1"/>
-  <text x="130" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5b21b6">resolve derived-root</text>
-  <!-- Middle Join Band: Tap 2 -->
-  <line x1="348" y1="136" x2="348" y2="218" stroke="#2563eb" stroke-width="1.5"/>
-  <rect x="274" y="166" width="148" height="22" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
-  <text x="348" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#1e40af">turns &amp; token state</text>
-  <!-- Middle Join Band: Saturation Bridge -->
-  <path d="M 584 218 L 584 202 L 504 202 L 504 138" stroke="#0d9488" stroke-width="1.5" fill="none" marker-end="url(#arr-teal)"/>
-  <rect x="447" y="166" width="114" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
-  <text x="504" y="180" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#115e59">saturation gate</text>
-  <!-- Middle Join Band: Tap 3 -->
-  <line x1="674" y1="136" x2="674" y2="218" stroke="#0d9488" stroke-width="1.5"/>
-  <rect x="596" y="166" width="156" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
-  <text x="674" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#115e59">KV blocks &amp; live load</text>
+  <!-- Middle Join Band: Tap 1 (Stage 1 <-> Store 1) -->
+  <line x1="96" y1="136" x2="96" y2="218" stroke="#7c3aed" stroke-width="1.5"/>
+  <rect x="26" y="166" width="140" height="22" rx="11" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1"/>
+  <text x="96" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5b21b6">derived-root &amp; band</text>
+  <!-- Middle Join Band: Session Write Bridge (Stage 1 -> Store 2) -->
+  <path d="M 206 136 L 206 177 L 296 177 L 296 216" stroke="#7c3aed" stroke-width="1.5" fill="none" marker-end="url(#arr-violet)"/>
+  <rect x="180" y="166" width="132" height="22" rx="11" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1"/>
+  <text x="246" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5b21b6">write SessionState</text>
+  <!-- Middle Join Band: Tap 2 (Stage 2 <-> Store 2) -->
+  <line x1="384" y1="136" x2="384" y2="218" stroke="#2563eb" stroke-width="1.5"/>
+  <rect x="324" y="166" width="120" height="22" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="384" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#1e40af">fairness &amp; turns</text>
+  <!-- Middle Join Band: Saturation Bridge (Store 3 -> Stage 2) -->
+  <path d="M 584 218 L 584 202 L 508 202 L 508 138" stroke="#0d9488" stroke-width="1.5" fill="none" marker-end="url(#arr-teal)"/>
+  <rect x="456" y="166" width="104" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
+  <text x="508" y="180.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#115e59">saturation gate</text>
+  <!-- Middle Join Band: Tap 3 (Stage 3 <-> Store 3) -->
+  <line x1="678" y1="136" x2="678" y2="218" stroke="#0d9488" stroke-width="1.5"/>
+  <rect x="600" y="166" width="156" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
+  <text x="678" y="181" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#115e59">KV blocks &amp; live load</text>
   <!-- Lower Band: Store 1 -->
   <rect x="24" y="218" width="212" height="124" rx="8" fill="#ffffff"/>
   <rect x="24" y="218" width="212" height="30" fill="#faf5ff" clip-path="url(#clip-store-1)"/>
@@ -80,7 +87,7 @@
   <rect x="172" y="224" width="52" height="18" rx="9" fill="#f3e8ff" stroke="#d8b4fe" stroke-width="1"/>
   <text x="198" y="237" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#6b21a8">~30m</text>
   <text x="36" y="268" class="mono" font-size="11" fill="#475569">Key: (Tenant, Session)</text>
-  <text x="36" y="288" class="sans" font-size="11" fill="#334155">Parent map → root Program</text>
+  <text x="36" y="288" class="sans" font-size="11" fill="#334155">Parent map &amp; band → root</text>
   <rect x="36" y="306" width="136" height="22" rx="11" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
   <text x="104" y="320" text-anchor="middle" class="sans" font-size="11" fill="#64748b">Stateless: bypassed</text>
   <!-- Lower Band: Store 2 -->
@@ -107,5 +114,5 @@
   <text x="572" y="288" class="sans" font-size="11" fill="#334155">In-flight · metrics · KV index</text>
   <rect x="572" y="306" width="156" height="22" rx="11" fill="#f0fdfa" stroke="#5eead4" stroke-width="1"/>
   <text x="650" y="321" text-anchor="middle" class="sans" font-size="11" font-weight="700" fill="#115e59">Active for all traffic</text>
-  <text x="400" y="365.5" text-anchor="middle" class="sans" font-size="11" fill="#475569">Replica-local in-memory state · zero cross-replica RPCs on admission · capacity converges via scraped engine telemetry</text>
+  <text x="400" y="365.5" text-anchor="middle" class="sans" font-size="11" fill="#475569">Replica-local memory · zero admission RPCs · Redis / P2P peer sync covers Data Layer &amp; band demand only</text>
 </svg>
