@@ -9,10 +9,11 @@ name: agentic-api
 # `providers` lists the INFRA_PROVIDER values the accelerator takes (each
 # needs a modelserver/<acc>/<engine>/.../<provider>/ overlay; `engines:`
 # narrows one to a subset); llm-d.ai turns it into the provider selector.
-# agentic-api needs vLLM started with the tool-calling flags for its model;
-# the Optimized Baseline NVIDIA GPU vLLM overlays are the ones that set them.
+# agentic-api needs a model server that exposes /v1/responses and is started
+# with the tool-calling flags for its model; the Optimized Baseline NVIDIA GPU
+# vLLM and SGLang overlays set them.
 support:
-  engines: {vllm: vLLM}
+  engines: {vllm: vLLM, sglang: SGLang}
   accelerators:
     gpu:
       label: NVIDIA GPU
@@ -21,7 +22,7 @@ support:
       providers:
         - {name: base, label: "Kubernetes (base)"}
         - {name: gke, label: "GKE"}
-      engines: {vllm: validated}
+      engines: {vllm: validated, sglang: validated}
 
 env:
   static:
@@ -31,7 +32,7 @@ env:
     NAMESPACE: llm-d-agentic-api
 
     ACCELERATOR_TYPE: {default: gpu, values: [gpu]}
-    MODEL_SERVER: {default: vllm, values: [vllm]}
+    MODEL_SERVER: {default: vllm, values: [vllm, sglang]}
     # The overlay is modelserver/<ACCELERATOR_TYPE>/<MODEL_SERVER>/<INFRA_PROVIDER>/.
     INFRA_PROVIDER: {default: base, values: [base, gke]}
 
@@ -112,7 +113,7 @@ deploy:
 
   ready:
     - run: |
-        # The model servers become Available once vLLM has loaded the model
+        # The model servers become Available once the engine has loaded the model
         kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
           -l llm-d.ai/guide=optimized-baseline --timeout=30m
 

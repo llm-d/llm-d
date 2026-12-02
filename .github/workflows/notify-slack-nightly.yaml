@@ -35,6 +35,7 @@ on:
       - main
     workflows:
       # SLACK-WORKFLOWS-START
+      - "Nightly - Agentic API E2E (GKE GPU SGLang)"
       - "Nightly - Agentic API E2E (GKE GPU)"
       - "Nightly - Async Multi-Tenant Eviction E2E (GKE GPU)"
       - "Nightly - Async Multi-Tenant Holdback E2E (GKE GPU)"
