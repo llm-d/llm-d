@@ -123,6 +123,11 @@ spec:
               value: "${INTERACTIVE_ATESPACE}"
             - name: ACTOR_TEMPLATE
               value: "${ACTOR_TEMPLATE}"
+            # Optional comma-separated ActorTemplate allowlist for the UI
+            # Harness Runtime selector; omit to auto-discover all
+            # ActorTemplates in ATESPACE.
+            # - name: ACTOR_TEMPLATES
+            #   value: "hermes-interactive,opencode-interactive"
             - name: EGRESS_POLICY_PATH
               value: "/etc/session-gateway/egress-policy.yaml"
             - name: HERMES_KEY_FILE

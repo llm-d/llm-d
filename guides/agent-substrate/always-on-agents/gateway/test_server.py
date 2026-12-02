@@ -39,14 +39,21 @@ class FakeSubstrateController(gw.SubstrateController):
         self.actors: dict[str, gw.ActorInfo] = {}
         self.egress_policies: dict[str, str] = {}
         self.calls: list[tuple[str, Any]] = []
+        self.created_templates: dict[str, str | None] = {}
+        self.templates: list[gw.ActorTemplateInfo] = []
+        self.fail_list_templates = False
+        self.list_templates_calls = 0
         self.fail_egress_policy = False
         self.suspend_gate: asyncio.Event | None = None
         self.suspend_entered: asyncio.Event | None = None
         self.delete_gate: asyncio.Event | None = None
         self.delete_entered: asyncio.Event | None = None
 
-    async def create_actor(self, actor_name: str) -> None:
+    async def create_actor(
+        self, actor_name: str, *, actor_template: str | None = None
+    ) -> None:
         self.calls.append(("create_actor", actor_name))
+        self.created_templates[actor_name] = actor_template
         self.actors[actor_name] = gw.ActorInfo(
             name=actor_name, state=gw.ACTOR_STATE_SUSPENDED, version=1
         )
@@ -84,6 +91,12 @@ class FakeSubstrateController(gw.SubstrateController):
     async def list_actors(self) -> dict[str, gw.ActorInfo]:
         self.calls.append(("list_actors", None))
         return dict(self.actors)
+
+    async def list_actor_templates(self) -> list[gw.ActorTemplateInfo]:
+        self.list_templates_calls += 1
+        if self.fail_list_templates:
+            raise gw.SubstrateCommandError("simulated template discovery error")
+        return list(self.templates)
 
     def mark_running(self, actor_name: str, worker_pod: str = "ate-system/worker-0") -> None:
         prev = self.actors.get(actor_name)
@@ -354,6 +367,135 @@ vllm:time_to_first_token_seconds_count{model_name="Qwen/Qwen3-32B"} 6
         self.assertEqual(parsed["agent-00112233"].worker_pod, "")
         self.assertEqual(gw.parse_kubectl_ate_actors_json("{}"), {})
 
+    def test_parse_actor_templates_json_extracts_fields_and_never_leaks_secrets(self) -> None:
+        raw = json.dumps(
+            {
+                "actorTemplates": [
+                    {
+                        "metadata": {"name": "hermes-dev-e2e"},
+                        "containers": [
+                            {
+                                "name": "hermes",
+                                "image": "us-central1-docker.pkg.dev/my-proj/repo/hermes-dev@sha256:0123456789abcdef",
+                                "env": [
+                                    {"name": "API_SERVER_KEY", "value": "top-secret-key-xyz"},
+                                    {"name": "MODEL_NAME", "value": "Qwen/Qwen3-32B"},
+                                    {"name": "OTHER_SECRET", "value": "do-not-expose"},
+                                ],
+                            }
+                        ],
+                        "status": {
+                            "goldenSnapshotStatus": {
+                                "goldenTag": {"name": "golden-1"},
+                                "error": "",
+                            }
+                        },
+                    },
+                    {
+                        "metadata": {"name": "opencode-e2e"},
+                        "containers": [
+                            {
+                                "name": "opencode",
+                                "image": "opencode-actor:v1.19.6",
+                                "env": [
+                                    {"name": "API_SERVER_KEY", "value": "another-secret"},
+                                    {"name": "MODEL_NAME", "value": "Qwen/Qwen3-32B"},
+                                ],
+                            }
+                        ],
+                        "status": {
+                            "goldenSnapshotStatus": {
+                                "goldenTag": {"name": "golden-2"},
+                            }
+                        },
+                    },
+                    {
+                        "metadata": {"name": "building-tpl"},
+                        "containers": [
+                            {"name": "app", "image": "localhost:5000/custom-agent:latest"}
+                        ],
+                        "status": {"goldenSnapshotStatus": {}},
+                    },
+                    {
+                        "metadata": {"name": "failed-tpl"},
+                        "containers": [{"name": "app", "image": "broken-agent"}],
+                        "status": {
+                            "goldenSnapshotStatus": {
+                                "goldenTag": {"name": "golden-bad"},
+                                "error": "snapshot capture failed: wakeupProbe 503",
+                            }
+                        },
+                    },
+                    {
+                        "metadata": {"name": "INVALID_NAME!"},
+                        "status": {
+                            "goldenSnapshotStatus": {"goldenTag": {"name": "g"}}
+                        },
+                    },
+                ]
+            }
+        )
+        parsed = gw.parse_actor_templates_json(raw)
+        self.assertEqual(
+            [t.name for t in parsed],
+            ["hermes-dev-e2e", "opencode-e2e", "building-tpl", "failed-tpl"],
+        )
+        by_name = {t.name: t for t in parsed}
+        self.assertTrue(by_name["hermes-dev-e2e"].ready)
+        self.assertEqual(by_name["hermes-dev-e2e"].error, "")
+        self.assertEqual(by_name["hermes-dev-e2e"].image_name, "hermes-dev")
+        self.assertEqual(by_name["hermes-dev-e2e"].model_name, "Qwen/Qwen3-32B")
+
+        self.assertTrue(by_name["opencode-e2e"].ready)
+        self.assertEqual(by_name["opencode-e2e"].image_name, "opencode-actor")
+        self.assertEqual(by_name["opencode-e2e"].model_name, "Qwen/Qwen3-32B")
+
+        self.assertFalse(by_name["building-tpl"].ready)
+        self.assertEqual(by_name["building-tpl"].error, "")
+        self.assertEqual(by_name["building-tpl"].image_name, "custom-agent")
+
+        self.assertFalse(by_name["failed-tpl"].ready)
+        self.assertIn("wakeupProbe 503", by_name["failed-tpl"].error)
+        self.assertEqual(by_name["failed-tpl"].image_name, "broken-agent")
+
+        serialized = json.dumps([t.to_dict() for t in parsed])
+        self.assertNotIn("top-secret-key-xyz", serialized)
+        self.assertNotIn("another-secret", serialized)
+        self.assertNotIn("do-not-expose", serialized)
+        self.assertNotIn("API_SERVER_KEY", serialized)
+        self.assertNotIn("OTHER_SECRET", serialized)
+        self.assertEqual(gw.parse_actor_templates_json(""), [])
+        self.assertEqual(gw.parse_actor_templates_json("{}"), [])
+
+    def test_gateway_config_actor_templates_parsing_and_validation(self) -> None:
+        cfg_empty = gw.GatewayConfig.from_env({"ACTOR_TEMPLATE": "hermes-dev-e2e"})
+        self.assertEqual(cfg_empty.actor_templates, ())
+
+        cfg_prepend = gw.GatewayConfig.from_env(
+            {
+                "ACTOR_TEMPLATE": "hermes-dev-e2e",
+                "ACTOR_TEMPLATES": "opencode-e2e, custom-agent",
+            }
+        )
+        self.assertEqual(
+            cfg_prepend.actor_templates,
+            ("hermes-dev-e2e", "opencode-e2e", "custom-agent"),
+        )
+
+        cfg_dedup = gw.GatewayConfig.from_env(
+            {
+                "ACTOR_TEMPLATE": "hermes-dev-e2e",
+                "ACTOR_TEMPLATES": "opencode-e2e, hermes-dev-e2e, opencode-e2e",
+            }
+        )
+        self.assertEqual(
+            cfg_dedup.actor_templates,
+            ("opencode-e2e", "hermes-dev-e2e"),
+        )
+
+        with self.assertRaises(gw.GatewayValidationError):
+            gw.GatewayConfig.from_env({"ACTOR_TEMPLATES": "valid-tpl,BAD_TPL!"})
+
 
 class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
     """End-to-end HTTP tests exercising SQLite, mock router, telemetry, and IdleSuspender."""
@@ -445,6 +587,9 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="btn-view-chat"', html)
         self.assertIn('id="btn-view-dashboard"', html)
         self.assertIn('id="dashboard-pane"', html)
+        self.assertIn('id="template-select"', html)
+        self.assertIn("Harness Runtime", html)
+        self.assertNotIn("onclick=", html)
         self.assertIn("Shallow-clone https://github.com/llm-d/llm-d-router", html)
         self.assertIn("Without re-cloning, read /workspace/llm-d-router/pkg/epp/datalayer/endpoint_scope_bench_test.go", html)
 
@@ -1567,6 +1712,280 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             store.close()
 
+    async def test_get_api_templates_discovery_allowlist_cache_and_fallback(self) -> None:
+        self.controller.templates = [
+            gw.ActorTemplateInfo(
+                name="opencode-interactive",
+                ready=True,
+                image_name="opencode-actor",
+                model_name="Qwen/Qwen3-32B",
+            ),
+            gw.ActorTemplateInfo(
+                name="hermes-interactive",
+                ready=True,
+                image_name="hermes-dev",
+                model_name="Qwen/Qwen3-32B",
+            ),
+            gw.ActorTemplateInfo(
+                name="experimental-tpl",
+                ready=False,
+                error="golden snapshot building",
+                image_name="exp-agent",
+            ),
+        ]
+
+        # Auto-discovery returns all templates with default template ordered first.
+        resp = await self.client.get("/api/templates")
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["default_template"], "hermes-interactive")
+        self.assertIsNone(data["substrate_error"])
+        self.assertEqual(
+            [t["name"] for t in data["templates"]],
+            ["hermes-interactive", "experimental-tpl", "opencode-interactive"],
+        )
+
+        # GET /api/sessions and GET /api/telemetry include default_template and available_templates
+        # and reuse the 15s TTL cache without hammering list_actor_templates.
+        calls_after_templates = self.controller.list_templates_calls
+        sess_data = await (await self.client.get("/api/sessions")).json()
+        self.assertEqual(sess_data["default_template"], "hermes-interactive")
+        self.assertEqual(len(sess_data["available_templates"]), 3)
+        tel_data = await (await self.client.get("/api/telemetry")).json()
+        self.assertEqual(tel_data["default_template"], "hermes-interactive")
+        self.assertEqual(len(tel_data["available_templates"]), 3)
+        self.assertEqual(self.controller.list_templates_calls, calls_after_templates)
+
+        # Advance past 15s TTL -> next telemetry poll refreshes templates.
+        self.clock.advance(16.0)
+        await self.client.get("/api/telemetry")
+        self.assertEqual(self.controller.list_templates_calls, calls_after_templates + 1)
+
+        # ACTOR_TEMPLATES allowlist restricts exposed templates.
+        self.gateway.config = gw.GatewayConfig(
+            port=self.config.port,
+            host=self.config.host,
+            db_path=self.config.db_path,
+            atenet_addr=self.config.atenet_addr,
+            atespace=self.config.atespace,
+            actor_template=self.config.actor_template,
+            actor_templates=("opencode-interactive",),
+            egress_policy_path=self.config.egress_policy_path,
+            hermes_api_key=self.config.hermes_api_key,
+            model_name=self.config.model_name,
+            inference_objective=self.config.inference_objective,
+            idle_timeout_seconds=self.config.idle_timeout_seconds,
+            idle_poll_interval_seconds=self.config.idle_poll_interval_seconds,
+            router_timeout_seconds=self.config.router_timeout_seconds,
+            vllm_metrics_urls=self.config.vllm_metrics_urls,
+        )
+        allow_resp = await (await self.client.get("/api/templates")).json()
+        self.assertEqual(
+            [t["name"] for t in allow_resp["templates"]],
+            ["hermes-interactive", "opencode-interactive"],
+        )
+
+        # Discovery failure falls back cleanly to configured default/allowlist with error surfaced.
+        self.controller.fail_list_templates = True
+        fail_resp = await (await self.client.get("/api/templates")).json()
+        self.assertIsNotNone(fail_resp["substrate_error"])
+        self.assertEqual(
+            [t["name"] for t in fail_resp["templates"]],
+            ["hermes-interactive", "opencode-interactive"],
+        )
+        self.assertTrue(all(t["ready"] for t in fail_resp["templates"]))
+
+    async def test_create_session_with_custom_actor_template_and_validation(self) -> None:
+        self.controller.templates = [
+            gw.ActorTemplateInfo(
+                name="hermes-interactive",
+                ready=True,
+                image_name="hermes-dev",
+                model_name="Qwen/Qwen3-32B",
+            ),
+            gw.ActorTemplateInfo(
+                name="opencode-interactive",
+                ready=True,
+                image_name="opencode-actor",
+                model_name="Qwen/Qwen3-32B",
+            ),
+            gw.ActorTemplateInfo(
+                name="building-tpl",
+                ready=False,
+                error="",
+                image_name="building-agent",
+            ),
+            gw.ActorTemplateInfo(
+                name="broken-tpl",
+                ready=False,
+                error="golden snapshot failed: pull error",
+                image_name="broken-agent",
+            ),
+        ]
+
+        # Valid custom actor_template is forwarded, persisted, and returned across all endpoints.
+        r_oc = await self.client.post(
+            "/api/sessions",
+            json={"title": "OpenCode Bench", "actor_template": "opencode-interactive"},
+        )
+        self.assertEqual(r_oc.status, 201)
+        s_oc = await r_oc.json()
+        self.assertEqual(s_oc["actor_template"], "opencode-interactive")
+        self.assertEqual(s_oc["provisioning"]["actor_template"], "opencode-interactive")
+        self.assertEqual(
+            self.controller.created_templates[s_oc["actor_name"]],
+            "opencode-interactive",
+        )
+
+        # Default session uses config.actor_template.
+        r_h = await self.client.post("/api/sessions", json={"title": "Hermes Bench"})
+        self.assertEqual(r_h.status, 201)
+        s_h = await r_h.json()
+        self.assertEqual(s_h["actor_template"], "hermes-interactive")
+        self.assertEqual(
+            self.controller.created_templates[s_h["actor_name"]],
+            "hermes-interactive",
+        )
+
+        # Verify persistence across GET /api/sessions, GET /api/sessions/{id}, GET /api/telemetry.
+        hist_oc = await (await self.client.get(f"/api/sessions/{s_oc['id']}")).json()
+        self.assertEqual(hist_oc["session"]["actor_template"], "opencode-interactive")
+
+        listed = await (await self.client.get("/api/sessions")).json()
+        tpl_by_id = {s["id"]: s["actor_template"] for s in listed["sessions"]}
+        self.assertEqual(tpl_by_id[s_oc["id"]], "opencode-interactive")
+        self.assertEqual(tpl_by_id[s_h["id"]], "hermes-interactive")
+
+        tel = await (await self.client.get("/api/telemetry")).json()
+        tel_by_id = {s["id"]: s["actor_template"] for s in tel["sessions"]}
+        self.assertEqual(tel_by_id[s_oc["id"]], "opencode-interactive")
+        self.assertEqual(tel_by_id[s_h["id"]], "hermes-interactive")
+
+        actors_before_rejects = set(self.controller.actors.keys())
+
+        # Invalid syntax -> 400.
+        for bad_payload in (
+            {"actor_template": "INVALID_NAME!"},
+            {"actor_template": "   "},
+            {"actor_template": 123},
+        ):
+            r_bad = await self.client.post("/api/sessions", json=bad_payload)
+            self.assertEqual(r_bad.status, 400)
+
+        # Unknown template (not in discovered list) -> 400.
+        r_unk = await self.client.post(
+            "/api/sessions", json={"actor_template": "nonexistent-tpl"}
+        )
+        self.assertEqual(r_unk.status, 400)
+
+        # Unready templates -> 409 Conflict with clear message.
+        r_bld = await self.client.post(
+            "/api/sessions", json={"actor_template": "building-tpl"}
+        )
+        self.assertEqual(r_bld.status, 409)
+        self.assertIn("not ready", (await r_bld.json())["error"])
+
+        r_brk = await self.client.post(
+            "/api/sessions", json={"actor_template": "broken-tpl"}
+        )
+        self.assertEqual(r_brk.status, 409)
+        self.assertIn("pull error", (await r_brk.json())["error"])
+
+        # Configured allowlist rejects non-allowlisted template -> 400.
+        self.gateway.config = gw.GatewayConfig(
+            port=self.config.port,
+            host=self.config.host,
+            db_path=self.config.db_path,
+            atenet_addr=self.config.atenet_addr,
+            atespace=self.config.atespace,
+            actor_template="hermes-interactive",
+            actor_templates=("hermes-interactive",),
+            egress_policy_path=self.config.egress_policy_path,
+            hermes_api_key=self.config.hermes_api_key,
+            model_name=self.config.model_name,
+            inference_objective=self.config.inference_objective,
+            idle_timeout_seconds=self.config.idle_timeout_seconds,
+            idle_poll_interval_seconds=self.config.idle_poll_interval_seconds,
+            router_timeout_seconds=self.config.router_timeout_seconds,
+            vllm_metrics_urls=self.config.vllm_metrics_urls,
+        )
+        r_disallowed = await self.client.post(
+            "/api/sessions", json={"actor_template": "opencode-interactive"}
+        )
+        self.assertEqual(r_disallowed.status, 400)
+
+        # Zero stray actors created by any rejected request.
+        self.assertEqual(set(self.controller.actors.keys()), actors_before_rejects)
+
+    async def test_sqlite_legacy_sessions_migration_and_actor_template_fallback(self) -> None:
+        import sqlite3
+
+        legacy_db = str(self.tmp_path / "legacy-sessions.db")
+        conn = sqlite3.connect(legacy_db)
+        conn.executescript(
+            """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                actor_name TEXT,
+                created_at REAL,
+                last_active_at REAL,
+                last_state TEXT
+            );
+            INSERT INTO sessions (id, title, actor_name, created_at, last_active_at, last_state)
+            VALUES ('sess-11223344', 'Legacy Session', 'agent-11223344', 100.0, 100.0, 'ACTOR_STATE_SUSPENDED');
+            """
+        )
+        conn.close()
+
+        migrated_store = gw.SessionStore(legacy_db)
+        try:
+            migrated_store.create_session(
+                session_id="sess-55667788",
+                title="OpenCode Session",
+                actor_name="agent-55667788",
+                now=200.0,
+                actor_template="opencode-interactive",
+            )
+            legacy_row = migrated_store.get_session("sess-11223344")
+            assert legacy_row is not None
+            self.assertIsNone(legacy_row["actor_template"])
+
+            new_row = migrated_store.get_session("sess-55667788")
+            assert new_row is not None
+            self.assertEqual(new_row["actor_template"], "opencode-interactive")
+
+            # Verify gateway enrichment falls back to config.actor_template for legacy NULL rows.
+            migrated_app = gw.create_app(
+                self.config,
+                store=migrated_store,
+                controller=self.controller,
+                clock=self.clock,
+                start_background_tasks=False,
+            )
+            migrated_server = TestServer(migrated_app, host="127.0.0.1")
+            migrated_client = TestClient(migrated_server)
+            await migrated_client.start_server()
+            try:
+                hist_legacy = await (
+                    await migrated_client.get("/api/sessions/sess-11223344")
+                ).json()
+                self.assertEqual(
+                    hist_legacy["session"]["actor_template"], "hermes-interactive"
+                )
+                listed = await (await migrated_client.get("/api/sessions")).json()
+                by_id = {s["id"]: s["actor_template"] for s in listed["sessions"]}
+                self.assertEqual(by_id["sess-11223344"], "hermes-interactive")
+                self.assertEqual(by_id["sess-55667788"], "opencode-interactive")
+            finally:
+                await migrated_client.close()
+        finally:
+            # migrated_app cleanup closes migrated_store; close safely if still open.
+            try:
+                migrated_store.close()
+            except Exception:
+                pass
+
 
 class KubectlAteControllerTests(unittest.IsolatedAsyncioTestCase):
     """Behavioral tests for KubectlAteController argv generation and idempotency."""
@@ -1718,6 +2137,75 @@ class KubectlAteControllerTests(unittest.IsolatedAsyncioTestCase):
                 await ctrl.apply_egress_policy(
                     "agent-12345678", str(tmp_path / "does-not-exist.yaml")
                 )
+
+            # Custom actor_template override and list_actor_templates argv generation.
+            recorded_argvs.clear()
+            responses.extend(
+                [
+                    (0, b"", b""),
+                    (
+                        0,
+                        json.dumps(
+                            {
+                                "actorTemplates": [
+                                    {
+                                        "metadata": {"name": "opencode-interactive"},
+                                        "containers": [
+                                            {
+                                                "image": "gcr.io/demo/opencode-actor@sha256:abc",
+                                                "env": [
+                                                    {"name": "MODEL_NAME", "value": "Qwen/Qwen3-32B"}
+                                                ],
+                                            }
+                                        ],
+                                        "status": {
+                                            "goldenSnapshotStatus": {
+                                                "goldenTag": {"name": "g1"}
+                                            }
+                                        },
+                                    }
+                                ]
+                            }
+                        ).encode("utf-8"),
+                        b"",
+                    ),
+                ]
+            )
+            with mock.patch.object(asyncio, "create_subprocess_exec", side_effect=_fake_exec):
+                await ctrl.create_actor(
+                    "agent-87654321", actor_template="opencode-interactive"
+                )
+                templates = await ctrl.list_actor_templates()
+
+            self.assertEqual(
+                recorded_argvs[0],
+                base
+                + (
+                    "create",
+                    "actor",
+                    "-a",
+                    "agent-hermes-interactive",
+                    "--template",
+                    "opencode-interactive",
+                    "agent-87654321",
+                ),
+            )
+            self.assertEqual(
+                recorded_argvs[1],
+                base
+                + (
+                    "get",
+                    "actor-templates",
+                    "-a",
+                    "agent-hermes-interactive",
+                    "-o",
+                    "json",
+                ),
+            )
+            self.assertEqual(len(templates), 1)
+            self.assertEqual(templates[0].name, "opencode-interactive")
+            self.assertTrue(templates[0].ready)
+            self.assertEqual(templates[0].image_name, "opencode-actor")
 
 
 class RouterTLSProviderTests(unittest.TestCase):

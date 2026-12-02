@@ -221,12 +221,15 @@ kubectl port-forward svc/session-gateway 8080:8080 -n ${NAMESPACE}
 
 ![Interactive Chat View](docs/images/chat-view.png)
 
-In the **Chat** view, each multi-turn session runs inside its own sandboxed actor. Turn 1 clones
-`llm-d-router` at runtime and outputs a `go test -bench` table, and Turn 2 resumes the sandbox to inspect the
-existing files without re-cloning. Underneath each assistant response, an inline 3-way latency pill shows
-`Total | Resume | llm-d | Hermes tools` beside a `Woke from MEMORY snapshot` badge whenever the turn restored
-a suspended actor. The left sidebar displays live actor statuses (`RUNNING` or `SUSPENDED`), and the top
-telemetry bar shows `Zero-Wake History: 0ms` when you open or reload a suspended session from SQLite.
+In the **Chat** view, each multi-turn session runs inside its own sandboxed actor. The sidebar's **Harness
+Runtime** selector auto-discovers ready `ActorTemplate`s in `${INTERACTIVE_ATESPACE}` so operators can launch
+Hermes and OpenCode sessions side by side in one gateway (set optional `ACTOR_TEMPLATES` to restrict the list
+to an explicit allowlist). Turn 1 clones `llm-d-router` at runtime and outputs a `go test -bench` table, and
+Turn 2 resumes the sandbox to inspect the existing files without re-cloning. Underneath each assistant
+response, an inline 3-way latency pill shows `Total | Resume | llm-d | Hermes tools` beside a `Woke from
+MEMORY snapshot` badge whenever the turn restored a suspended actor. The left sidebar displays live actor
+statuses (`RUNNING` or `SUSPENDED`) with each session's runtime tag, and the top telemetry bar shows
+`Zero-Wake History: 0ms` when you open or reload a suspended session from SQLite.
 
 ### Dual-Plane Observability Dashboard
 
@@ -234,7 +237,7 @@ telemetry bar shows `Zero-Wake History: 0ms` when you open or reload a suspended
 
 Select the **Dashboard** tab in the top-right header to monitor both the Agent Substrate sandbox plane and the `llm-d` inference plane in four live panels (refreshed every 3 seconds):
 
-1. **Live Actor Fleet Status**: Shows each session's actor name, live state (`RUNNING` or `SUSPENDED`), worker pod and node placement, in-flight request count, idle countdown, and a quick **Suspend** button.
+1. **Live Actor Fleet Status**: Shows each session's actor name, harness runtime (`ActorTemplate`), live state (`RUNNING` or `SUSPENDED`), worker pod and node placement, in-flight request count, idle countdown, and a quick **Suspend** button.
 2. **User Request Latency Breakdown**: Displays average resume, `llm-d` inference, actor execution, and total turn latencies alongside per-turn stacked bars comparing Actor Resume, `llm-d` Inference, and Actor Tool Execution.
 3. **`llm-d` Inference and Prefix-Cache Metrics**: Scrapes decode pods to report the HBM prefix-cache hit rate, Host-DRAM KV offload bytes (`CPU->GPU` and `GPU->CPU`), active and waiting `vLLM` scheduler queues, average TTFT and E2E latency, and traced prompt and completion tokens.
 4. **LLM Request Routing Trace**: Records every outbound call from an actor to `llm-d`, showing the timestamp, session and actor IDs, model, routed endpoint, `finish_reason`, duration, and token usage.
