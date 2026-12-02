@@ -112,9 +112,13 @@ class MockRouterServer:
         self.reply_text: str = "Benchmark complete: 142 ns/op, 2 allocs/op."
         self.next_response_headers: dict[str, str] = {}
         self.response_delay_seconds: float = 0.0
+        self.sse_chunks: list[bytes] | None = None
+        self.sse_chunk_delay_seconds: float = 0.0
+        self.sse_mid_gate: asyncio.Event | None = None
+        self.sse_mid_entered: asyncio.Event | None = None
         self._server: TestServer | None = None
 
-    async def _handle_chat(self, request: web.Request) -> web.Response:
+    async def _handle_chat(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
         captured = {
             "headers": {k.lower(): v for k, v in request.headers.items()},
@@ -154,6 +158,23 @@ class MockRouterServer:
 
         if self.response_delay_seconds > 0:
             await asyncio.sleep(self.response_delay_seconds)
+
+        if self.sse_chunks is not None:
+            resp = web.StreamResponse(
+                status=200,
+                headers={"Content-Type": "text/event-stream; charset=utf-8"},
+            )
+            await resp.prepare(request)
+            for idx, chunk in enumerate(self.sse_chunks):
+                if idx == 1 and self.sse_mid_gate is not None:
+                    if self.sse_mid_entered is not None:
+                        self.sse_mid_entered.set()
+                    await self.sse_mid_gate.wait()
+                await resp.write(chunk)
+                if self.sse_chunk_delay_seconds > 0:
+                    await asyncio.sleep(self.sse_chunk_delay_seconds)
+            await resp.write_eof()
+            return resp
 
         headers = dict(self.next_response_headers) if self.next_response_headers else None
         return web.json_response(
@@ -1056,6 +1077,389 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(traces_resp["summary"]["avg_actor_exec_ms"])
         self.assertIsNone(traces_resp["summary"]["total_prompt_tokens"])
         self.assertEqual(traces_resp["llm_calls"], [])
+
+    @staticmethod
+    def _parse_sse_events(raw_text: str) -> list[tuple[str | None, dict[str, Any]]]:
+        events: list[tuple[str | None, dict[str, Any]]] = []
+        for block in raw_text.replace("\r\n", "\n").split("\n\n"):
+            if not block.strip():
+                continue
+            event_name: str | None = None
+            data_lines: list[str] = []
+            for line in block.splitlines():
+                if not line or line.startswith(":"):
+                    continue
+                if line.startswith("event:"):
+                    event_name = line[6:].strip() or None
+                elif line.startswith("data:"):
+                    val = line[5:]
+                    if val.startswith(" "):
+                        val = val[1:]
+                    data_lines.append(val)
+            if data_lines:
+                events.append((event_name, json.loads("\n".join(data_lines))))
+        return events
+
+    async def test_index_no_store_and_session_provisioning_and_config_visibility(self) -> None:
+        idx = await self.client.get("/")
+        self.assertEqual(idx.status, 200)
+        self.assertEqual(idx.headers.get("Cache-Control"), "no-store")
+        html = await idx.text()
+        self.assertIn("Message your sandboxed agent...", html)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotIn("\u2014", html)
+
+        create_resp = await self.client.post("/api/sessions", json={"title": "Provisioned"})
+        self.assertEqual(create_resp.status, 201)
+        sess = await create_resp.json()
+        prov = sess.get("provisioning")
+        self.assertIsInstance(prov, dict)
+        self.assertGreaterEqual(prov["create_actor_ms"], 0.0)
+        self.assertGreaterEqual(prov["apply_egress_policy_ms"], 0.0)
+        self.assertEqual(prov["actor_template"], "hermes-interactive")
+        self.assertEqual(prov["model_name"], "Qwen/Qwen3-32B")
+
+        list_data = await (await self.client.get("/api/sessions")).json()
+        self.assertEqual(list_data["actor_template"], "hermes-interactive")
+        self.assertEqual(list_data["model_name"], "Qwen/Qwen3-32B")
+
+        tel_data = await (await self.client.get("/api/telemetry")).json()
+        self.assertEqual(tel_data["actor_template"], "hermes-interactive")
+        self.assertEqual(tel_data["model_name"], "Qwen/Qwen3-32B")
+
+    async def test_sse_streaming_tokens_tool_activity_and_sqlite_persistence(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={"title": "Stream Session"})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        trace_payload = {
+            "turn_server_ms": 42.0,
+            "inference_ms": 25.0,
+            "actor_exec_ms": 17.0,
+            "llm_call_count": 2,
+            "calls": [
+                {
+                    "started_at": 1700000100.0,
+                    "duration_ms": 12.0,
+                    "status_code": 200,
+                    "target_host": "llmd-epp.svc:80",
+                    "path": "/v1/chat/completions",
+                    "model": "Qwen/Qwen3-32B",
+                    "request_id": "chatcmpl-stream-1",
+                    "routed_endpoint": "10.0.0.21:8000",
+                    "finish_reason": "tool_calls",
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 20,
+                        "total_tokens": 520,
+                        "cached_tokens": 400,
+                    },
+                },
+                {
+                    "started_at": 1700000101.0,
+                    "duration_ms": 13.0,
+                    "status_code": 200,
+                    "target_host": "llmd-epp.svc:80",
+                    "path": "/v1/chat/completions",
+                    "model": "Qwen/Qwen3-32B",
+                    "request_id": "chatcmpl-stream-2",
+                    "routed_endpoint": "10.0.0.21:8000",
+                    "finish_reason": "stop",
+                    "usage": {
+                        "prompt_tokens": 600,
+                        "completion_tokens": 30,
+                        "total_tokens": 630,
+                        "cached_tokens": 500,
+                    },
+                },
+            ],
+        }
+        self.router.sse_chunk_delay_seconds = 0.015
+        self.router.sse_chunks = [
+            b': keepalive\n\n',
+            b'event: hermes.tool.progress\ndata: {"tool":"terminal","label":"go test -bench=.","toolCallId":"call_1","status":"running"}\n\n',
+            b'event: hermes.tool.progress\ndata: {"tool":"terminal","toolCallId":"call_1","status":"completed"}\n\n',
+            b'data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hello "}}]}\n\n',
+            b'data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"world!"}}]}\n\n',
+            f"event: hermes.turn.trace\ndata: {json.dumps(trace_payload)}\n\n".encode("utf-8"),
+            b"data: [DONE]\n\n",
+        ]
+
+        resp = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Run streamed benchmark"},
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+
+        raw_sse = await resp.text()
+        events = self._parse_sse_events(raw_sse)
+        names = [name for name, _ in events]
+        self.assertEqual(names[0], "turn.started")
+        self.assertIn("turn.status", names)
+        self.assertIn("tool.progress", names)
+        self.assertIn("assistant.delta", names)
+        self.assertEqual(names[-1], "turn.done")
+
+        # Verify upstream received stream=True.
+        self.assertTrue(self.router.requests[-1]["body"].get("stream"))
+
+        # Verify streamed deltas and tool progress (including measured duration_ms and preserved label).
+        deltas = [ev["delta"] for name, ev in events if name == "assistant.delta"]
+        self.assertEqual("".join(deltas), "Hello world!")
+
+        tool_evs = [ev for name, ev in events if name == "tool.progress"]
+        self.assertEqual(len(tool_evs), 2)
+        self.assertEqual(tool_evs[0]["status"], "running")
+        self.assertEqual(tool_evs[0]["label"], "go test -bench=.")
+        self.assertEqual(tool_evs[1]["status"], "completed")
+        self.assertEqual(tool_evs[1]["label"], "go test -bench=.")
+        self.assertIsNotNone(tool_evs[1]["duration_ms"])
+        self.assertGreater(tool_evs[1]["duration_ms"], 0.0)
+
+        done_ev = events[-1][1]
+        self.assertEqual(done_ev["assistant_message"]["content"], "Hello world!")
+        self.assertEqual(done_ev["trace"]["llm_call_count"], 2)
+        self.assertEqual(done_ev["trace"]["inference_ms"], 25.0)
+        self.assertEqual(len(done_ev["trace"]["tool_events"]), 1)
+        self.assertEqual(done_ev["trace"]["tool_events"][0]["tool"], "terminal")
+        self.assertEqual(done_ev["trace"]["tool_events"][0]["label"], "go test -bench=.")
+        self.assertEqual(done_ev["trace"]["tool_events"][0]["status"], "completed")
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+        # Suspend and verify zero-wake GET /api/sessions/{id} and GET /api/traces return persisted tool_events.
+        await self.client.post(f"/api/sessions/{sid}/suspend")
+        router_count_before = len(self.router.requests)
+
+        hist = await (await self.client.get(f"/api/sessions/{sid}")).json()
+        self.assertEqual(hist["served_from"], "sqlite_zero_wake")
+        self.assertEqual(len(hist["messages"]), 2)
+        self.assertEqual(hist["messages"][1]["content"], "Hello world!")
+        self.assertEqual(len(hist["messages"][1]["trace"]["tool_events"]), 1)
+        self.assertEqual(hist["messages"][1]["trace"]["tool_events"][0]["label"], "go test -bench=.")
+
+        traces = await (await self.client.get(f"/api/traces?session_id={sid}")).json()
+        self.assertEqual(len(traces["turn_traces"]), 1)
+        self.assertEqual(len(traces["turn_traces"][0]["tool_events"]), 1)
+        self.assertEqual(len(traces["llm_calls"]), 2)
+        self.assertEqual(len(self.router.requests), router_count_before)
+
+    async def test_sse_streaming_504_wake_retry_and_status_events(self) -> None:
+        self.gateway.config = gw.GatewayConfig(
+            port=self.config.port,
+            host=self.config.host,
+            db_path=self.config.db_path,
+            atenet_addr=self.config.atenet_addr,
+            atespace=self.config.atespace,
+            actor_template=self.config.actor_template,
+            egress_policy_path=self.config.egress_policy_path,
+            hermes_api_key=self.config.hermes_api_key,
+            model_name=self.config.model_name,
+            inference_objective=self.config.inference_objective,
+            idle_timeout_seconds=self.config.idle_timeout_seconds,
+            idle_poll_interval_seconds=self.config.idle_poll_interval_seconds,
+            router_timeout_seconds=10.0,
+            wake_retry_attempts=3,
+            wake_retry_delay_seconds=0.01,
+            vllm_metrics_urls=self.config.vllm_metrics_urls,
+        )
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        self.router.scripted_responses = [(504, ""), (200, "")]
+        self.router.sse_chunks = [
+            b'data: {"choices":[{"delta":{"content":"Woke after retry"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+
+        resp = await self.client.post(
+            f"/api/sessions/{sid}/messages?stream=1",
+            json={"content": "Cold wake stream"},
+        )
+        self.assertEqual(resp.status, 200)
+        events = self._parse_sse_events(await resp.text())
+        phases = [ev.get("phase") for name, ev in events if name == "turn.status"]
+        self.assertIn("waking", phases)
+        self.assertIn("wake_retry", phases)
+        self.assertIn("streaming", phases)
+        self.assertEqual(events[-1][0], "turn.done")
+        self.assertEqual(events[-1][1]["assistant_message"]["content"], "Woke after retry")
+        self.assertEqual(len(self.router.requests), 2)
+
+    async def test_sse_streaming_plain_json_upstream_fallback(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        self.router.sse_chunks = None
+        self.router.reply_text = "Buffered JSON reply"
+        self.router.next_response_headers = {
+            "X-Hermes-Turn-Trace": json.dumps(
+                {
+                    "turn_server_ms": 15.0,
+                    "inference_ms": 10.0,
+                    "actor_exec_ms": 5.0,
+                    "llm_call_count": 1,
+                    "calls": [],
+                }
+            )
+        }
+
+        resp = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Fallback check"},
+        )
+        self.assertEqual(resp.status, 200)
+        events = self._parse_sse_events(await resp.text())
+        deltas = [ev["delta"] for name, ev in events if name == "assistant.delta"]
+        self.assertEqual(deltas, ["Buffered JSON reply"])
+        self.assertEqual(events[-1][0], "turn.done")
+        self.assertEqual(events[-1][1]["assistant_message"]["content"], "Buffered JSON reply")
+        self.assertEqual(events[-1][1]["trace"]["inference_ms"], 10.0)
+
+    async def test_sse_streaming_error_and_disconnect_release_inflight(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Case 1: Upstream HTTP 500 -> emits turn.error and releases inflight.
+        self.router.next_status = 500
+        err_resp = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Trigger upstream error"},
+        )
+        self.assertEqual(err_resp.status, 200)
+        events = self._parse_sse_events(await err_resp.text())
+        self.assertEqual(events[-1][0], "turn.error")
+        self.assertIn("500", events[-1][1]["error"])
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+        # Case 2: Mid-stream client disconnect releases inflight cleanly.
+        self.router.next_status = 200
+        self.gateway.sse_keepalive_seconds = 0.05
+        self.router.sse_mid_gate = asyncio.Event()
+        self.router.sse_mid_entered = asyncio.Event()
+        self.router.sse_chunks = [
+            b'data: {"choices":[{"delta":{"content":"partial "}}]}\n\n',
+            b'data: {"choices":[{"delta":{"content":"tail"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Disconnect mid-stream"},
+        ) as live_resp:
+            self.assertEqual(live_resp.status, 200)
+            await asyncio.wait_for(self.router.sse_mid_entered.wait(), timeout=5.0)
+            self.assertEqual(self.gateway.get_inflight(actor), 1)
+            # Abort connection mid-stream without waiting for completion.
+            live_resp.close()
+
+        # Wait briefly for keepalive / disconnect cleanup to release inflight.
+        for _ in range(40):
+            if self.gateway.get_inflight(actor) == 0:
+                break
+            await asyncio.sleep(0.05)
+        self.router.sse_mid_gate.set()
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+    def test_sqlite_idempotent_tool_events_column_migration(self) -> None:
+        import sqlite3
+
+        legacy_db = str(self.tmp_path / "legacy.db")
+        conn = sqlite3.connect(legacy_db)
+        conn.executescript(
+            """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                actor_name TEXT,
+                created_at REAL,
+                last_active_at REAL,
+                last_state TEXT
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                role TEXT,
+                content TEXT,
+                latency_ms REAL,
+                woke_actor INTEGER,
+                created_at REAL
+            );
+            CREATE TABLE turn_traces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                actor_name TEXT,
+                message_id INTEGER,
+                woke_actor INTEGER,
+                total_ms REAL,
+                actor_resume_ms REAL,
+                inference_ms REAL,
+                actor_exec_ms REAL,
+                turn_server_ms REAL,
+                llm_call_count INTEGER,
+                prompt_tokens INTEGER,
+                completion_tokens INTEGER,
+                cached_tokens INTEGER,
+                created_at REAL
+            );
+            """
+        )
+        conn.close()
+
+        store = gw.SessionStore(legacy_db)
+        try:
+            store.create_session(
+                session_id="sess-aabbccdd",
+                title="Legacy",
+                actor_name="agent-aabbccdd",
+                now=1.0,
+            )
+            msg = store.add_message(
+                session_id="sess-aabbccdd",
+                role="assistant",
+                content="ok",
+                latency_ms=10.0,
+                woke_actor=False,
+                created_at=2.0,
+            )
+            tr = store.record_turn_trace(
+                session_id="sess-aabbccdd",
+                actor_name="agent-aabbccdd",
+                message_id=msg["id"],
+                woke_actor=False,
+                total_ms=10.0,
+                actor_resume_ms=1.0,
+                inference_ms=5.0,
+                actor_exec_ms=4.0,
+                turn_server_ms=9.0,
+                llm_call_count=1,
+                prompt_tokens=10,
+                completion_tokens=5,
+                cached_tokens=None,
+                created_at=2.0,
+                calls=[],
+                tool_events=[
+                    {
+                        "tool": "terminal",
+                        "label": "ls",
+                        "toolCallId": "c1",
+                        "status": "completed",
+                        "duration_ms": 3.5,
+                        "is_error": False,
+                    }
+                ],
+            )
+            self.assertEqual(len(tr["tool_events"]), 1)
+            reloaded = store.get_messages("sess-aabbccdd")
+            self.assertEqual(reloaded[0]["trace"]["tool_events"][0]["label"], "ls")
+        finally:
+            store.close()
 
 
 class KubectlAteControllerTests(unittest.IsolatedAsyncioTestCase):

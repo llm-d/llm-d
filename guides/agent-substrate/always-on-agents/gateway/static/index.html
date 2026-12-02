@@ -1072,8 +1072,349 @@
       font-family: var(--font-mono);
     }
 
+    /* Session Ready Card */
+    .ready-card {
+      margin: auto;
+      max-width: 760px;
+      width: 100%;
+      padding: 22px 24px;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: linear-gradient(180deg, rgba(23, 32, 51, 0.9), rgba(17, 24, 39, 0.92));
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .ready-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .ready-card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .ready-card-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+    }
+
+    .ready-prov-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      background: var(--green-bg);
+      color: #bbf7d0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .ready-card-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .ready-meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: rgba(11, 16, 27, 0.65);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .ready-meta-chip strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .lifecycle-steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .lifecycle-step {
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(11, 16, 27, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .lifecycle-step-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .lifecycle-step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      background: rgba(79, 140, 255, 0.2);
+      border: 1px solid rgba(79, 140, 255, 0.5);
+      color: #bfdbfe;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .lifecycle-step-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .lifecycle-step-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    /* Live Streaming Assistant Card & Tool Activity Timeline */
+    .live-bubble {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-color: rgba(79, 140, 255, 0.5) !important;
+      box-shadow: 0 0 0 1px rgba(79, 140, 255, 0.14);
+    }
+
+    .live-status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: rgba(11, 16, 27, 0.78);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .live-status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .live-status-text {
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .live-status-timer {
+      color: #7dd3fc;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .live-pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--blue);
+      animation: live-pulse 1.3s ease-in-out infinite;
+    }
+
+    .live-pulse-dot.phase-waking,
+    .live-pulse-dot.phase-wake_retry {
+      background: var(--amber);
+    }
+
+    .live-pulse-dot.phase-tool_running {
+      background: var(--purple);
+    }
+
+    .live-pulse-dot.phase-streaming {
+      background: var(--green);
+    }
+
+    @keyframes live-pulse {
+      0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+      50% {
+        opacity: 0.45;
+        transform: scale(0.78);
+      }
+    }
+
+    @keyframes tool-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .tool-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tool-timeline:empty {
+      display: none;
+    }
+
+    .tool-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(11, 16, 27, 0.65);
+      font-size: 12px;
+      min-width: 0;
+    }
+
+    .tool-card.tool-running {
+      border-color: rgba(167, 139, 250, 0.45);
+      background: rgba(167, 139, 250, 0.08);
+    }
+
+    .tool-card.tool-error {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(239, 68, 68, 0.08);
+    }
+
+    .tool-icon {
+      width: 15px;
+      height: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .tool-spinner {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 2px solid rgba(167, 139, 250, 0.3);
+      border-top-color: var(--purple);
+      animation: tool-spin 0.8s linear infinite;
+    }
+
+    .tool-icon-completed {
+      color: var(--green);
+    }
+
+    .tool-icon-error {
+      color: var(--red);
+    }
+
+    .tool-badge {
+      padding: 1px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: #bfdbfe;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .tool-label {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .tool-duration {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .stream-cursor {
+      display: inline-block;
+      width: 7px;
+      height: 14px;
+      margin-left: 3px;
+      vertical-align: text-bottom;
+      border-radius: 2px;
+      background: var(--accent);
+      animation: live-pulse 0.9s steps(2, start) infinite;
+    }
+
+    /* Collapsible Persisted Tool Activity */
+    .tools-details {
+      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: rgba(11, 16, 27, 0.5);
+      padding: 6px 10px;
+    }
+
+    .tools-summary {
+      cursor: pointer;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      user-select: none;
+    }
+
+    .tools-summary:hover {
+      color: var(--text-primary);
+    }
+
+    .tools-details-body {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
     @media (max-width: 1100px) {
       .dash-grid {
+        grid-template-columns: 1fr;
+      }
+      .lifecycle-steps {
         grid-template-columns: 1fr;
       }
     }
@@ -1175,7 +1516,7 @@
             id="prompt-input"
             class="composer-input"
             rows="2"
-            placeholder="Message your sandboxed Hermes agent... (Enter to send, Shift+Enter for newline)"
+            placeholder="Message your sandboxed agent... (Enter to send, Shift+Enter for newline)"
             disabled
           ></textarea>
           <button type="button" class="btn btn-primary" id="btn-send" disabled>Send</button>
@@ -1309,11 +1650,14 @@
         sending: false,
         sendStartedAt: 0,
         sendTimerId: null,
+        liveTurn: null,
+        sessionProvisioning: {},
         telemetry: null,
         traces: null,
         activeView: "chat",
         dashSessionFilter: "",
         atespace: "",
+        actorTemplate: "",
         modelName: "",
         idleTimeoutSeconds: 60,
       };
@@ -1467,7 +1811,7 @@
         const execDot = document.createElement("span");
         execDot.className = "seg-dot seg-dot-exec";
         execSeg.appendChild(execDot);
-        execSeg.appendChild(document.createTextNode(`Hermes tools ${formatLatency(trace.actor_exec_ms)}`));
+        execSeg.appendChild(document.createTextNode(`Tools ${formatLatency(trace.actor_exec_ms)}`));
         pill.appendChild(execSeg);
 
         return pill;
@@ -1720,7 +2064,8 @@
 
       function renderTopTelemetry() {
         if (state.atespace) {
-          el.atespaceLabel.textContent = `atespace: ${state.atespace} · model: ${state.modelName || "default"}`;
+          const tplPart = state.actorTemplate ? ` · template: ${state.actorTemplate}` : "";
+          el.atespaceLabel.textContent = `atespace: ${state.atespace}${tplPart} · model: ${state.modelName || "default"}`;
         }
         el.sidebarIdlePolicy.textContent = `idle: ${Math.round(state.idleTimeoutSeconds)}s`;
 
@@ -1847,6 +2192,323 @@
         el.btnSend.disabled = state.sending;
       }
 
+      function isTranscriptNearBottom() {
+        const gap = el.transcript.scrollHeight - el.transcript.scrollTop - el.transcript.clientHeight;
+        return gap < 120;
+      }
+
+      function scrollTranscriptToBottom(force = false) {
+        if (force || isTranscriptNearBottom()) {
+          el.transcript.scrollTop = el.transcript.scrollHeight;
+        }
+      }
+
+      function makeToolCard(toolEv, { isLive = false } = {}) {
+        const status = toolEv.is_error || toolEv.status === "error"
+          ? "error"
+          : toolEv.status === "completed"
+            ? "completed"
+            : "running";
+
+        const card = document.createElement("div");
+        card.className = `tool-card tool-${status}`;
+
+        const icon = document.createElement("span");
+        icon.className = `tool-icon tool-icon-${status}`;
+        if (status === "running") {
+          const spinner = document.createElement("span");
+          spinner.className = "tool-spinner";
+          icon.appendChild(spinner);
+        } else if (status === "error") {
+          icon.textContent = "X";
+          icon.title = "Tool failed";
+        } else {
+          icon.textContent = "OK";
+          icon.title = "Tool completed";
+        }
+        card.appendChild(icon);
+
+        const badge = document.createElement("span");
+        badge.className = "tool-badge";
+        badge.textContent = toolEv.tool || "tool";
+        card.appendChild(badge);
+
+        const lbl = document.createElement("span");
+        lbl.className = "tool-label";
+        lbl.textContent = toolEv.label || (status === "running" ? "running..." : "completed");
+        if (toolEv.label) lbl.title = toolEv.label;
+        card.appendChild(lbl);
+
+        const dur = document.createElement("span");
+        dur.className = "tool-duration";
+        if (typeof toolEv.duration_ms === "number" && Number.isFinite(toolEv.duration_ms)) {
+          dur.textContent = formatLatency(toolEv.duration_ms);
+        } else if (status === "running" && isLive && typeof toolEv.startedAt === "number") {
+          dur.textContent = `${((Date.now() - toolEv.startedAt) / 1000).toFixed(1)}s`;
+          dur.dataset.toolCallId = toolEv.toolCallId || "";
+        } else {
+          dur.textContent = status === "running" ? "..." : "";
+        }
+        card.appendChild(dur);
+
+        return card;
+      }
+
+      function makeToolsDetails(toolEvents) {
+        if (!Array.isArray(toolEvents) || toolEvents.length === 0) return null;
+        const details = document.createElement("details");
+        details.className = "tools-details";
+
+        const errCount = toolEvents.filter((t) => t && (t.is_error || t.status === "error")).length;
+        const summary = document.createElement("summary");
+        summary.className = "tools-summary";
+        const errPart = errCount > 0 ? `, ${errCount} error${errCount === 1 ? "" : "s"}` : "";
+        summary.textContent = `Tools used (${toolEvents.length}${errPart})`;
+        details.appendChild(summary);
+
+        const body = document.createElement("div");
+        body.className = "tools-details-body";
+        for (const ev of toolEvents) {
+          body.appendChild(makeToolCard(ev, { isLive: false }));
+        }
+        details.appendChild(body);
+        return details;
+      }
+
+      function makeSessionReadyCard(active) {
+        const card = document.createElement("div");
+        card.className = "ready-card";
+
+        const head = document.createElement("div");
+        head.className = "ready-card-head";
+
+        const titleGroup = document.createElement("div");
+        titleGroup.className = "ready-card-title-group";
+        const h2 = document.createElement("h2");
+        h2.className = "ready-card-title";
+        h2.textContent = active.actor_name;
+        titleGroup.appendChild(h2);
+
+        const shortState = formatStateLabel(active.state);
+        const stateBadge = makeStateBadge(active.state);
+        if (shortState === "SUSPENDED") {
+          stateBadge.title = "Provisioned directly from golden snapshot (0 vCPU/RAM)";
+        }
+        titleGroup.appendChild(stateBadge);
+        head.appendChild(titleGroup);
+
+        const prov = state.sessionProvisioning[active.id] || active.provisioning || null;
+        if (prov && typeof prov.create_actor_ms === "number") {
+          const hasEgress = typeof prov.apply_egress_policy_ms === "number";
+          const totalProvMs = prov.create_actor_ms + (hasEgress ? prov.apply_egress_policy_ms : 0);
+          const provPill = document.createElement("span");
+          provPill.className = "ready-prov-pill";
+          provPill.textContent = hasEgress
+            ? `Created in ${formatLatency(totalProvMs)} (actor: ${formatLatency(prov.create_actor_ms)}, egress: ${formatLatency(prov.apply_egress_policy_ms)})`
+            : `Created in ${formatLatency(totalProvMs)}`;
+          head.appendChild(provPill);
+        }
+        card.appendChild(head);
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "ready-card-meta";
+        const tplName = (prov && prov.actor_template) || state.actorTemplate || "default";
+        const mdlName = (prov && prov.model_name) || state.modelName || "default";
+        const idleSec = Math.round(state.idleTimeoutSeconds);
+
+        const metaItems = [
+          ["Template", tplName],
+          ["Model", mdlName],
+          ["State", shortState === "SUSPENDED" ? "SUSPENDED (golden snapshot)" : shortState],
+        ];
+        for (const [k, v] of metaItems) {
+          const chip = document.createElement("span");
+          chip.className = "ready-meta-chip";
+          chip.appendChild(document.createTextNode(`${k}: `));
+          const strong = document.createElement("strong");
+          strong.textContent = v;
+          chip.appendChild(strong);
+          metaRow.appendChild(chip);
+        }
+        card.appendChild(metaRow);
+
+        const stepsWrap = document.createElement("div");
+        stepsWrap.className = "lifecycle-steps";
+        const steps = [
+          [
+            "1",
+            "Ready in SUSPENDED (0 vCPU/RAM)",
+            "Provisioned from a golden gVisor snapshot. Switching sessions loads history from SQLite in <1ms without waking the actor.",
+          ],
+          [
+            "2",
+            "First turn wakes & streams live",
+            "Sending a prompt restores the actor from MEMORY and streams LLM tokens plus live tool activity in real time.",
+          ],
+          [
+            "3",
+            `Auto-suspends after ${idleSec}s idle`,
+            "Checkpoints /workspace and conversation state back to MEMORY while releasing cluster compute.",
+          ],
+        ];
+        for (const [num, title, desc] of steps) {
+          const stepEl = document.createElement("div");
+          stepEl.className = "lifecycle-step";
+
+          const stepHead = document.createElement("div");
+          stepHead.className = "lifecycle-step-head";
+          const numEl = document.createElement("span");
+          numEl.className = "lifecycle-step-num";
+          numEl.textContent = num;
+          const titleEl = document.createElement("span");
+          titleEl.className = "lifecycle-step-title";
+          titleEl.textContent = title;
+          stepHead.appendChild(numEl);
+          stepHead.appendChild(titleEl);
+          stepEl.appendChild(stepHead);
+
+          const descEl = document.createElement("div");
+          descEl.className = "lifecycle-step-desc";
+          descEl.textContent = desc;
+          stepEl.appendChild(descEl);
+          stepsWrap.appendChild(stepEl);
+        }
+        card.appendChild(stepsWrap);
+
+        return card;
+      }
+
+      function renderLiveTools(liveTurn) {
+        if (!liveTurn || !liveTurn.dom || !liveTurn.dom.toolsWrap) return;
+        const wrap = liveTurn.dom.toolsWrap;
+        wrap.replaceChildren();
+        for (const t of liveTurn.tools) {
+          wrap.appendChild(makeToolCard(t, { isLive: true }));
+        }
+      }
+
+      function renderLiveContent(liveTurn) {
+        if (!liveTurn || !liveTurn.dom || !liveTurn.dom.contentWrap) return;
+        const wrap = liveTurn.dom.contentWrap;
+        wrap.replaceChildren();
+        if (liveTurn.text) {
+          const mdEl = renderMarkdownToElement(liveTurn.text);
+          const cursor = document.createElement("span");
+          cursor.className = "stream-cursor";
+          const lastChild = mdEl.lastElementChild;
+          if (lastChild && lastChild.tagName === "P") {
+            lastChild.appendChild(cursor);
+          } else {
+            mdEl.appendChild(cursor);
+          }
+          wrap.appendChild(mdEl);
+        }
+      }
+
+      function scheduleLiveContentRender(liveTurn) {
+        if (!liveTurn || liveTurn.renderScheduled) return;
+        liveTurn.renderScheduled = true;
+        window.requestAnimationFrame(() => {
+          liveTurn.renderScheduled = false;
+          if (state.liveTurn !== liveTurn) return;
+          const shouldScroll = isTranscriptNearBottom();
+          renderLiveContent(liveTurn);
+          if (shouldScroll) {
+            el.transcript.scrollTop = el.transcript.scrollHeight;
+          }
+        });
+      }
+
+      function updateLiveStatusDom(liveTurn) {
+        if (!liveTurn || !liveTurn.dom) return;
+        if (liveTurn.dom.statusDot) {
+          liveTurn.dom.statusDot.className = `live-pulse-dot phase-${liveTurn.phase || "running"}`;
+        }
+        if (liveTurn.dom.statusText) {
+          liveTurn.dom.statusText.textContent = liveTurn.statusText || "Running agent turn...";
+        }
+        if (liveTurn.dom.statusTimer) {
+          const sec = ((Date.now() - liveTurn.startedAt) / 1000).toFixed(1);
+          liveTurn.dom.statusTimer.textContent = `${sec}s`;
+        }
+      }
+
+      function tickLiveTimers() {
+        const liveTurn = state.liveTurn;
+        if (!liveTurn) return;
+        const sec = ((Date.now() - liveTurn.startedAt) / 1000).toFixed(1);
+        el.inflightIndicator.textContent = `${liveTurn.statusText || "Running agent turn..."} (${sec}s)`;
+        if (liveTurn.dom && liveTurn.dom.statusTimer) {
+          liveTurn.dom.statusTimer.textContent = `${sec}s`;
+        }
+        if (liveTurn.dom && liveTurn.dom.toolsWrap) {
+          const runningDurEls = liveTurn.dom.toolsWrap.querySelectorAll(".tool-duration[data-tool-call-id]");
+          for (const node of runningDurEls) {
+            const cid = node.dataset.toolCallId;
+            const found = liveTurn.tools.find((t) => t.toolCallId === cid && t.status === "running");
+            if (found && typeof found.startedAt === "number") {
+              node.textContent = `${((Date.now() - found.startedAt) / 1000).toFixed(1)}s`;
+            }
+          }
+        }
+      }
+
+      function makeLiveTurnRow(liveTurn) {
+        const row = document.createElement("div");
+        row.className = "message-row assistant";
+
+        const bubble = document.createElement("div");
+        bubble.className = "message-bubble live-bubble";
+
+        const statusBar = document.createElement("div");
+        statusBar.className = "live-status-bar";
+
+        const statusLeft = document.createElement("div");
+        statusLeft.className = "live-status-left";
+        const statusDot = document.createElement("span");
+        statusDot.className = `live-pulse-dot phase-${liveTurn.phase || "running"}`;
+        const statusText = document.createElement("span");
+        statusText.className = "live-status-text";
+        statusText.textContent = liveTurn.statusText || "Running agent turn...";
+        statusLeft.appendChild(statusDot);
+        statusLeft.appendChild(statusText);
+
+        const statusTimer = document.createElement("span");
+        statusTimer.className = "live-status-timer";
+        statusTimer.textContent = `${((Date.now() - liveTurn.startedAt) / 1000).toFixed(1)}s`;
+
+        statusBar.appendChild(statusLeft);
+        statusBar.appendChild(statusTimer);
+        bubble.appendChild(statusBar);
+
+        const toolsWrap = document.createElement("div");
+        toolsWrap.className = "tool-timeline";
+        bubble.appendChild(toolsWrap);
+
+        const contentWrap = document.createElement("div");
+        bubble.appendChild(contentWrap);
+
+        row.appendChild(bubble);
+
+        const meta = document.createElement("div");
+        meta.className = "message-meta";
+        const roleSpan = document.createElement("span");
+        roleSpan.textContent = "Agent (live)";
+        meta.appendChild(roleSpan);
+        if (liveTurn.wokeActor) {
+          const wake = document.createElement("span");
+          wake.className = "wake-badge";
+          wake.textContent = "Waking from MEMORY snapshot";
+          meta.appendChild(wake);
+        }
+        row.appendChild(meta);
+
+        liveTurn.dom = { row, statusDot, statusText, statusTimer, toolsWrap, contentWrap };
+        renderLiveTools(liveTurn);
+        renderLiveContent(liveTurn);
+        return row;
+      }
+
       function renderTranscript() {
         el.transcript.replaceChildren();
         const active = getActiveSession();
@@ -1858,24 +2520,16 @@
           h2.textContent = "Interactive Sandbox Agent with Zero-Wake History";
           const p = document.createElement("p");
           p.textContent =
-            "Create a session to provision a gVisor Hermes sandbox actor. Browsing transcripts reads directly from SQLite in <1ms without waking suspended actors; sending a turn lazily resumes from its MEMORY snapshot.";
+            "Create a session to provision a gVisor sandbox actor. Browsing transcripts reads directly from SQLite in <1ms without waking suspended actors; sending a turn lazily resumes from its MEMORY snapshot.";
           box.appendChild(h2);
           box.appendChild(p);
           el.transcript.appendChild(box);
           return;
         }
 
-        if (state.activeMessages.length === 0) {
-          const box = document.createElement("div");
-          box.className = "empty-state";
-          const h2 = document.createElement("h2");
-          h2.textContent = `${active.actor_name} is ready (${formatStateLabel(active.state)})`;
-          const p = document.createElement("p");
-          p.textContent =
-            "Pick one of the starter prompts below or type your own message. Turn 1 wakes the sandbox from its golden MEMORY snapshot; after idle timeout or Suspend Actor Now, Turn 2 resumes with /workspace intact and warm KV cache.";
-          box.appendChild(h2);
-          box.appendChild(p);
-          el.transcript.appendChild(box);
+        const hasLiveForActive = Boolean(state.liveTurn && state.liveTurn.sessionId === active.id);
+        if (state.activeMessages.length === 0 && !hasLiveForActive) {
+          el.transcript.appendChild(makeSessionReadyCard(active));
           return;
         }
 
@@ -1888,6 +2542,10 @@
           if (msg.role === "user") {
             bubble.textContent = msg.content;
           } else {
+            const toolsEl = makeToolsDetails(msg.trace && msg.trace.tool_events);
+            if (toolsEl) {
+              bubble.appendChild(toolsEl);
+            }
             bubble.appendChild(renderMarkdownToElement(msg.content));
           }
           row.appendChild(bubble);
@@ -1895,7 +2553,7 @@
           const meta = document.createElement("div");
           meta.className = "message-meta";
           const roleSpan = document.createElement("span");
-          roleSpan.textContent = msg.role === "user" ? "You" : "Hermes Agent";
+          roleSpan.textContent = msg.role === "user" ? "You" : "Agent";
           meta.appendChild(roleSpan);
 
           if (msg.role === "assistant") {
@@ -1918,7 +2576,11 @@
           el.transcript.appendChild(row);
         }
 
-        el.transcript.scrollTop = el.transcript.scrollHeight;
+        if (hasLiveForActive) {
+          el.transcript.appendChild(makeLiveTurnRow(state.liveTurn));
+        }
+
+        scrollTranscriptToBottom(true);
       }
 
       async function apiFetch(url, options) {
@@ -1941,6 +2603,7 @@
           const data = await apiFetch("/api/sessions");
           state.sessions = data.sessions || [];
           state.atespace = data.atespace || state.atespace;
+          state.actorTemplate = data.actor_template || state.actorTemplate;
           state.modelName = data.model_name || state.modelName;
           if (data.idle_timeout_seconds) {
             state.idleTimeoutSeconds = data.idle_timeout_seconds;
@@ -2014,6 +2677,15 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({}),
           });
+          if (sess.provisioning) {
+            state.sessionProvisioning[sess.id] = sess.provisioning;
+            if (sess.provisioning.actor_template) {
+              state.actorTemplate = sess.provisioning.actor_template;
+            }
+            if (sess.provisioning.model_name) {
+              state.modelName = sess.provisioning.model_name;
+            }
+          }
           state.sessions.unshift(sess);
           if (state.activeView !== "chat") setActiveView("chat");
           await selectSession(sess.id);
@@ -2030,6 +2702,7 @@
           await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
             method: "DELETE",
           });
+          delete state.sessionProvisioning[sessionId];
           state.sessions = state.sessions.filter((s) => s.id !== sessionId);
           if (state.activeSessionId === sessionId) {
             state.activeSessionId = null;
@@ -2466,6 +3139,10 @@
         if (sending) {
           state.sendStartedAt = Date.now();
           const updateElapsed = () => {
+            if (state.liveTurn) {
+              tickLiveTimers();
+              return;
+            }
             const sec = ((Date.now() - state.sendStartedAt) / 1000).toFixed(1);
             el.inflightIndicator.textContent = `Running agent turn... ${sec}s`;
           };
@@ -2480,6 +3157,84 @@
         }
       }
 
+      async function parseSSEStream(resp, onEvent) {
+        if (!resp.body || typeof resp.body.getReader !== "function") {
+          const text = await resp.text();
+          const blocks = text.split(/\r?\n\r?\n/);
+          for (const block of blocks) {
+            dispatchSSEBlock(block, onEvent);
+          }
+          return;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parts = buf.split(/\r?\n\r?\n/);
+          buf = parts.pop() || "";
+          for (const block of parts) {
+            dispatchSSEBlock(block, onEvent);
+          }
+        }
+        buf += decoder.decode();
+        if (buf.trim()) {
+          dispatchSSEBlock(buf, onEvent);
+        }
+      }
+
+      function dispatchSSEBlock(block, onEvent) {
+        if (!block || !block.trim()) return;
+        const lines = block.split(/\r?\n/);
+        let eventName = "message";
+        const dataLines = [];
+        for (const line of lines) {
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim() || "message";
+          } else if (line.startsWith("data:")) {
+            let val = line.slice(5);
+            if (val.startsWith(" ")) val = val.slice(1);
+            dataLines.push(val);
+          }
+        }
+        if (dataLines.length === 0) return;
+        const rawData = dataLines.join("\n");
+        let parsed = null;
+        try {
+          parsed = JSON.parse(rawData);
+        } catch (_err) {
+          parsed = { raw: rawData };
+        }
+        onEvent(eventName, parsed);
+      }
+
+      function applyTurnDonePayload(targetSessionId, data) {
+        state.liveTurn = null;
+        if (data.session) {
+          const idx = state.sessions.findIndex((s) => s.id === data.session.id);
+          if (idx >= 0) {
+            state.sessions[idx] = { ...state.sessions[idx], ...data.session };
+          }
+        }
+        if (state.activeSessionId === targetSessionId) {
+          state.activeMessages = state.activeMessages.filter((m) => m.id !== -1);
+          if (data.user_message) state.activeMessages.push(data.user_message);
+          if (data.assistant_message) {
+            if (data.trace && !data.assistant_message.trace) {
+              data.assistant_message.trace = data.trace;
+            }
+            state.activeMessages.push(data.assistant_message);
+          }
+          renderTranscript();
+        }
+        renderSidebar();
+        renderSessionHeader();
+        renderTopTelemetry();
+      }
+
       async function sendPrompt(overrideText) {
         clearError();
         if (!state.activeSessionId) {
@@ -2490,10 +3245,15 @@
         if (!content || state.sending) return;
 
         const targetSessionId = state.activeSessionId;
+        const activeSess = getActiveSession();
+        const isSuspended =
+          !activeSess ||
+          formatStateLabel(activeSess.state) === "SUSPENDED" ||
+          formatStateLabel(activeSess.state) === "SUSPENDING";
         el.promptInput.value = "";
         el.pillZeroWake.classList.add("pill-hidden");
 
-        // Optimistically display the user turn while the actor wakes / executes.
+        // Optimistically display the user turn and live streaming assistant card.
         const tempMsg = {
           id: -1,
           session_id: targetSessionId,
@@ -2502,48 +3262,146 @@
           latency_ms: 0,
           woke_actor: 0,
         };
+        const liveTurn = {
+          sessionId: targetSessionId,
+          startedAt: Date.now(),
+          phase: isSuspended ? "waking" : "running",
+          statusText: isSuspended
+            ? "Waking actor from MEMORY snapshot..."
+            : "Sending prompt to actor...",
+          workerPod: "",
+          node: "",
+          wokeActor: isSuspended,
+          tools: [],
+          text: "",
+          renderScheduled: false,
+          dom: null,
+        };
         state.activeMessages.push(tempMsg);
+        state.liveTurn = liveTurn;
         renderTranscript();
         setSendingState(true);
 
         try {
-          const data = await apiFetch(
+          const resp = await fetch(
             `/api/sessions/${encodeURIComponent(targetSessionId)}/messages`,
             {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "text/event-stream",
+              },
               body: JSON.stringify({
                 content,
                 inference_objective: el.tierSelect.value,
               }),
             }
           );
-          if (data.session) {
-            const idx = state.sessions.findIndex((s) => s.id === data.session.id);
-            if (idx >= 0) {
-              state.sessions[idx] = { ...state.sessions[idx], ...data.session };
+
+          if (!resp.ok) {
+            let errData = null;
+            try {
+              errData = await resp.json();
+            } catch (_err) {
+              errData = null;
             }
+            const detail = errData && (errData.error || errData.detail);
+            throw new Error(detail || `HTTP ${resp.status}`);
           }
-          if (state.activeSessionId === targetSessionId) {
-            state.activeMessages = state.activeMessages.filter((m) => m.id !== -1);
-            if (data.user_message) state.activeMessages.push(data.user_message);
-            if (data.assistant_message) {
-              if (data.trace && !data.assistant_message.trace) {
-                data.assistant_message.trace = data.trace;
+
+          const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+          if (!contentType.includes("text/event-stream")) {
+            const data = await resp.json();
+            applyTurnDonePayload(targetSessionId, data);
+            return;
+          }
+
+          let streamError = null;
+          let completedPayload = null;
+
+          await parseSSEStream(resp, (eventName, ev) => {
+            if (!ev || typeof ev !== "object") return;
+            if (eventName === "turn.started") {
+              liveTurn.wokeActor = Boolean(ev.woke_actor);
+              if (ev.session) {
+                const idx = state.sessions.findIndex((s) => s.id === ev.session.id);
+                if (idx >= 0) {
+                  state.sessions[idx] = { ...state.sessions[idx], ...ev.session };
+                }
+                renderSidebar();
+                renderSessionHeader();
+                renderTopTelemetry();
               }
-              state.activeMessages.push(data.assistant_message);
+              return;
             }
-            renderTranscript();
+            if (eventName === "turn.status") {
+              if (ev.phase) liveTurn.phase = ev.phase;
+              if (ev.message) liveTurn.statusText = ev.message;
+              if (ev.worker_pod) liveTurn.workerPod = ev.worker_pod;
+              if (ev.node) liveTurn.node = ev.node;
+              updateLiveStatusDom(liveTurn);
+              return;
+            }
+            if (eventName === "tool.progress") {
+              const cid = ev.toolCallId || `tool-${liveTurn.tools.length + 1}`;
+              const existing = liveTurn.tools.find((t) => t.toolCallId === cid);
+              if (existing) {
+                if (ev.label) existing.label = ev.label;
+                if (ev.status) existing.status = ev.status;
+                if (typeof ev.duration_ms === "number") existing.duration_ms = ev.duration_ms;
+                if (ev.is_error !== undefined) existing.is_error = Boolean(ev.is_error);
+              } else {
+                liveTurn.tools.push({
+                  toolCallId: cid,
+                  tool: ev.tool || "tool",
+                  label: ev.label || "",
+                  status: ev.status || "running",
+                  duration_ms: typeof ev.duration_ms === "number" ? ev.duration_ms : null,
+                  is_error: Boolean(ev.is_error),
+                  startedAt: Date.now(),
+                });
+              }
+              const shouldScroll = isTranscriptNearBottom();
+              renderLiveTools(liveTurn);
+              if (shouldScroll) scrollTranscriptToBottom(true);
+              return;
+            }
+            if (eventName === "assistant.delta") {
+              if (typeof ev.delta === "string" && ev.delta) {
+                liveTurn.text += ev.delta;
+                scheduleLiveContentRender(liveTurn);
+              }
+              return;
+            }
+            if (eventName === "turn.done") {
+              completedPayload = ev;
+              return;
+            }
+            if (eventName === "turn.error") {
+              const detail = ev.detail ? `: ${ev.detail}` : "";
+              streamError = new Error(`${ev.error || "Actor turn failed"}${detail}`);
+            }
+          });
+
+          if (streamError) {
+            throw streamError;
           }
-          renderSidebar();
-          renderSessionHeader();
-          renderTopTelemetry();
+          if (completedPayload) {
+            applyTurnDonePayload(targetSessionId, completedPayload);
+          } else {
+            state.liveTurn = null;
+            if (state.activeSessionId === targetSessionId) {
+              await selectSession(targetSessionId, { preserveError: true });
+            }
+          }
         } catch (err) {
+          state.liveTurn = null;
           showError(`Turn failed: ${err.message}`);
           if (state.activeSessionId === targetSessionId) {
             await selectSession(targetSessionId, { preserveError: true });
           }
         } finally {
+          state.liveTurn = null;
           setSendingState(false);
           pollAll();
         }
@@ -2569,6 +3427,8 @@
           const data = await apiFetch("/api/telemetry");
           state.telemetry = data;
           if (data.atespace) state.atespace = data.atespace;
+          if (data.actor_template) state.actorTemplate = data.actor_template;
+          if (data.model_name) state.modelName = data.model_name;
           if (data.idle_timeout_seconds) state.idleTimeoutSeconds = data.idle_timeout_seconds;
           if (Array.isArray(data.sessions)) {
             state.sessions = data.sessions;
