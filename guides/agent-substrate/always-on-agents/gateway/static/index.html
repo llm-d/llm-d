@@ -3141,7 +3141,7 @@
                 : "";
             detail.textContent = `Resume ${formatLatency(t.actor_resume_ms)} | llm-d ${formatLatency(t.inference_ms)}${callsStr} | Hermes ${formatLatency(t.actor_exec_ms)}`;
           } else {
-            detail.textContent = "Breakdown N/A (actor omitted X-Hermes-Turn-Trace)";
+            detail.textContent = "Breakdown N/A (actor omitted X-Agent-Turn-Trace)";
           }
           row.appendChild(detail);
 

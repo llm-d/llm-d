@@ -136,6 +136,10 @@ spec:
               value: "${MODEL_NAME}"
             - name: INFERENCE_OBJECTIVE
               value: "premium-traffic"
+            # Outbound session header forwarded to actors and llm-d Router.
+            # Set to "X-Hermes-Session-Id" for Hermes-specific deployments.
+            - name: SESSION_ID_HEADER
+              value: "X-Session-Id"
             - name: IDLE_TIMEOUT_SECONDS
               value: "60"
             - name: LLMD_NAMESPACE

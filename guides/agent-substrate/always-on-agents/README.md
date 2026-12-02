@@ -38,8 +38,8 @@ Any in-actor agent harness (Hermes Agent, OpenCode, OpenClaw, Claude Code, ADK, 
 
 1. **Turn endpoint (`:80 POST /v1/chat/completions`)**: Accept OpenAI-compatible chat completion requests on port `80`, authenticated with `Authorization: Bearer <API_SERVER_KEY>`, and expose `GET /healthz`.
 2. **Readiness probe (`:8081 GET /ready`)**: Return HTTP `200` on port `8081` only after the in-actor runtime finishes startup and warm-up so Agent Substrate's `wakeupProbe` and golden-snapshot capture succeed deterministically.
-3. **Session header propagation**: Forward `X-Hermes-Session-Id` and `x-llm-d-inference-objective` onto every outbound request to `MODEL_BASE_URL` so `llm-d`'s `agent-identity` plugin, `session-affinity-scorer`, and Flow Control keep each session bound to its warm model server replica.
-4. **Optional turn trace (`X-Hermes-Turn-Trace`)**: Return the `X-Hermes-Turn-Trace` JSON response header with `inference_ms`, `actor_exec_ms`, and per-LLM-call routing metadata to populate the 3-way latency breakdown and routing trace table. If a harness omits this header, the Dashboard continues to work and displays `N/A` for trace breakdown fields.
+3. **Session header propagation**: Forward `X-Session-Id` (the default `SESSION_ID_HEADER` sent by `session-gateway`; set `SESSION_ID_HEADER: "X-Hermes-Session-Id"` for Hermes-specific deployments) and `x-llm-d-inference-objective` onto every outbound request to `MODEL_BASE_URL` so `llm-d`'s `agent-identity` plugin (`x-session-id` and `x-hermes-session-id`), `session-affinity-scorer`, and Flow Control keep each session bound to its warm model server replica.
+4. **Optional turn trace and tool progress (`X-Agent-Turn-Trace` / `agent.turn.trace` / `agent.tool.progress`)**: Return the `X-Agent-Turn-Trace` JSON response header (or an `event: agent.turn.trace` SSE frame before `data: [DONE]` on streaming turns) with `inference_ms`, `actor_exec_ms`, and per-LLM-call routing metadata to populate the 3-way latency breakdown and routing trace table, and emit `event: agent.tool.progress` SSE frames (Hermes Agent's native `hermes.tool.progress` is also accepted) for live tool pills. If a harness omits trace data, the Dashboard continues to work and displays `N/A` for trace breakdown fields.
 
 ## Architecture
 
@@ -57,7 +57,7 @@ flowchart LR
 
   Browser <-->|"HTTP JSON (zero-wake GET)"| GW
   GW -->|"create, suspend, delete,<br/>egress-policy (SA token)"| ATEAPI
-  GW <-->|"POST /v1/chat/completions<br/>X-Hermes-Session-Id"| Router
+  GW <-->|"POST /v1/chat/completions<br/>X-Session-Id"| Router
   Router <-->|"implicit ResumeActor"| Actor
   Actor -->|"outbound egress"| Egress
   Egress -->|"HTTP :80 + session header"| LLMD
@@ -81,13 +81,14 @@ Four architectural properties work together across every session:
    passthrough on port `443` to public GitHub and Go module mirrors.
 3. **Dual-plane latency breakdown**: Each completed turn decomposes end-to-end latency into three parts:
    `total_ms = actor_resume_ms + inference_ms + actor_exec_ms`. The actor reports `inference_ms`,
-   `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Hermes-Turn-Trace` (via
-   [`../actors/hermes/sitecustomize.py`](../actors/hermes/sitecustomize.py) with `HERMES_TURN_TRACE=1`, or via
-   [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) loopback `:8082`), while `session-gateway`
+   `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Agent-Turn-Trace` (or `event: agent.turn.trace`
+   on SSE streams, via [`../actors/hermes/sitecustomize.py`](../actors/hermes/sitecustomize.py) with
+   `AGENT_TURN_TRACE=1`, or via [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) loopback
+   `:8082`), while `session-gateway`
    computes `actor_resume_ms` by subtracting in-actor execution time from total gateway round-trip time.
    Pairing actor control-plane state with scraped `vLLM` `:8000/metrics` exposes both sandbox and inference
    behavior in one dashboard.
-4. **Prefix-cache affinity across suspend and resume**: Every turn propagates `X-Hermes-Session-Id` with `x-llm-d-inference-objective: premium-traffic` from `session-gateway` through the actor to `llm-d-router`. When a sandbox wakes after suspension, `session-affinity-scorer` steers the request back to the `vLLM` replica holding that session's resident HBM or offloaded Host-DRAM KV blocks.
+4. **Prefix-cache affinity across suspend and resume**: Every turn propagates `X-Session-Id` (configurable via `SESSION_ID_HEADER`) with `x-llm-d-inference-objective: premium-traffic` from `session-gateway` through the actor to `llm-d-router`. When a sandbox wakes after suspension, `session-affinity-scorer` steers the request back to the `vLLM` replica holding that session's resident HBM or offloaded Host-DRAM KV blocks.
 
 ## Prerequisites
 
@@ -119,7 +120,7 @@ Both harnesses share the same
 
 #### Option A: Hermes Agent (`ACTOR_TEMPLATE=hermes-interactive`)
 
-Build the `dev` target of the shared [`../actors/hermes/Dockerfile`](../actors/hermes/Dockerfile), which layers `git`, `curl`, `ripgrep`, Go, and `/workspace` onto the base Hermes runtime and enables opt-in `X-Hermes-Turn-Trace` capture via [`../actors/hermes/sitecustomize.py`](../actors/hermes/sitecustomize.py):
+Build the `dev` target of the shared [`../actors/hermes/Dockerfile`](../actors/hermes/Dockerfile), which layers `git`, `curl`, `ripgrep`, Go, and `/workspace` onto the base Hermes runtime and enables opt-in `X-Agent-Turn-Trace` / `agent.turn.trace` capture via [`../actors/hermes/sitecustomize.py`](../actors/hermes/sitecustomize.py):
 
 ```bash
 export ACTOR_TEMPLATE=hermes-interactive
@@ -195,7 +196,7 @@ bindings:
 EOF
 ```
 
-Register `${ACTOR_TEMPLATE}` (`hermes-interactive` or `opencode-interactive`) from the shared [`../manifests/hermes-template.yaml.tmpl`](../manifests/hermes-template.yaml.tmpl) with `SNAPSHOT_FIDELITY_MEMORY` and `2 vCPU` / `4 GiB` limits, then wait for Agent Substrate to capture its pre-warmed golden snapshot. Both harnesses read `API_SERVER_KEY`, `MODEL_BASE_URL`, `MODEL_NAME`, `MAX_TOKENS`, and `CONTEXT_LENGTH`, while `HERMES_TOOLSETS`, `HERMES_CWD`, and `HERMES_TURN_TRACE` configure Hermes and are safely ignored by OpenCode:
+Register `${ACTOR_TEMPLATE}` (`hermes-interactive` or `opencode-interactive`) from the shared [`../manifests/hermes-template.yaml.tmpl`](../manifests/hermes-template.yaml.tmpl) with `SNAPSHOT_FIDELITY_MEMORY` and `2 vCPU` / `4 GiB` limits, then wait for Agent Substrate to capture its pre-warmed golden snapshot. Both harnesses read `API_SERVER_KEY`, `MODEL_BASE_URL`, `MODEL_NAME`, `MAX_TOKENS`, `CONTEXT_LENGTH`, and `AGENT_TURN_TRACE`, while `HERMES_TOOLSETS` and `HERMES_CWD` configure Hermes and are safely ignored by OpenCode:
 
 ```bash
 HERMES_API_KEY=$(kubectl get secret hermes-api-key -n ${NAMESPACE} -o jsonpath='{.data.HERMES_API_KEY}' | base64 -d)
@@ -208,10 +209,10 @@ MAX_TOKENS=4096 \
 CONTEXT_LENGTH=65536 \
 HERMES_TOOLSETS='[terminal, file]' \
 HERMES_CWD=/workspace \
-HERMES_TURN_TRACE=1 \
+AGENT_TURN_TRACE=1 \
 ACTOR_CPU_MILLICORES=2000 \
 ACTOR_MEM_BYTES=4294967296 \
-  envsubst '${ATESPACE} ${ACTOR_TEMPLATE} ${WORKLOAD_LABEL} ${HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME} ${MAX_TOKENS} ${CONTEXT_LENGTH} ${HERMES_TOOLSETS} ${HERMES_CWD} ${HERMES_TURN_TRACE} ${ACTOR_CPU_MILLICORES} ${ACTOR_MEM_BYTES}' \
+  envsubst '${ATESPACE} ${ACTOR_TEMPLATE} ${WORKLOAD_LABEL} ${HERMES_IMAGE} ${HERMES_API_KEY} ${LLMD_BASE_URL} ${MODEL_NAME} ${MAX_TOKENS} ${CONTEXT_LENGTH} ${HERMES_TOOLSETS} ${HERMES_CWD} ${AGENT_TURN_TRACE} ${ACTOR_CPU_MILLICORES} ${ACTOR_MEM_BYTES}' \
   < guides/agent-substrate/manifests/hermes-template.yaml.tmpl \
   | kubectl ate create actor-template -f -
 unset HERMES_API_KEY
@@ -319,7 +320,7 @@ Run through the full create, suspend, zero-wake reload, warm resume, and delete 
    ```
 
 3. **Reload history with zero wake**: Refresh the browser tab or re-open the suspended session from the sidebar. The UI loads the transcript and benchmark table from `session-gateway`'s SQLite PVC (`Zero-Wake History: 0ms`), and `kubectl ate get actors -a ${INTERACTIVE_ATESPACE}` continues to show `ACTOR_STATE_SUSPENDED`.
-4. **Warm resume with a follow-up turn**: Click **2. Follow-up (Warm Resume)** (or ask the agent to inspect a benchmark file already in `/workspace/llm-d-router`). `atenet-router` restores the actor from its `MEMORY` snapshot without re-cloning the repository, and `llm-d`'s `session-affinity-scorer` routes `X-Hermes-Session-Id` back to the `vLLM` replica holding the session's cached KV blocks. Switch to the **Dashboard** tab to inspect the stacked latency bar, HBM prefix-cache hit rate, Host-DRAM KV offload counters, and outbound routing trace.
+4. **Warm resume with a follow-up turn**: Click **2. Follow-up (Warm Resume)** (or ask the agent to inspect a benchmark file already in `/workspace/llm-d-router`). `atenet-router` restores the actor from its `MEMORY` snapshot without re-cloning the repository, and `llm-d`'s `session-affinity-scorer` routes `X-Session-Id` (or `X-Hermes-Session-Id`) back to the `vLLM` replica holding the session's cached KV blocks. Switch to the **Dashboard** tab to inspect the stacked latency bar, HBM prefix-cache hit rate, Host-DRAM KV offload counters, and outbound routing trace.
 5. **Delete a session**: Click **Delete** on a session card in the left sidebar, then click **Confirm?**. `session-gateway` deletes the actor's `EgressPolicy`, deletes the Agent Substrate actor, and removes the session transcript and trace records from SQLite. Deletion is blocked while a turn or lifecycle operation is in flight.
 
 ## Cleanup

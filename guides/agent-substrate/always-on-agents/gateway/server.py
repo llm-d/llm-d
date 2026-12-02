@@ -10,7 +10,8 @@ Architecture (Dual-Plane Zero-Wake Design):
   - Data Plane (`POST /api/sessions/{id}/messages` -> `atenet-router` mTLS):
     Forwards user turns over SPIFFE mTLS (`credential-bundle.pem` +
     `router-ca.pem`) with `ate-target-actor`, `Authorization: Bearer`,
-    `X-Hermes-Session-Id`, and `x-llm-d-inference-objective`. Agent Substrate
+    `SESSION_ID_HEADER` (default `X-Session-Id`), and
+    `x-llm-d-inference-objective`. Agent Substrate
     lazily resumes the actor from its MEMORY snapshot on the first turn after
     suspension, and `IdleSuspender` re-suspends idle actors once `inflight == 0`
     for `IDLE_TIMEOUT_SECONDS`.
@@ -114,6 +115,7 @@ class GatewayConfig:
     hermes_api_key: str = ""
     model_name: str = "Qwen/Qwen3-32B"
     inference_objective: str = "premium-traffic"
+    session_id_header: str = "X-Session-Id"
     idle_timeout_seconds: float = 60.0
     idle_poll_interval_seconds: float = 5.0
     router_timeout_seconds: float = 600.0
@@ -152,6 +154,10 @@ class GatewayConfig:
         if not _HEADER_TOKEN_RE.fullmatch(self.inference_objective):
             raise GatewayValidationError(
                 f"Invalid INFERENCE_OBJECTIVE: {self.inference_objective!r}"
+            )
+        if not _HEADER_TOKEN_RE.fullmatch(self.session_id_header) or ":" in self.session_id_header:
+            raise GatewayValidationError(
+                f"Invalid SESSION_ID_HEADER: {self.session_id_header!r}"
             )
         if self.idle_timeout_seconds <= 0:
             raise GatewayValidationError("IDLE_TIMEOUT_SECONDS must be > 0")
@@ -257,6 +263,8 @@ class GatewayConfig:
             or "Qwen/Qwen3-32B",
             inference_objective=src.get("INFERENCE_OBJECTIVE", "premium-traffic").strip()
             or "premium-traffic",
+            session_id_header=src.get("SESSION_ID_HEADER", "X-Session-Id").strip()
+            or "X-Session-Id",
             idle_timeout_seconds=_parse_float("IDLE_TIMEOUT_SECONDS", 60.0),
             idle_poll_interval_seconds=_parse_float("IDLE_POLL_INTERVAL_SECONDS", 5.0),
             router_timeout_seconds=_parse_float("ROUTER_TIMEOUT_SECONDS", 600.0),
@@ -708,7 +716,7 @@ def _coerce_optional_str(val: Any, *, max_len: int = 256) -> str | None:
 def parse_turn_trace_header(
     raw_header: str | None, *, max_bytes: int = _MAX_TURN_TRACE_BYTES
 ) -> dict[str, Any] | None:
-    """Parse and validate `X-Hermes-Turn-Trace` JSON header or SSE payload; returns None if absent/invalid."""
+    """Parse and validate `X-Agent-Turn-Trace` JSON header or SSE payload; returns None if absent/invalid."""
     if raw_header is None:
         return None
     stripped = raw_header.strip()
@@ -720,7 +728,7 @@ def parse_turn_trace_header(
     try:
         parsed = json.loads(stripped)
     except ValueError:
-        LOGGER.warning("Ignoring malformed X-Hermes-Turn-Trace header")
+        LOGGER.warning("Ignoring malformed X-Agent-Turn-Trace header")
         return None
     if not isinstance(parsed, dict):
         return None
@@ -2906,7 +2914,7 @@ class SessionGateway:
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {api_key}",
                     "ate-target-actor": f"{self.config.atespace}/{actor_name}",
-                    "X-Hermes-Session-Id": session_id,
+                    self.config.session_id_header: session_id,
                     "x-llm-d-inference-objective": objective,
                 }
                 req_body = {
@@ -2933,7 +2941,7 @@ class SessionGateway:
                         timeout=timeout,
                     ) as resp:
                         resp_status = resp.status
-                        raw_trace_header = resp.headers.get("X-Hermes-Turn-Trace")
+                        raw_trace_header = resp.headers.get("X-Agent-Turn-Trace")
                         raw_reply = await resp.text()
                     # Envoy ext_proc RequestHeaders returns HTTP 504 with an empty body
                     # before forwarding to the actor if a cold worker node takes >10s
@@ -3196,7 +3204,7 @@ class SessionGateway:
                 "Accept": "text/event-stream",
                 "Authorization": f"Bearer {api_key}",
                 "ate-target-actor": f"{self.config.atespace}/{actor_name}",
-                "X-Hermes-Session-Id": session_id,
+                self.config.session_id_header: session_id,
                 "x-llm-d-inference-objective": objective,
             }
             req_body = {
@@ -3226,12 +3234,12 @@ class SessionGateway:
                 if evt_name == "error":
                     err_msg, err_detail = _extract_upstream_sse_error(data_str)
                     raise _UpstreamStreamError(err_msg, detail=err_detail)
-                if evt_name == "hermes.turn.trace":
+                if evt_name == "agent.turn.trace":
                     parsed_trace = parse_turn_trace_header(
                         data_str, max_bytes=_MAX_TURN_TRACE_BYTES
                     )
                     return False
-                if evt_name == "hermes.tool.progress":
+                if evt_name in ("agent.tool.progress", "hermes.tool.progress"):
                     try:
                         raw_ev = json.loads(data_str)
                     except ValueError:
@@ -3430,7 +3438,7 @@ class SessionGateway:
                         raw_reply = await resp.text()
                         reply_text_fallback = extract_assistant_reply(raw_reply)
                         parsed_trace = parse_turn_trace_header(
-                            resp.headers.get("X-Hermes-Turn-Trace")
+                            resp.headers.get("X-Agent-Turn-Trace")
                         )
                         if reply_text_fallback:
                             reply_parts.append(reply_text_fallback)
@@ -3476,7 +3484,7 @@ class SessionGateway:
                                     break
                         if parsed_trace is None:
                             parsed_trace = parse_turn_trace_header(
-                                resp.headers.get("X-Hermes-Turn-Trace")
+                                resp.headers.get("X-Agent-Turn-Trace")
                             )
                 break
 
