@@ -662,7 +662,8 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             req1["headers"]["ate-target-actor"],
             f"agent-hermes-interactive/{actor}",
         )
-        self.assertEqual(req1["headers"]["x-hermes-session-id"], sid)
+        self.assertEqual(req1["headers"]["x-session-id"], sid)
+        self.assertNotIn("x-hermes-session-id", req1["headers"])
         self.assertEqual(
             req1["headers"]["x-llm-d-inference-objective"], "premium-traffic"
         )
@@ -1082,7 +1083,7 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ],
         }
         self.router.next_response_headers = {
-            "X-Hermes-Turn-Trace": json.dumps(trace_header_a)
+            "X-Agent-Turn-Trace": json.dumps(trace_header_a)
         }
         r_a = await self.client.post(
             f"/api/sessions/{sid_a}/messages",
@@ -1142,7 +1143,7 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ],
         }
         self.router.next_response_headers = {
-            "X-Hermes-Turn-Trace": json.dumps(trace_header_b)
+            "X-Agent-Turn-Trace": json.dumps(trace_header_b)
         }
         r_b = await self.client.post(
             f"/api/sessions/{sid_b}/messages",
@@ -1194,7 +1195,7 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         sess = await (await self.client.post("/api/sessions", json={})).json()
         sid = sess["id"]
 
-        # Legacy actor image omits X-Hermes-Turn-Trace completely.
+        # Legacy actor image omits X-Agent-Turn-Trace completely.
         self.router.next_response_headers = {}
         r = await self.client.post(
             f"/api/sessions/{sid}/messages",
@@ -1322,11 +1323,11 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.router.sse_chunk_delay_seconds = 0.015
         self.router.sse_chunks = [
             b': keepalive\n\n',
-            b'event: hermes.tool.progress\ndata: {"tool":"terminal","label":"go test -bench=.","toolCallId":"call_1","status":"running"}\n\n',
-            b'event: hermes.tool.progress\ndata: {"tool":"terminal","toolCallId":"call_1","status":"completed"}\n\n',
+            b'event: agent.tool.progress\ndata: {"tool":"terminal","label":"go test -bench=.","toolCallId":"call_1","status":"running"}\n\n',
+            b'event: agent.tool.progress\ndata: {"tool":"terminal","toolCallId":"call_1","status":"completed"}\n\n',
             b'data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hello "}}]}\n\n',
             b'data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"world!"}}]}\n\n',
-            f"event: hermes.turn.trace\ndata: {json.dumps(trace_payload)}\n\n".encode("utf-8"),
+            f"event: agent.turn.trace\ndata: {json.dumps(trace_payload)}\n\n".encode("utf-8"),
             b"data: [DONE]\n\n",
         ]
 
@@ -1440,7 +1441,7 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.router.sse_chunks = None
         self.router.reply_text = "Buffered JSON reply"
         self.router.next_response_headers = {
-            "X-Hermes-Turn-Trace": json.dumps(
+            "X-Agent-Turn-Trace": json.dumps(
                 {
                     "turn_server_ms": 15.0,
                     "inference_ms": 10.0,
@@ -1463,6 +1464,90 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1][0], "turn.done")
         self.assertEqual(events[-1][1]["assistant_message"]["content"], "Buffered JSON reply")
         self.assertEqual(events[-1][1]["trace"]["inference_ms"], 10.0)
+
+    async def test_sse_streaming_accepts_hermes_native_tool_progress_frames(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        self.router.sse_chunks = [
+            b'event: hermes.tool.progress\ndata: {"tool":"terminal","label":"git status","toolCallId":"hc_1","status":"running"}\n\n',
+            b'event: hermes.tool.progress\ndata: {"tool":"terminal","toolCallId":"hc_1","status":"completed"}\n\n',
+            b'data: {"choices":[{"delta":{"content":"Clean tree"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+        resp = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Check git status"},
+        )
+        self.assertEqual(resp.status, 200)
+        events = self._parse_sse_events(await resp.text())
+        tool_evs = [ev for name, ev in events if name == "tool.progress"]
+        self.assertEqual(len(tool_evs), 2)
+        self.assertEqual(tool_evs[0]["status"], "running")
+        self.assertEqual(tool_evs[0]["label"], "git status")
+        self.assertEqual(tool_evs[1]["status"], "completed")
+        self.assertEqual(tool_evs[1]["label"], "git status")
+
+    async def test_custom_session_id_header_and_boundary_validation(self) -> None:
+        # Default from_env uses X-Session-Id.
+        default_cfg = gw.GatewayConfig.from_env({})
+        self.assertEqual(default_cfg.session_id_header, "X-Session-Id")
+
+        # Custom SESSION_ID_HEADER=X-Hermes-Session-Id is accepted and forwarded.
+        custom_cfg = gw.GatewayConfig.from_env({"SESSION_ID_HEADER": "X-Hermes-Session-Id"})
+        self.assertEqual(custom_cfg.session_id_header, "X-Hermes-Session-Id")
+
+        # Invalid SESSION_ID_HEADER values fail boundary validation.
+        for bad in ("", "   ", "X-Bad Header", "X-Bad\r\nHeader", "X-Bad:Colon"):
+            with self.assertRaises(gw.GatewayValidationError):
+                gw.GatewayConfig(session_id_header=bad)
+
+        # Configure gateway with X-Hermes-Session-Id and verify both JSON and SSE turns.
+        self.gateway.config = gw.GatewayConfig(
+            port=self.config.port,
+            host=self.config.host,
+            db_path=self.config.db_path,
+            atenet_addr=self.config.atenet_addr,
+            atespace=self.config.atespace,
+            actor_template=self.config.actor_template,
+            egress_policy_path=self.config.egress_policy_path,
+            hermes_api_key=self.config.hermes_api_key,
+            model_name=self.config.model_name,
+            inference_objective=self.config.inference_objective,
+            session_id_header="X-Hermes-Session-Id",
+            idle_timeout_seconds=self.config.idle_timeout_seconds,
+            idle_poll_interval_seconds=self.config.idle_poll_interval_seconds,
+            router_timeout_seconds=self.config.router_timeout_seconds,
+            wake_retry_attempts=self.config.wake_retry_attempts,
+            wake_retry_delay_seconds=self.config.wake_retry_delay_seconds,
+            vllm_metrics_urls=self.config.vllm_metrics_urls,
+        )
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+
+        r_json = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "JSON turn with custom session header"},
+        )
+        self.assertEqual(r_json.status, 200)
+        json_req = self.router.requests[-1]
+        self.assertEqual(json_req["headers"]["x-hermes-session-id"], sid)
+        self.assertNotIn("x-session-id", json_req["headers"])
+
+        self.router.sse_chunks = [
+            b'data: {"choices":[{"delta":{"content":"Streamed"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+        r_sse = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "SSE turn with custom session header"},
+        )
+        self.assertEqual(r_sse.status, 200)
+        await r_sse.text()
+        sse_req = self.router.requests[-1]
+        self.assertEqual(sse_req["headers"]["x-hermes-session-id"], sid)
+        self.assertNotIn("x-session-id", sse_req["headers"])
 
     async def test_sse_streaming_error_and_disconnect_release_inflight(self) -> None:
         sess = await (await self.client.post("/api/sessions", json={})).json()
