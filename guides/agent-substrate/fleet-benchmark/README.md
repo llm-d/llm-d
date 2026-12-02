@@ -12,7 +12,11 @@ This sub-guide runs the 1,000-agent wake-storm and Host-DRAM KV offload scale be
 3. **1,000-agent wake-storm hotspots**: Scraped Prometheus queue gauges lag behind millisecond-scale bursts. Without real-time in-flight prompt token accounting, a sudden 1,000-agent wake storm piles onto a single replica with a warm system prompt and blows up Time to First Token (TTFT).
 4. **Cross-tier head-of-line blocking**: Background batch swarms and runaway tool loops flood model server queues, starving latency-sensitive interactive sessions.
 
-This benchmark deploys a dense pool of 1,080 gVisor workers, builds the lean `--target base` image from [`../actors/hermes/`](../actors/hermes/), creates 1,000 air-gapped Hermes Agent sandboxes, drives multi-turn teach and recall bursts across all three `InferenceObjective` priority tiers using [`hermes_fleet_driver.py`](./hermes_fleet_driver.py), suspends and wakes the entire fleet from `SNAPSHOT_FIDELITY_MEMORY` checkpoints, and measures the routing effect against a random-routing baseline.
+This benchmark deploys a dense pool of 1,080 gVisor workers, builds the lean `--target base` image from
+[`../actors/hermes/`](../actors/hermes/), creates 1,000 egress-restricted Hermes Agent sandboxes, drives
+multi-turn teach and recall bursts across all three `InferenceObjective` priority tiers using
+[`hermes_fleet_driver.py`](./hermes_fleet_driver.py), suspends and wakes the entire fleet from
+`SNAPSHOT_FIDELITY_MEMORY` checkpoints, and measures the routing effect against a random-routing baseline.
 
 ### Reference Benchmark Highlights
 
@@ -179,7 +183,7 @@ HERMES_API_KEY="${HERMES_API_KEY}" \
 unset HERMES_API_KEY
 ```
 
-### 4. Wait for the Golden Snapshot, Create 1,000 Actors, and Apply Air-Gapped Egress Policies
+### 4. Wait for the Golden Snapshot, Create 1,000 Actors, and Apply Egress Policies
 
 **Always wait for the golden snapshot before creating or waking the 1,000 actors.** Substrate boots one seed sandbox, runs [`warmup.py`](../actors/hermes/warmup.py) (3 synthetic warmup turns answered in-process by [`sitecustomize.py`](../actors/hermes/sitecustomize.py)), and snapshots the warm Python + SQLite state once `:8081/ready` returns `200`. If the warm-up fails, the container exits instead of reporting ready and the loop below prints the build error:
 
@@ -210,7 +214,11 @@ seq -f "agent-%04g" 1 ${HERMES_AGENTS} \
 echo "actors: $(kubectl ate get actors -a ${ATESPACE} 2>/dev/null | grep -c 'agent-') / ${HERMES_AGENTS}"
 ```
 
-Give every agent the air-gapped `EgressPolicy` ([`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl)) that allows the `llm-d` Router host (`LLMD_HOST`, the host in `MODEL_BASE_URL`) and nothing else:
+Apply the shared default-deny `EgressPolicy`
+([`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl)) to every agent
+so each sandbox can reach the `llm-d` Router host (`LLMD_HOST`, the host in `MODEL_BASE_URL`) and the
+allowlisted read-only public HTTPS hosts (drop the `tlsPassthrough` block if you want a strictly air-gapped
+router-only policy):
 
 ```bash
 HERMES_EGRESS_POLICY=$(mktemp)
