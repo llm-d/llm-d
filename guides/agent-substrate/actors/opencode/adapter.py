@@ -5,23 +5,24 @@ Implements the exact same Agent Substrate interactive actor contract as
 `actors/hermes/`:
   1. Port 80 (`POST /v1/chat/completions`, `GET /healthz`):
      - Validates `Authorization: Bearer <API_SERVER_KEY>` (constant-time).
-     - Maps `X-Hermes-Session-Id` -> OpenCode session ID (persisted atomically
-       in `/data/opencode-sessions.json`).
+     - Maps `X-Session-Id` (or `X-Hermes-Session-Id` fallback) -> OpenCode
+       session ID (persisted atomically in `/data/opencode-sessions.json`).
      - Executes turns against local `opencode serve` (`127.0.0.1:4096`) under a
        per-actor lock so trace attribution is deterministic.
      - For non-streaming requests (`stream` false/omitted), returns an OpenAI
-       `chat.completion` JSON response with the `X-Hermes-Turn-Trace` header
+       `chat.completion` JSON response with the `X-Agent-Turn-Trace` header
        (`<= 6144` bytes, exact schema expected by `session-gateway`).
      - For streaming requests (`"stream": true`), subscribes to OpenCode's
        `GET /event` SSE bus before launching `POST /session/{id}/message` and
        streams OpenAI `chat.completion.chunk` text deltas,
-       `event: hermes.tool.progress` lifecycle frames, periodic `: keepalive`
-       comments, `event: hermes.turn.trace` (when `HERMES_TURN_TRACE=1`,
+       `event: agent.tool.progress` lifecycle frames, periodic `: keepalive`
+       comments, `event: agent.turn.trace` (when `AGENT_TURN_TRACE=1`,
        bounded to `<= 64 KiB`), and `data: [DONE]`.
   2. Loopback port 8082 (`127.0.0.1:8082`):
      - Proxies OpenCode's outbound OpenAI calls (`/v1/...`) to `MODEL_BASE_URL`
        (preserving SSE streaming and buffered JSON transparently).
-     - Injects `X-Hermes-Session-Id` and `x-llm-d-inference-objective`.
+     - Injects `X-Session-Id` (and `X-Hermes-Session-Id` when provided) plus
+       `x-llm-d-inference-objective`.
      - Records per-call wall-clock latency, routed endpoint headers, finish
        reason, and token usage onto the active turn trace.
   3. Port 8081 (`GET /ready`):
@@ -56,6 +57,7 @@ LOGGER = logging.getLogger("opencode-adapter")
 
 _SAFE_HEADER_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _FORWARDED_HEADERS = (
+    ("x-session-id", "X-Session-Id"),
     ("x-hermes-session-id", "X-Hermes-Session-Id"),
     ("x-llm-d-inference-objective", "x-llm-d-inference-objective"),
 )
@@ -410,8 +412,8 @@ def _apply_completion_payload(entry: dict[str, Any], parsed: dict[str, Any]) -> 
 
 
 def turn_trace_enabled() -> bool:
-    """Return True when `HERMES_TURN_TRACE` opts into streaming turn traces."""
-    return (os.environ.get("HERMES_TURN_TRACE") or "").strip().lower() in (
+    """Return True when `AGENT_TURN_TRACE` opts into streaming turn traces."""
+    return (os.environ.get("AGENT_TURN_TRACE") or "").strip().lower() in (
         "1",
         "true",
         "yes",
@@ -435,7 +437,7 @@ def serialize_turn_trace(
     turn_server_ms: float,
     max_bytes: int = _MAX_TRACE_HEADER_BYTES,
 ) -> str:
-    """Serialize `X-Hermes-Turn-Trace` matching `actors/hermes/sitecustomize.py`."""
+    """Serialize `X-Agent-Turn-Trace` matching `actors/hermes/sitecustomize.py`."""
     snapshot = list(calls)
     inference_ms = round(
         sum(float(c.get("duration_ms") or 0.0) for c in snapshot), 2
@@ -769,7 +771,7 @@ class OpenCodeEventTranslator:
                 ts.started_mono = now_mono
                 return [
                     _format_sse_event(
-                        "hermes.tool.progress",
+                        "agent.tool.progress",
                         {
                             "tool": tool_name,
                             "label": label,
@@ -782,7 +784,7 @@ class OpenCodeEventTranslator:
                 ts.label = label
                 return [
                     _format_sse_event(
-                        "hermes.tool.progress",
+                        "agent.tool.progress",
                         {
                             "tool": tool_name,
                             "label": label,
@@ -805,7 +807,7 @@ class OpenCodeEventTranslator:
             is_error = status == "error"
             return [
                 _format_sse_event(
-                    "hermes.tool.progress",
+                    "agent.tool.progress",
                     {
                         "tool": tool_name,
                         "label": effective_label,
@@ -908,7 +910,7 @@ class SSETraceTap:
 
 
 class SessionMapStore:
-    """Atomic JSON file mapping `X-Hermes-Session-Id` -> OpenCode session ID."""
+    """Atomic JSON file mapping `X-Session-Id` / `X-Hermes-Session-Id` -> OpenCode session ID."""
 
     def __init__(self, path: str) -> None:
         self._path = pathlib.Path(path)
@@ -1091,7 +1093,11 @@ class OpenCodeActorAdapter:
             )
 
         turn_headers = sanitize_turn_headers(request.headers)
-        session_key = turn_headers.get("x-hermes-session-id") or "default"
+        session_key = (
+            turn_headers.get("x-session-id")
+            or turn_headers.get("x-hermes-session-id")
+            or "default"
+        )
 
         if payload.get("stream") is True:
             return await self._handle_streaming_chat_completions(
@@ -1199,7 +1205,7 @@ class OpenCodeActorAdapter:
                 return web.json_response(
                     completion,
                     status=200,
-                    headers={"X-Hermes-Turn-Trace": trace_header},
+                    headers={"X-Agent-Turn-Trace": trace_header},
                 )
             except asyncio.TimeoutError:
                 LOGGER.error("OpenCode turn timed out for session %s", session_key)
@@ -1538,7 +1544,7 @@ class OpenCodeActorAdapter:
                         max_bytes=_MAX_TRACE_SSE_BYTES,
                     )
                     await stream_resp.write(
-                        b"event: hermes.turn.trace\ndata: "
+                        b"event: agent.turn.trace\ndata: "
                         + encoded_trace.encode("utf-8")
                         + b"\n\n"
                     )
@@ -1648,8 +1654,10 @@ class OpenCodeActorAdapter:
             outbound_headers[k] = v
         outbound_headers["Accept-Encoding"] = "identity"
 
-        # Inject active turn routing headers (`X-Hermes-Session-Id`, `x-llm-d-inference-objective`).
+        # Inject active turn routing headers (`X-Session-Id`, optional `X-Hermes-Session-Id`, `x-llm-d-inference-objective`).
         active_headers = dict(self._active_turn_headers)
+        if "x-session-id" not in active_headers and "x-hermes-session-id" in active_headers:
+            active_headers["x-session-id"] = active_headers["x-hermes-session-id"]
         existing_lower = {k.lower() for k in outbound_headers}
         for lower_name, canonical_name in _FORWARDED_HEADERS:
             val = active_headers.get(lower_name)

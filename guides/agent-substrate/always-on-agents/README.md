@@ -38,8 +38,18 @@ Any in-actor agent harness (Hermes Agent, OpenCode, OpenClaw, Claude Code, ADK, 
 
 1. **Turn endpoint (`:80 POST /v1/chat/completions`)**: Accept OpenAI-compatible chat completion requests on port `80`, authenticated with `Authorization: Bearer <API_SERVER_KEY>`, and expose `GET /healthz`.
 2. **Readiness probe (`:8081 GET /ready`)**: Return HTTP `200` on port `8081` only after the in-actor runtime finishes startup and warm-up so Agent Substrate's `wakeupProbe` and golden-snapshot capture succeed deterministically.
-3. **Session header propagation**: Forward `X-Session-Id` (the default `SESSION_ID_HEADER` sent by `session-gateway`; set `SESSION_ID_HEADER: "X-Hermes-Session-Id"` for Hermes-specific deployments) and `x-llm-d-inference-objective` onto every outbound request to `MODEL_BASE_URL` so `llm-d`'s `agent-identity` plugin (`x-session-id` and `x-hermes-session-id`), `session-affinity-scorer`, and Flow Control keep each session bound to its warm model server replica.
-4. **Optional turn trace and tool progress (`X-Agent-Turn-Trace` / `agent.turn.trace` / `agent.tool.progress`)**: Return the `X-Agent-Turn-Trace` JSON response header (or an `event: agent.turn.trace` SSE frame before `data: [DONE]` on streaming turns) with `inference_ms`, `actor_exec_ms`, and per-LLM-call routing metadata to populate the 3-way latency breakdown and routing trace table, and emit `event: agent.tool.progress` SSE frames (Hermes Agent's native `hermes.tool.progress` is also accepted) for live tool pills. If a harness omits trace data, the Dashboard continues to work and displays `N/A` for trace breakdown fields.
+3. **Session header propagation**: Forward `X-Session-Id` (the default `SESSION_ID_HEADER` sent by
+   `session-gateway`; set `SESSION_ID_HEADER: "X-Hermes-Session-Id"` for Hermes-specific deployments) and
+   `x-llm-d-inference-objective` onto every outbound request to `MODEL_BASE_URL` so `llm-d`'s `agent-identity`
+   plugin (`x-session-id` and `x-hermes-session-id`), `session-affinity-scorer`, and Flow Control keep each
+   session bound to its warm model server replica.
+4. **Optional turn trace and tool progress (`X-Agent-Turn-Trace` / `agent.turn.trace` /
+   `agent.tool.progress`)**: Return the `X-Agent-Turn-Trace` JSON response header (or an
+   `event: agent.turn.trace` SSE frame before `data: [DONE]` on streaming turns) with `inference_ms`,
+   `actor_exec_ms`, and per-LLM-call routing metadata to populate the 3-way latency breakdown and routing trace
+   table, and emit `event: agent.tool.progress` SSE frames (Hermes Agent's native `hermes.tool.progress` is
+   also accepted) for live tool pills. If a harness omits trace data, the Dashboard continues to work and
+   displays `N/A` for trace breakdown fields.
 
 ## Architecture
 
@@ -140,8 +150,8 @@ Build [`../actors/opencode/Dockerfile`](../actors/opencode/Dockerfile) directly 
 [`../actors/opencode/entrypoint.sh`](../actors/opencode/entrypoint.sh) renders
 [`../actors/opencode/opencode.json.tmpl`](../actors/opencode/opencode.json.tmpl), starts `opencode serve` on
 `127.0.0.1:4096`, and launches [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) to serve `:80`
-and `:8081` while proxying outbound `llm-d` traffic over loopback `:8082` with `X-Hermes-Session-Id` and
-`X-Hermes-Turn-Trace`:
+and `:8081` while proxying outbound `llm-d` traffic over loopback `:8082` with `X-Session-Id`,
+`X-Agent-Turn-Trace` / `agent.turn.trace`, and `agent.tool.progress`:
 
 ```bash
 export ACTOR_TEMPLATE=opencode-interactive

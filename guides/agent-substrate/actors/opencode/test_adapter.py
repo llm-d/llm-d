@@ -28,18 +28,21 @@ class PureHelperTests(unittest.TestCase):
 
     def test_sanitize_turn_headers(self) -> None:
         headers = {
-            "X-Hermes-Session-Id": "sess-oc-1",
+            "X-Session-Id": "sess-oc-1",
+            "X-Hermes-Session-Id": "sess-hermes-1",
             "x-llm-d-inference-objective": "premium-traffic",
             "X-Other": "ignored",
         }
         self.assertEqual(
             adapter.sanitize_turn_headers(headers),
             {
-                "x-hermes-session-id": "sess-oc-1",
+                "x-session-id": "sess-oc-1",
+                "x-hermes-session-id": "sess-hermes-1",
                 "x-llm-d-inference-objective": "premium-traffic",
             },
         )
         bad = {
+            "X-Session-Id": "bad\r\nheader",
             "X-Hermes-Session-Id": "bad\r\nheader",
             "x-llm-d-inference-objective": "has spaces",
         }
@@ -372,7 +375,7 @@ class PureHelperTests(unittest.TestCase):
             now_mono=2.0,
         )
         self.assertEqual(len(f1), 1)
-        self.assertIn(b"event: hermes.tool.progress\n", f1[0])
+        self.assertIn(b"event: agent.tool.progress\n", f1[0])
         ev1 = json.loads(f1[0].decode("utf-8").split("data: ", 1)[1])
         self.assertEqual(ev1, {"tool": "bash", "label": "", "toolCallId": "call_1", "status": "running"})
 
@@ -860,7 +863,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
         headers = {
             "Authorization": "Bearer test-key-secret",
-            "X-Hermes-Session-Id": "sess-oc-1",
+            "X-Session-Id": "sess-oc-1",
             "x-llm-d-inference-objective": "premium-traffic",
         }
 
@@ -872,7 +875,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             json={"model": "Qwen/Qwen3-32B", "messages": [{"role": "user", "content": "ping"}]},
         ) as resp:
             self.assertEqual(resp.status, 200)
-            trace_raw = resp.headers.get("X-Hermes-Turn-Trace")
+            trace_raw = resp.headers.get("X-Agent-Turn-Trace")
             self.assertIsNotNone(trace_raw)
             self.assertLessEqual(len(trace_raw.encode("utf-8")), 6144)
             body = await resp.json()
@@ -890,7 +893,8 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["routed_endpoint"], "10.0.0.7:8000")
         self.assertEqual(call["finish_reason"], "stop")
         self.assertEqual(call["usage"]["cached_tokens"], 32)
-        self.assertEqual(self.observed_llmd_headers[0].get("X-Hermes-Session-Id"), "sess-oc-1")
+        self.assertEqual(self.observed_llmd_headers[0].get("X-Session-Id"), "sess-oc-1")
+        self.assertIsNone(self.observed_llmd_headers[0].get("X-Hermes-Session-Id"))
         self.assertEqual(
             self.observed_llmd_headers[0].get("x-llm-d-inference-objective"), "premium-traffic"
         )
@@ -913,13 +917,38 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             json={"model": "Qwen/Qwen3-32B", "messages": [{"role": "user", "content": "pong"}]},
         ) as resp:
             self.assertEqual(resp.status, 200)
-            trace2 = json.loads(resp.headers["X-Hermes-Turn-Trace"])
+            trace2 = json.loads(resp.headers["X-Agent-Turn-Trace"])
             body2 = await resp.json()
 
         self.assertEqual(len(self.created_oc_sessions), 1)
         self.assertEqual(body2["choices"][0]["message"]["content"], "Echo from ses_mock_1: pong")
         self.assertEqual(trace2["calls"][0]["routed_endpoint"], "vllm-decode-0")
         self.assertEqual(trace2["calls"][0]["usage"]["cached_tokens"], 16)
+
+    async def test_legacy_hermes_session_header_fallback_propagates_both(self) -> None:
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        self.stream_mode = False
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Hermes-Session-Id": "sess-fallback-hermes",
+                "x-llm-d-inference-objective": "premium-traffic",
+            },
+            json={"model": "Qwen/Qwen3-32B", "messages": [{"role": "user", "content": "hi"}]},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIsNotNone(resp.headers.get("X-Agent-Turn-Trace"))
+
+        self.assertEqual(
+            self.observed_llmd_headers[-1].get("X-Session-Id"), "sess-fallback-hermes"
+        )
+        self.assertEqual(
+            self.observed_llmd_headers[-1].get("X-Hermes-Session-Id"),
+            "sess-fallback-hermes",
+        )
+        persisted = json.loads(pathlib.Path(self.sessions_file).read_text(encoding="utf-8"))
+        self.assertIn("sess-fallback-hermes", persisted)
 
     async def test_opencode_info_error_fails_hard_502(self) -> None:
         self.oc_return_error = True
@@ -928,7 +957,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             url,
             headers={
                 "Authorization": "Bearer test-key-secret",
-                "X-Hermes-Session-Id": "sess-err-1",
+                "X-Session-Id": "sess-err-1",
             },
             json={"messages": [{"role": "user", "content": "fail"}]},
         ) as resp:
@@ -1218,11 +1247,11 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
         headers = {
             "Authorization": "Bearer test-key-secret",
-            "X-Hermes-Session-Id": "sess-stream-1",
+            "X-Session-Id": "sess-stream-1",
             "x-llm-d-inference-objective": "premium-traffic",
         }
 
-        with mock.patch.dict(os.environ, {"HERMES_TURN_TRACE": "1"}):
+        with mock.patch.dict(os.environ, {"AGENT_TURN_TRACE": "1"}):
             async with self.client.post(
                 url,
                 headers=headers,
@@ -1254,10 +1283,10 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(role_chunk["choices"][0]["delta"], {"role": "assistant"})
         self.assertIsNone(role_chunk["choices"][0]["finish_reason"])
 
-        # Last two frames are hermes.turn.trace followed immediately by [DONE].
+        # Last two frames are agent.turn.trace followed immediately by [DONE].
         self.assertEqual(frames[-1], (None, "[DONE]"))
         trace_evt, trace_data = frames[-2]
-        self.assertEqual(trace_evt, "hermes.turn.trace")
+        self.assertEqual(trace_evt, "agent.turn.trace")
         self.assertLessEqual(len(trace_data.encode("utf-8")), 65536)
         trace = json.loads(trace_data)
         self.assertEqual(trace["llm_call_count"], 1)
@@ -1270,7 +1299,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         tool_events = [
             json.loads(data)
             for evt, data in frames
-            if evt == "hermes.tool.progress"
+            if evt == "agent.tool.progress"
         ]
         self.assertEqual(len(tool_events), 5)
         self.assertEqual(
@@ -1363,12 +1392,12 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             {"type": "session.idle", "properties": {"sessionID": oc_id}},
         ]
         url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
-        with mock.patch.dict(os.environ, {"HERMES_TURN_TRACE": "0"}):
+        with mock.patch.dict(os.environ, {"AGENT_TURN_TRACE": "0"}):
             async with self.client.post(
                 url,
                 headers={
                     "Authorization": "Bearer test-key-secret",
-                    "X-Hermes-Session-Id": "sess-no-trace",
+                    "X-Session-Id": "sess-no-trace",
                 },
                 json={
                     "model": "Qwen/Qwen3-32B",
@@ -1380,7 +1409,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 raw = await resp.read()
 
         frames, _ = self._parse_sse_stream(raw)
-        self.assertFalse(any(evt == "hermes.turn.trace" for evt, _ in frames))
+        self.assertFalse(any(evt == "agent.turn.trace" for evt, _ in frames))
         self.assertEqual(frames[-1], (None, "[DONE]"))
         openai_chunks = [
             json.loads(data)
@@ -1402,7 +1431,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             url,
             headers={
                 "Authorization": "Bearer test-key-secret",
-                "X-Hermes-Session-Id": "sess-fallback-1",
+                "X-Session-Id": "sess-fallback-1",
             },
             json={
                 "model": "Qwen/Qwen3-32B",
@@ -1443,7 +1472,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             url,
             headers={
                 "Authorization": "Bearer test-key-secret",
-                "X-Hermes-Session-Id": "sess-keepalive-1",
+                "X-Session-Id": "sess-keepalive-1",
             },
             json={
                 "model": "Qwen/Qwen3-32B",
@@ -1457,13 +1486,13 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         _, comments = self._parse_sse_stream(raw)
         self.assertIn("keepalive", comments)
 
-        # Explicit stream: false stays plain JSON + X-Hermes-Turn-Trace header.
+        # Explicit stream: false stays plain JSON + X-Agent-Turn-Trace header.
         self.oc_message_delay_seconds = 0.0
         async with self.client.post(
             url,
             headers={
                 "Authorization": "Bearer test-key-secret",
-                "X-Hermes-Session-Id": "sess-keepalive-1",
+                "X-Session-Id": "sess-keepalive-1",
             },
             json={
                 "model": "Qwen/Qwen3-32B",
@@ -1473,7 +1502,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ) as resp:
             self.assertEqual(resp.status, 200)
             self.assertIn("application/json", resp.headers.get("Content-Type", ""))
-            self.assertIsNotNone(resp.headers.get("X-Hermes-Turn-Trace"))
+            self.assertIsNotNone(resp.headers.get("X-Agent-Turn-Trace"))
             body = await resp.json()
         self.assertEqual(body["object"], "chat.completion")
         self.assertEqual(
@@ -1486,7 +1515,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             url,
             headers={
                 "Authorization": "Bearer test-key-secret",
-                "X-Hermes-Session-Id": "sess-keepalive-1",
+                "X-Session-Id": "sess-keepalive-1",
             },
             json={
                 "model": "Qwen/Qwen3-32B",
@@ -1583,7 +1612,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             url,
             headers={
                 "Authorization": "Bearer test-key-secret",
-                "X-Hermes-Session-Id": "sess-keepalive-starve",
+                "X-Session-Id": "sess-keepalive-starve",
             },
             json={
                 "model": "Qwen/Qwen3-32B",
@@ -1599,7 +1628,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         tool_events = [
             json.loads(data)
             for evt, data in frames
-            if evt == "hermes.tool.progress"
+            if evt == "agent.tool.progress"
         ]
         # Only initial running + final completed emitted (12 intermediate updates suppressed).
         self.assertEqual(len(tool_events), 2)
@@ -1620,7 +1649,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
         headers = {
             "Authorization": "Bearer test-key-secret",
-            "X-Hermes-Session-Id": "sess-err-stream",
+            "X-Session-Id": "sess-err-stream",
         }
 
         # 1. Upstream OpenCode info.error emits SSE error frame + [DONE] even if earlier

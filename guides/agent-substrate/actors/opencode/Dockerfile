@@ -5,7 +5,8 @@
 # (port 80 `/v1/chat/completions`, port 8081 `/ready`) by fronting a local
 # `opencode serve` daemon (`127.0.0.1:4096`) and routing its outbound OpenAI
 # calls through an in-container loopback tracing proxy (`127.0.0.1:8082`) to
-# `MODEL_BASE_URL` with `X-Hermes-Session-Id` and `X-Hermes-Turn-Trace`.
+# `MODEL_BASE_URL` with `X-Session-Id`, `X-Agent-Turn-Trace`, `agent.turn.trace`,
+# and `agent.tool.progress`.
 #
 # Build directly from this directory:
 #   docker build --platform linux/amd64 \
