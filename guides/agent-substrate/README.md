@@ -88,9 +88,11 @@ Both sub-guides consume these shared directories and manifests under `guides/age
     through the ingress
     router](https://github.com/ai-on-gke/substrate-gke#reaching-actors-through-the-ingress-router).
   - **`ate-api-server` namespace label (`ate.dev/api-access=true`)**: Workloads in `${NAMESPACE}` that call `api.ate-system.svc:443` directly (such as `session-gateway`) require the namespace label `ate.dev/api-access=true` so the `ate-system` NetworkPolicy admits them:
+
     ```bash
     kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
     ```
+
   - **Private container registry pulls on GKE (`atelet` Artifact Registry reader)**: On GKE clusters with Workload Identity enabled, `atelet` pulls actor images as the `ate-system/atelet` Kubernetes ServiceAccount rather than the node's GCE ServiceAccount. If your container registry is private (for example, Google Artifact Registry), grant `roles/artifactregistry.reader` on the repository to `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/ate-system/sa/atelet`.
 
 ### Clone the Repository and Configure Environment
