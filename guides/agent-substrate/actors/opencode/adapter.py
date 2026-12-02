@@ -7,10 +7,17 @@ Implements the exact same Agent Substrate interactive actor contract as
      - Validates `Authorization: Bearer <API_SERVER_KEY>` (constant-time).
      - Maps `X-Hermes-Session-Id` -> OpenCode session ID (persisted atomically
        in `/data/opencode-sessions.json`).
-     - Executes turns synchronously against local `opencode serve` (`127.0.0.1:4096`)
-       under a per-actor lock so trace attribution is deterministic.
-     - Returns an OpenAI `chat.completion` response with the `X-Hermes-Turn-Trace`
-       JSON header (`<= 6144` bytes, exact schema expected by `session-gateway`).
+     - Executes turns against local `opencode serve` (`127.0.0.1:4096`) under a
+       per-actor lock so trace attribution is deterministic.
+     - For non-streaming requests (`stream` false/omitted), returns an OpenAI
+       `chat.completion` JSON response with the `X-Hermes-Turn-Trace` header
+       (`<= 6144` bytes, exact schema expected by `session-gateway`).
+     - For streaming requests (`"stream": true`), subscribes to OpenCode's
+       `GET /event` SSE bus before launching `POST /session/{id}/message` and
+       streams OpenAI `chat.completion.chunk` text deltas,
+       `event: hermes.tool.progress` lifecycle frames, periodic `: keepalive`
+       comments, `event: hermes.turn.trace` (when `HERMES_TURN_TRACE=1`,
+       bounded to `<= 64 KiB`), and `data: [DONE]`.
   2. Loopback port 8082 (`127.0.0.1:8082`):
      - Proxies OpenCode's outbound OpenAI calls (`/v1/...`) to `MODEL_BASE_URL`
        (preserving SSE streaming and buffered JSON transparently).
@@ -38,7 +45,7 @@ import signal
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Literal
 import urllib.parse
 import uuid
 
@@ -78,6 +85,11 @@ _HOP_BY_HOP_HEADERS = frozenset(
 _MAX_TRACE_CALLS = 32
 # Stay safely below aiohttp's 8190-byte default header limit and Envoy 8 KiB limits.
 _MAX_TRACE_HEADER_BYTES = 6144
+_MAX_TRACE_SSE_BYTES = 65536
+_MAX_TOOL_LABEL_CHARS = 160
+_EVENT_CONNECT_WAIT_SECONDS = 0.2
+_EVENT_DRAIN_SECONDS = 0.05
+_EVENT_EOF = object()
 _VLLM_MAX_TOKENS_OVERFLOW_RE = re.compile(
     r"maximum context length is (\d+) tokens and your request has (\d+) input tokens",
     re.IGNORECASE,
@@ -148,6 +160,7 @@ class AdapterConfig:
     turn_timeout_seconds: float = 600.0
     upstream_timeout_seconds: float = 600.0
     health_timeout_seconds: float = 2.0
+    sse_keepalive_seconds: float = 15.0
     disable_thinking_default: bool = True
 
     def __post_init__(self) -> None:
@@ -173,6 +186,7 @@ class AdapterConfig:
             ("TURN_TIMEOUT_SECONDS", self.turn_timeout_seconds),
             ("UPSTREAM_TIMEOUT_SECONDS", self.upstream_timeout_seconds),
             ("HEALTH_TIMEOUT_SECONDS", self.health_timeout_seconds),
+            ("SSE_KEEPALIVE_SECONDS", self.sse_keepalive_seconds),
         ):
             if not math.isfinite(val) or val <= 0:
                 raise AdapterConfigError(f"{label} must be > 0, got {val!r}")
@@ -222,6 +236,7 @@ class AdapterConfig:
             turn_timeout_seconds=_parse_float("TURN_TIMEOUT_SECONDS", 600.0),
             upstream_timeout_seconds=_parse_float("UPSTREAM_TIMEOUT_SECONDS", 600.0),
             health_timeout_seconds=_parse_float("HEALTH_TIMEOUT_SECONDS", 2.0),
+            sse_keepalive_seconds=_parse_float("SSE_KEEPALIVE_SECONDS", 15.0),
             disable_thinking_default=disable_thinking,
         )
 
@@ -394,10 +409,31 @@ def _apply_completion_payload(entry: dict[str, Any], parsed: dict[str, Any]) -> 
         }
 
 
+def turn_trace_enabled() -> bool:
+    """Return True when `HERMES_TURN_TRACE` opts into streaming turn traces."""
+    return (os.environ.get("HERMES_TURN_TRACE") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _coerce_finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        if math.isfinite(fval):
+            return fval
+    return None
+
+
 def serialize_turn_trace(
     calls: list[dict[str, Any]],
     *,
     turn_server_ms: float,
+    max_bytes: int = _MAX_TRACE_HEADER_BYTES,
 ) -> str:
     """Serialize `X-Hermes-Turn-Trace` matching `actors/hermes/sitecustomize.py`."""
     snapshot = list(calls)
@@ -413,7 +449,7 @@ def serialize_turn_trace(
         "calls": snapshot,
     }
     encoded = json.dumps(payload, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) <= _MAX_TRACE_HEADER_BYTES:
+    if len(encoded.encode("utf-8")) <= max_bytes:
         return encoded
 
     trimmed = list(snapshot)
@@ -422,12 +458,379 @@ def serialize_turn_trace(
         payload["calls"] = trimmed
         payload["truncated"] = True
         encoded = json.dumps(payload, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) <= _MAX_TRACE_HEADER_BYTES:
+        if len(encoded.encode("utf-8")) <= max_bytes:
             return encoded
 
     payload["calls"] = []
     payload["truncated"] = True
     return json.dumps(payload, separators=(",", ":"))
+
+
+def _format_openai_chunk(
+    *,
+    completion_id: str,
+    created: int,
+    model: str,
+    delta: dict[str, Any],
+    finish_reason: str | None,
+    usage: dict[str, int] | None = None,
+) -> bytes:
+    chunk: dict[str, Any] = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }
+        ],
+    }
+    if usage is not None:
+        chunk["usage"] = usage
+    return f"data: {json.dumps(chunk, separators=(',', ':'))}\n\n".encode("utf-8")
+
+
+def _format_sse_event(event_name: str, payload: dict[str, Any]) -> bytes:
+    encoded = json.dumps(payload, separators=(",", ":"))
+    return f"event: {event_name}\ndata: {encoded}\n\n".encode("utf-8")
+
+
+def _extract_tool_label(state: dict[str, Any]) -> str:
+    """Build a concise single-line tool progress label (<= 160 chars)."""
+    inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+    candidates = (
+        state.get("title"),
+        inp.get("command"),
+        inp.get("description"),
+        inp.get("filePath"),
+        inp.get("path"),
+    )
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        clean = " ".join(raw.split())
+        if not clean:
+            continue
+        if len(clean) > _MAX_TOOL_LABEL_CHARS:
+            return clean[: _MAX_TOOL_LABEL_CHARS - 3].rstrip() + "..."
+        return clean
+    return ""
+
+
+def _compute_tool_duration_ms(
+    state: dict[str, Any],
+    *,
+    started_mono: float | None,
+    now_mono: float,
+) -> float:
+    raw_time = state.get("time")
+    if isinstance(raw_time, dict):
+        start = _coerce_finite_float(raw_time.get("start"))
+        end = _coerce_finite_float(raw_time.get("end"))
+        if start is not None and end is not None and end >= start:
+            return round(end - start, 2)
+    if started_mono is not None:
+        return round(max(0.0, (now_mono - started_mono) * 1000.0), 2)
+    return 0.0
+
+
+def _extract_event_session_id(props: dict[str, Any]) -> str | None:
+    direct = props.get("sessionID")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    info = props.get("info")
+    if isinstance(info, dict):
+        sid = info.get("sessionID")
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()
+    part = props.get("part")
+    if isinstance(part, dict):
+        sid = part.get("sessionID")
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()
+    return None
+
+
+class _SSEEventParser:
+    """Incremental SSE frame parser decoding JSON objects from `GET /event`."""
+
+    _MAX_BUF_BYTES = 1024 * 1024
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._data_lines: list[str] = []
+
+    def feed(self, chunk: bytes) -> list[dict[str, Any]]:
+        if not chunk:
+            return []
+        self._buf.extend(chunk)
+        events: list[dict[str, Any]] = []
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl < 0:
+                if len(self._buf) > self._MAX_BUF_BYTES:
+                    self._buf.clear()
+                    self._data_lines.clear()
+                break
+            raw_line = bytes(self._buf[:nl])
+            del self._buf[: nl + 1]
+            if raw_line.endswith(b"\r"):
+                raw_line = raw_line[:-1]
+            line = raw_line.decode("utf-8", errors="replace")
+            if not line:
+                evt = self._flush_frame()
+                if evt is not None:
+                    events.append(evt)
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                val = line[5:]
+                if val.startswith(" "):
+                    val = val[1:]
+                self._data_lines.append(val)
+        return events
+
+    def flush(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if self._buf:
+            raw_line = bytes(self._buf).rstrip(b"\r")
+            self._buf.clear()
+            line = raw_line.decode("utf-8", errors="replace")
+            if line.startswith("data:"):
+                val = line[5:]
+                if val.startswith(" "):
+                    val = val[1:]
+                self._data_lines.append(val)
+        evt = self._flush_frame()
+        if evt is not None:
+            events.append(evt)
+        return events
+
+    def _flush_frame(self) -> dict[str, Any] | None:
+        if not self._data_lines:
+            return None
+        raw = "\n".join(self._data_lines).strip()
+        self._data_lines.clear()
+        if not raw or raw == "[DONE]":
+            return None
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        if "type" not in parsed and isinstance(parsed.get("payload"), dict):
+            inner = parsed["payload"]
+            if "type" in inner:
+                return inner
+        return parsed
+
+
+@dataclass
+class _ToolCallState:
+    phase: Literal["none", "running", "finished"] = "none"
+    label: str = ""
+    started_mono: float | None = None
+
+
+class OpenCodeEventTranslator:
+    """Pure state machine mapping OpenCode `GET /event` payloads to Hermes/OpenAI SSE frames."""
+
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        completion_id: str,
+        created: int,
+        model: str,
+    ) -> None:
+        self.session_id = session_id
+        self.completion_id = completion_id
+        self.created = created
+        self.model = model
+        self.assistant_message_ids: set[str] = set()
+        self.user_message_ids: set[str] = set()
+        self.part_types: dict[str, str] = {}
+        self.tool_states: dict[str, _ToolCallState] = {}
+        self.streamed_any_text: bool = False
+        self.saw_session_idle: bool = False
+
+    def format_text_chunk(self, text: str) -> bytes:
+        return _format_openai_chunk(
+            completion_id=self.completion_id,
+            created=self.created,
+            model=self.model,
+            delta={"content": text},
+            finish_reason=None,
+        )
+
+    def handle_event(self, event: dict[str, Any], *, now_mono: float) -> list[bytes]:
+        event_type = event.get("type")
+        props = event.get("properties")
+        if not isinstance(event_type, str) or not isinstance(props, dict):
+            return []
+
+        evt_session_id = _extract_event_session_id(props)
+        if evt_session_id != self.session_id:
+            return []
+
+        if event_type == "session.idle":
+            if self.assistant_message_ids or self.user_message_ids:
+                self.saw_session_idle = True
+            return []
+
+        if event_type == "session.status":
+            status = props.get("status")
+            if isinstance(status, dict):
+                status_type = status.get("type")
+                if status_type == "busy":
+                    self.saw_session_idle = False
+                elif status_type == "idle" and (
+                    self.assistant_message_ids or self.user_message_ids
+                ):
+                    self.saw_session_idle = True
+            return []
+
+        if event_type == "message.updated":
+            self.saw_session_idle = False
+            info = props.get("info")
+            if isinstance(info, dict):
+                msg_id = str(info.get("id") or "").strip()
+                role = str(info.get("role") or "").strip().lower()
+                if msg_id:
+                    if role == "assistant":
+                        self.assistant_message_ids.add(msg_id)
+                    elif role == "user":
+                        self.user_message_ids.add(msg_id)
+            return []
+
+        if event_type == "message.part.updated":
+            part = props.get("part")
+            if not isinstance(part, dict):
+                return []
+            part_id = str(part.get("id") or "").strip()
+            part_type = str(part.get("type") or "").strip()
+            msg_id = str(part.get("messageID") or "").strip()
+            if part_id and part_type:
+                self.part_types[part_id] = part_type
+            if msg_id and msg_id in self.user_message_ids:
+                return []
+            if part_type == "tool":
+                return self._handle_tool_part(part, now_mono=now_mono)
+            return []
+
+        if event_type == "message.part.delta":
+            msg_id = str(props.get("messageID") or "").strip()
+            if not msg_id or msg_id in self.user_message_ids:
+                return []
+            if msg_id not in self.assistant_message_ids:
+                return []
+            if props.get("field") != "text":
+                return []
+            part_id = str(props.get("partID") or "").strip()
+            part_type = self.part_types.get(part_id)
+            if part_type is not None and part_type != "text":
+                return []
+            delta = props.get("delta")
+            if not isinstance(delta, str) or not delta:
+                return []
+            self.streamed_any_text = True
+            return [self.format_text_chunk(delta)]
+
+        return []
+
+    def _handle_tool_part(
+        self, part: dict[str, Any], *, now_mono: float
+    ) -> list[bytes]:
+        tool_name = str(part.get("tool") or "").strip()[:64] or "tool"
+        call_id = str(part.get("callID") or part.get("id") or "").strip()[:128]
+        if not call_id:
+            call_id = f"tool-{len(self.tool_states) + 1}"
+
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        status = str(state.get("status") or "").strip().lower()
+        label = _extract_tool_label(state)
+
+        ts = self.tool_states.get(call_id)
+        if ts is None:
+            ts = _ToolCallState()
+            self.tool_states[call_id] = ts
+
+        if status in ("pending", "running"):
+            if ts.phase == "finished":
+                return []
+            if ts.phase == "none":
+                ts.phase = "running"
+                ts.label = label
+                ts.started_mono = now_mono
+                return [
+                    _format_sse_event(
+                        "hermes.tool.progress",
+                        {
+                            "tool": tool_name,
+                            "label": label,
+                            "toolCallId": call_id,
+                            "status": "running",
+                        },
+                    )
+                ]
+            if not ts.label and label:
+                ts.label = label
+                return [
+                    _format_sse_event(
+                        "hermes.tool.progress",
+                        {
+                            "tool": tool_name,
+                            "label": label,
+                            "toolCallId": call_id,
+                            "status": "running",
+                        },
+                    )
+                ]
+            return []
+
+        if status in ("completed", "error"):
+            if ts.phase == "finished":
+                return []
+            ts.phase = "finished"
+            effective_label = label or ts.label
+            ts.label = effective_label
+            duration_ms = _compute_tool_duration_ms(
+                state, started_mono=ts.started_mono, now_mono=now_mono
+            )
+            is_error = status == "error"
+            return [
+                _format_sse_event(
+                    "hermes.tool.progress",
+                    {
+                        "tool": tool_name,
+                        "label": effective_label,
+                        "toolCallId": call_id,
+                        "status": "error" if is_error else "completed",
+                        "duration_ms": duration_ms,
+                        "is_error": is_error,
+                    },
+                )
+            ]
+
+        return []
+
+
+async def _stop_task(task: asyncio.Task[Any] | None) -> None:
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        LOGGER.debug("Background streaming task ended with error", exc_info=True)
 
 
 def _aggregate_completion_usage(calls: list[dict[str, Any]]) -> dict[str, int] | None:
@@ -664,7 +1067,7 @@ class OpenCodeActorAdapter:
         self.sessions.put(session_key, oc_id)
         return oc_id
 
-    async def handle_chat_completions(self, request: web.Request) -> web.Response:
+    async def handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         if not verify_bearer_token(
             request.headers.get("Authorization"), self.config.api_server_key
         ):
@@ -689,6 +1092,14 @@ class OpenCodeActorAdapter:
 
         turn_headers = sanitize_turn_headers(request.headers)
         session_key = turn_headers.get("x-hermes-session-id") or "default"
+
+        if bool(payload.get("stream")):
+            return await self._handle_streaming_chat_completions(
+                request,
+                prompt=prompt,
+                turn_headers=turn_headers,
+                session_key=session_key,
+            )
 
         async with self._turn_lock:
             trace_calls: list[dict[str, Any]] = []
@@ -803,6 +1214,366 @@ class OpenCodeActorAdapter:
                     status=502,
                 )
             finally:
+                self._active_turn_headers = {}
+                self._active_turn_calls = None
+
+    async def _handle_streaming_chat_completions(
+        self,
+        request: web.Request,
+        *,
+        prompt: str,
+        turn_headers: dict[str, str],
+        session_key: str,
+    ) -> web.StreamResponse:
+        async with self._turn_lock:
+            trace_calls: list[dict[str, Any]] = []
+            self._active_turn_headers = turn_headers
+            self._active_turn_calls = trace_calls
+            turn_start = time.monotonic()
+
+            stream_resp: web.StreamResponse | None = None
+            stream_prepared = False
+            event_cm: Any = None
+            event_reader_task: asyncio.Task[None] | None = None
+            message_task: asyncio.Task[tuple[int, str]] | None = None
+            queue_get_task: asyncio.Task[Any] | None = None
+
+            async def _emit_stream_error_and_done(
+                message: str, error_type: str
+            ) -> None:
+                if stream_resp is None or not stream_prepared:
+                    return
+                try:
+                    await stream_resp.write(
+                        _format_sse_event(
+                            "error",
+                            {"error": {"message": message, "type": error_type}},
+                        )
+                    )
+                    await stream_resp.write(b"data: [DONE]\n\n")
+                    await stream_resp.write_eof()
+                except (ConnectionResetError, aiohttp.ClientConnectionResetError):
+                    pass
+
+            try:
+                oc_session_id = await self._get_or_create_opencode_session(session_key)
+
+                event_url = f"{self.config.opencode_base_url.rstrip('/')}/event"
+                event_headers = {
+                    "Accept": "text/event-stream",
+                    "x-opencode-directory": self.config.workspace_dir,
+                }
+                event_timeout = aiohttp.ClientTimeout(
+                    total=None, sock_connect=10.0, sock_read=None
+                )
+                event_cm = self.http_client.get(
+                    event_url, headers=event_headers, timeout=event_timeout
+                )
+                event_resp = await event_cm.__aenter__()
+                if event_resp.status != 200:
+                    err_body = (await event_resp.text())[:512]
+                    await event_cm.__aexit__(None, None, None)
+                    event_cm = None
+                    LOGGER.error(
+                        "opencode GET /event returned HTTP %d: %s",
+                        event_resp.status,
+                        err_body,
+                    )
+                    return web.json_response(
+                        {
+                            "error": {
+                                "message": f"OpenCode event stream failed with HTTP {event_resp.status}",
+                                "details": err_body,
+                                "type": "upstream_error",
+                            }
+                        },
+                        status=502,
+                    )
+
+                stream_resp = web.StreamResponse(
+                    status=200,
+                    headers={
+                        "Content-Type": "text/event-stream; charset=utf-8",
+                        "Cache-Control": "no-store",
+                        "X-Accel-Buffering": "no",
+                    },
+                )
+                await stream_resp.prepare(request)
+                stream_prepared = True
+
+                completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+                created = int(time.time())
+                translator = OpenCodeEventTranslator(
+                    session_id=oc_session_id,
+                    completion_id=completion_id,
+                    created=created,
+                    model=self.config.model_name,
+                )
+
+                event_queue: asyncio.Queue[Any] = asyncio.Queue()
+                connected_event = asyncio.Event()
+
+                async def _read_opencode_events() -> None:
+                    parser = _SSEEventParser()
+                    try:
+                        async for chunk in event_resp.content.iter_any():
+                            for evt in parser.feed(chunk):
+                                if evt.get("type") == "server.connected":
+                                    connected_event.set()
+                                    continue
+                                await event_queue.put(evt)
+                        for evt in parser.flush():
+                            if evt.get("type") == "server.connected":
+                                connected_event.set()
+                                continue
+                            await event_queue.put(evt)
+                    finally:
+                        await event_queue.put(_EVENT_EOF)
+
+                event_reader_task = asyncio.create_task(
+                    _read_opencode_events(),
+                    name=f"opencode-events-{oc_session_id}",
+                )
+
+                try:
+                    await asyncio.wait_for(
+                        connected_event.wait(), timeout=_EVENT_CONNECT_WAIT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    pass
+
+                msg_url = (
+                    f"{self.config.opencode_base_url.rstrip('/')}"
+                    f"/session/{urllib.parse.quote(oc_session_id, safe='')}/message"
+                )
+                msg_body = {
+                    "model": {
+                        "providerID": "llmd",
+                        "modelID": self.config.model_name,
+                    },
+                    "parts": [{"type": "text", "text": prompt}],
+                }
+
+                async def _post_opencode_message() -> tuple[int, str]:
+                    timeout = aiohttp.ClientTimeout(
+                        total=self.config.turn_timeout_seconds
+                    )
+                    async with self.http_client.post(
+                        msg_url,
+                        json=msg_body,
+                        headers=self._opencode_headers(),
+                        timeout=timeout,
+                    ) as resp:
+                        return resp.status, await resp.text()
+
+                message_task = asyncio.create_task(
+                    _post_opencode_message(),
+                    name=f"opencode-message-{oc_session_id}",
+                )
+
+                await stream_resp.write(
+                    _format_openai_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=self.config.model_name,
+                        delta={"role": "assistant"},
+                        finish_reason=None,
+                    )
+                )
+
+                event_eof = False
+                while not message_task.done():
+                    if event_eof:
+                        done, _ = await asyncio.wait(
+                            {message_task},
+                            timeout=self.config.sse_keepalive_seconds,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if not done:
+                            await stream_resp.write(b": keepalive\n\n")
+                        continue
+
+                    queue_get_task = asyncio.create_task(event_queue.get())
+                    done, _ = await asyncio.wait(
+                        {queue_get_task, message_task},
+                        timeout=self.config.sse_keepalive_seconds,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        await _stop_task(queue_get_task)
+                        queue_get_task = None
+                        await stream_resp.write(b": keepalive\n\n")
+                        continue
+
+                    if queue_get_task in done:
+                        evt = queue_get_task.result()
+                        queue_get_task = None
+                        if evt is _EVENT_EOF:
+                            event_eof = True
+                        else:
+                            for frame in translator.handle_event(
+                                evt, now_mono=time.monotonic()
+                            ):
+                                await stream_resp.write(frame)
+                    else:
+                        await _stop_task(queue_get_task)
+                        queue_get_task = None
+
+                msg_status, raw_resp = message_task.result()
+
+                if msg_status == 200:
+                    drain_deadline = time.monotonic() + _EVENT_DRAIN_SECONDS
+                    while not translator.saw_session_idle and not event_eof:
+                        while not event_queue.empty():
+                            evt = event_queue.get_nowait()
+                            if evt is _EVENT_EOF:
+                                event_eof = True
+                                break
+                            for frame in translator.handle_event(
+                                evt, now_mono=time.monotonic()
+                            ):
+                                await stream_resp.write(frame)
+                            if translator.saw_session_idle:
+                                break
+                        if (
+                            translator.saw_session_idle
+                            or event_eof
+                            or event_reader_task.done()
+                        ):
+                            break
+                        remaining = drain_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        try:
+                            evt = await asyncio.wait_for(
+                                event_queue.get(), timeout=remaining
+                            )
+                        except asyncio.TimeoutError:
+                            break
+                        if evt is _EVENT_EOF:
+                            event_eof = True
+                            break
+                        for frame in translator.handle_event(
+                            evt, now_mono=time.monotonic()
+                        ):
+                            await stream_resp.write(frame)
+
+                await _stop_task(event_reader_task)
+                event_reader_task = None
+                if event_cm is not None:
+                    await event_cm.__aexit__(None, None, None)
+                    event_cm = None
+
+                if msg_status != 200:
+                    LOGGER.error(
+                        "opencode POST /session/%s/message returned HTTP %d: %s",
+                        oc_session_id,
+                        msg_status,
+                        raw_resp[:512],
+                    )
+                    await _emit_stream_error_and_done(
+                        f"OpenCode turn failed with HTTP {msg_status}",
+                        "upstream_error",
+                    )
+                    return stream_resp
+
+                try:
+                    oc_payload = json.loads(raw_resp)
+                    assistant_text, _, oc_error = extract_opencode_assistant_reply(
+                        oc_payload
+                    )
+                except Exception as exc:
+                    await _emit_stream_error_and_done(
+                        f"Malformed OpenCode response: {exc}",
+                        "upstream_error",
+                    )
+                    return stream_resp
+
+                if oc_error and not assistant_text and not translator.streamed_any_text:
+                    LOGGER.error(
+                        "opencode assistant error for %s: %r", session_key, oc_error
+                    )
+                    await _emit_stream_error_and_done(
+                        f"OpenCode returned error: {oc_error}",
+                        "upstream_error",
+                    )
+                    return stream_resp
+
+                if not translator.streamed_any_text and assistant_text:
+                    await stream_resp.write(translator.format_text_chunk(assistant_text))
+
+                usage = _aggregate_completion_usage(trace_calls)
+                await stream_resp.write(
+                    _format_openai_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=self.config.model_name,
+                        delta={},
+                        finish_reason="stop",
+                        usage=usage,
+                    )
+                )
+
+                if turn_trace_enabled():
+                    turn_server_ms = round((time.monotonic() - turn_start) * 1000.0, 2)
+                    encoded_trace = serialize_turn_trace(
+                        trace_calls,
+                        turn_server_ms=turn_server_ms,
+                        max_bytes=_MAX_TRACE_SSE_BYTES,
+                    )
+                    await stream_resp.write(
+                        b"event: hermes.turn.trace\ndata: "
+                        + encoded_trace.encode("utf-8")
+                        + b"\n\n"
+                    )
+
+                await stream_resp.write(b"data: [DONE]\n\n")
+                await stream_resp.write_eof()
+                return stream_resp
+            except (ConnectionResetError, aiohttp.ClientConnectionResetError):
+                LOGGER.info(
+                    "Streaming client disconnected during turn for session %s",
+                    session_key,
+                )
+                return stream_resp if stream_resp is not None else web.Response(status=499)
+            except asyncio.TimeoutError:
+                LOGGER.error("OpenCode streaming turn timed out for session %s", session_key)
+                if not stream_prepared:
+                    return web.json_response(
+                        {
+                            "error": {
+                                "message": "OpenCode turn timed out",
+                                "type": "timeout_error",
+                            }
+                        },
+                        status=504,
+                    )
+                await _emit_stream_error_and_done(
+                    "OpenCode turn timed out", "timeout_error"
+                )
+                return stream_resp
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.exception(
+                    "OpenCode streaming turn error for session %s", session_key
+                )
+                if not stream_prepared:
+                    return web.json_response(
+                        {"error": {"message": str(exc), "type": "upstream_error"}},
+                        status=502,
+                    )
+                await _emit_stream_error_and_done(str(exc), "upstream_error")
+                return stream_resp
+            finally:
+                await _stop_task(queue_get_task)
+                await _stop_task(message_task)
+                await _stop_task(event_reader_task)
+                if event_cm is not None:
+                    try:
+                        await event_cm.__aexit__(None, None, None)
+                    except Exception:
+                        pass
                 self._active_turn_headers = {}
                 self._active_turn_calls = None
 

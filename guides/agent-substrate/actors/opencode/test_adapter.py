@@ -9,6 +9,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import aiohttp
 from aiohttp import web
@@ -197,6 +198,319 @@ class PureHelperTests(unittest.TestCase):
         # Unrelated 400 -> do not retry.
         self.assertIsNone(adapter.clamp_max_tokens_for_overflow(req_body, b"invalid model"))
 
+    def test_sse_event_parser_handles_chunk_splits_and_comments(self) -> None:
+        parser = adapter._SSEEventParser()
+        raw = (
+            b": keepalive\n\n"
+            b'data: {"type":"server.connected","properties":{}}\r\n\r\n'
+            b'data: {"type":"message.part.delta",\n'
+            b'data: "properties":{"delta":"hi"}}\n\n'
+            b"data: not-valid-json\n\n"
+            b"data: [DONE]\n\n"
+        )
+        events = []
+        for idx in range(0, len(raw), 7):
+            events.extend(parser.feed(raw[idx : idx + 7]))
+        events.extend(parser.flush())
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["type"], "server.connected")
+        self.assertEqual(events[1]["type"], "message.part.delta")
+        self.assertEqual(events[1]["properties"]["delta"], "hi")
+
+    def test_opencode_event_translator_filters_and_deduplicates(self) -> None:
+        tr = adapter.OpenCodeEventTranslator(
+            session_id="ses_1",
+            completion_id="chatcmpl-test",
+            created=1700000000,
+            model="Qwen/Qwen3-32B",
+        )
+
+        # Other session event ignored.
+        self.assertEqual(
+            tr.handle_event(
+                {
+                    "type": "message.updated",
+                    "properties": {
+                        "info": {"id": "msg_other", "sessionID": "ses_other", "role": "assistant"}
+                    },
+                },
+                now_mono=1.0,
+            ),
+            [],
+        )
+
+        # User message echoed text ignored.
+        tr.handle_event(
+            {
+                "type": "message.updated",
+                "properties": {"info": {"id": "msg_u1", "sessionID": "ses_1", "role": "user"}},
+            },
+            now_mono=1.0,
+        )
+        self.assertEqual(
+            tr.handle_event(
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": "ses_1",
+                        "messageID": "msg_u1",
+                        "partID": "prt_u1",
+                        "field": "text",
+                        "delta": "echoed user prompt",
+                    },
+                },
+                now_mono=1.1,
+            ),
+            [],
+        )
+        self.assertFalse(tr.streamed_any_text)
+
+        # Assistant message + reasoning part ignored + text part streamed.
+        tr.handle_event(
+            {
+                "type": "message.updated",
+                "properties": {"info": {"id": "msg_a1", "sessionID": "ses_1", "role": "assistant"}},
+            },
+            now_mono=1.2,
+        )
+        tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_r1",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "reasoning",
+                    }
+                },
+            },
+            now_mono=1.2,
+        )
+        self.assertEqual(
+            tr.handle_event(
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "partID": "prt_r1",
+                        "field": "text",
+                        "delta": "hidden reasoning",
+                    },
+                },
+                now_mono=1.3,
+            ),
+            [],
+        )
+
+        # Tool pending (no label) -> running (upgrades label) -> running (duplicate suppressed) -> completed.
+        f1 = tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_t1",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "tool",
+                        "callID": "call_1",
+                        "tool": "bash",
+                        "state": {"status": "pending", "input": {}},
+                    }
+                },
+            },
+            now_mono=2.0,
+        )
+        self.assertEqual(len(f1), 1)
+        self.assertIn(b"event: hermes.tool.progress\n", f1[0])
+        ev1 = json.loads(f1[0].decode("utf-8").split("data: ", 1)[1])
+        self.assertEqual(ev1, {"tool": "bash", "label": "", "toolCallId": "call_1", "status": "running"})
+
+        long_cmd = "echo " + ("x" * 200)
+        f2 = tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_t1",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "tool",
+                        "callID": "call_1",
+                        "tool": "bash",
+                        "state": {"status": "running", "input": {"command": long_cmd}},
+                    }
+                },
+            },
+            now_mono=2.1,
+        )
+        self.assertEqual(len(f2), 1)
+        ev2 = json.loads(f2[0].decode("utf-8").split("data: ", 1)[1])
+        self.assertLessEqual(len(ev2["label"]), 160)
+        self.assertTrue(ev2["label"].endswith("..."))
+
+        # Subsequent running stdout update suppressed.
+        self.assertEqual(
+            tr.handle_event(
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_t1",
+                            "sessionID": "ses_1",
+                            "messageID": "msg_a1",
+                            "type": "tool",
+                            "callID": "call_1",
+                            "tool": "bash",
+                            "state": {
+                                "status": "running",
+                                "input": {"command": long_cmd},
+                                "metadata": {"output": "partial"},
+                            },
+                        }
+                    },
+                },
+                now_mono=2.2,
+            ),
+            [],
+        )
+
+        f3 = tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_t1",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "tool",
+                        "callID": "call_1",
+                        "tool": "bash",
+                        "state": {
+                            "status": "completed",
+                            "title": "Echo check",
+                            "time": {"start": 1000, "end": 1125},
+                        },
+                    }
+                },
+            },
+            now_mono=2.3,
+        )
+        self.assertEqual(len(f3), 1)
+        ev3 = json.loads(f3[0].decode("utf-8").split("data: ", 1)[1])
+        self.assertEqual(
+            ev3,
+            {
+                "tool": "bash",
+                "label": "Echo check",
+                "toolCallId": "call_1",
+                "status": "completed",
+                "duration_ms": 125.0,
+                "is_error": False,
+            },
+        )
+        # Duplicate completed suppressed.
+        self.assertEqual(
+            tr.handle_event(
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_t1",
+                            "sessionID": "ses_1",
+                            "messageID": "msg_a1",
+                            "type": "tool",
+                            "callID": "call_1",
+                            "tool": "bash",
+                            "state": {"status": "completed"},
+                        }
+                    },
+                },
+                now_mono=2.4,
+            ),
+            [],
+        )
+
+        # Tool error computes wall-clock duration when state.time is absent.
+        tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_t2",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "tool",
+                        "callID": "call_2",
+                        "tool": "read",
+                        "state": {"status": "running", "input": {"filePath": "/workspace/a.py"}},
+                    }
+                },
+            },
+            now_mono=3.0,
+        )
+        f_err = tr.handle_event(
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "id": "prt_t2",
+                        "sessionID": "ses_1",
+                        "messageID": "msg_a1",
+                        "type": "tool",
+                        "callID": "call_2",
+                        "tool": "read",
+                        "state": {"status": "error"},
+                    }
+                },
+            },
+            now_mono=3.25,
+        )
+        self.assertEqual(len(f_err), 1)
+        ev_err = json.loads(f_err[0].decode("utf-8").split("data: ", 1)[1])
+        self.assertEqual(
+            ev_err,
+            {
+                "tool": "read",
+                "label": "/workspace/a.py",
+                "toolCallId": "call_2",
+                "status": "error",
+                "duration_ms": 250.0,
+                "is_error": True,
+            },
+        )
+
+    def test_serialize_turn_trace_supports_64kib_sse_budget(self) -> None:
+        calls = [
+            {
+                "started_at": 1700000000.0 + idx,
+                "duration_ms": 10.0,
+                "status_code": 200,
+                "target_host": "agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local",
+                "path": "/v1/chat/completions",
+                "model": "Qwen/Qwen3-32B",
+                "request_id": f"chatcmpl-{'x' * 120}-{idx}",
+                "routed_endpoint": "10.0.0.42:8000",
+                "envoy_upstream_ms": 9.5,
+                "finish_reason": "stop",
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 20,
+                    "total_tokens": 120,
+                    "cached_tokens": 80,
+                },
+            }
+            for idx in range(32)
+        ]
+        encoded = adapter.serialize_turn_trace(
+            calls, turn_server_ms=500.0, max_bytes=adapter._MAX_TRACE_SSE_BYTES
+        )
+        self.assertLessEqual(len(encoded.encode("utf-8")), 65536)
+        parsed = json.loads(encoded)
+        self.assertFalse(parsed.get("truncated", False))
+        self.assertEqual(len(parsed["calls"]), 32)
+
 
 class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -204,7 +518,11 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.sessions_file = os.path.join(self._tmpdir.name, "opencode-sessions.json")
         self.observed_llmd_headers: list[dict[str, str]] = []
         self.observed_llmd_bodies: list[dict] = []
+        self.observed_event_headers: list[dict[str, str]] = []
         self.created_oc_sessions: list[dict] = []
+        self.oc_event_queues: list[asyncio.Queue[dict | None]] = []
+        self.oc_message_events_builder = None
+        self.oc_message_delay_seconds: float = 0.0
         self.oc_healthy = True
         self.oc_return_error = False
         self.stream_mode = True
@@ -224,6 +542,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # 2. Adapter (proxy + api + ready) wired to mock opencode + mock llm-d.
         oc_app = web.Application()
         oc_app.router.add_get("/global/health", self._handle_oc_health)
+        oc_app.router.add_get("/event", self._handle_oc_event)
         oc_app.router.add_post("/session", self._handle_oc_create_session)
         oc_app.router.add_post("/session/{id}/message", self._handle_oc_message)
         self._oc_runner = web.AppRunner(oc_app)
@@ -263,6 +582,8 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.client = aiohttp.ClientSession()
 
     async def asyncTearDown(self) -> None:
+        for q in list(self.oc_event_queues):
+            await q.put(None)
         await self.client.close()
         for runner in (
             self._proxy_runner,
@@ -363,6 +684,35 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             return web.json_response({"healthy": True, "version": "1.19.6"})
         return web.json_response({"healthy": False}, status=503)
 
+    async def _handle_oc_event(self, request: web.Request) -> web.StreamResponse:
+        self.observed_event_headers.append(dict(request.headers))
+        resp = web.StreamResponse(
+            status=200,
+            headers={"Content-Type": "text/event-stream; charset=utf-8"},
+        )
+        await resp.prepare(request)
+        q: asyncio.Queue[dict | None] = asyncio.Queue()
+        self.oc_event_queues.append(q)
+        try:
+            await resp.write(
+                b'data: {"type":"server.connected","properties":{}}\n\n'
+            )
+            while True:
+                evt = await q.get()
+                if evt is None:
+                    break
+                await resp.write(f"data: {json.dumps(evt)}\n\n".encode("utf-8"))
+        except (ConnectionResetError, aiohttp.ClientConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            if q in self.oc_event_queues:
+                self.oc_event_queues.remove(q)
+        return resp
+
+    async def _publish_oc_event(self, evt: dict) -> None:
+        for q in list(self.oc_event_queues):
+            await q.put(evt)
+
     async def _handle_oc_create_session(self, request: web.Request) -> web.Response:
         body = await request.json()
         self.created_oc_sessions.append(body)
@@ -384,6 +734,9 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
+        if self.oc_message_delay_seconds > 0:
+            await asyncio.sleep(self.oc_message_delay_seconds)
+
         # Simulate OpenCode making an outbound OpenAI call through 127.0.0.1:8082.
         proxy_url = f"http://127.0.0.1:{self.proxy_port}/v1/chat/completions"
         async with self.client.post(
@@ -396,6 +749,11 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ) as resp:
             self.assertEqual(resp.status, 200)
             await resp.read()
+
+        if self.oc_message_events_builder is not None:
+            for evt in self.oc_message_events_builder(oc_id, prompt):
+                await self._publish_oc_event(evt)
+                await asyncio.sleep(0)
 
         return web.json_response(
             {
@@ -545,6 +903,542 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ) as resp:
             self.assertEqual(resp.status, 400)
         self.assertEqual(len(self.observed_llmd_bodies), 1)
+
+    @staticmethod
+    def _parse_sse_stream(raw: bytes) -> tuple[list[tuple[str | None, str]], list[str]]:
+        frames: list[tuple[str | None, str]] = []
+        comments: list[str] = []
+        event_name: str | None = None
+        data_lines: list[str] = []
+        for raw_line in raw.decode("utf-8").splitlines():
+            if raw_line == "":
+                if data_lines:
+                    frames.append((event_name, "\n".join(data_lines)))
+                event_name = None
+                data_lines = []
+                continue
+            if raw_line.startswith(":"):
+                comments.append(raw_line[1:].strip())
+                continue
+            if raw_line.startswith("event:"):
+                event_name = raw_line[6:].strip()
+            elif raw_line.startswith("data:"):
+                val = raw_line[5:]
+                if val.startswith(" "):
+                    val = val[1:]
+                data_lines.append(val)
+        if data_lines:
+            frames.append((event_name, "\n".join(data_lines)))
+        return frames, comments
+
+    async def test_streaming_chat_completions_tokens_tools_and_turn_trace(self) -> None:
+        def _build_events(oc_id: str, prompt: str) -> list[dict]:
+            return [
+                # Event for a different session must be ignored.
+                {
+                    "type": "message.updated",
+                    "properties": {
+                        "info": {"id": "msg_other", "sessionID": "ses_other", "role": "assistant"}
+                    },
+                },
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": "ses_other",
+                        "messageID": "msg_other",
+                        "partID": "prt_other",
+                        "field": "text",
+                        "delta": "LEAKED",
+                    },
+                },
+                # Echoed user message must never be streamed.
+                {
+                    "type": "message.updated",
+                    "properties": {
+                        "info": {"id": "msg_user_1", "sessionID": oc_id, "role": "user"}
+                    },
+                },
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_user_1",
+                            "sessionID": oc_id,
+                            "messageID": "msg_user_1",
+                            "type": "text",
+                            "text": prompt,
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": oc_id,
+                        "messageID": "msg_user_1",
+                        "partID": "prt_user_1",
+                        "field": "text",
+                        "delta": prompt,
+                    },
+                },
+                # Assistant turn starts.
+                {
+                    "type": "message.updated",
+                    "properties": {
+                        "info": {"id": "msg_asst_1", "sessionID": oc_id, "role": "assistant"}
+                    },
+                },
+                # Reasoning part must be ignored.
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_reason",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "reasoning",
+                            "text": "",
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": oc_id,
+                        "messageID": "msg_asst_1",
+                        "partID": "prt_reason",
+                        "field": "text",
+                        "delta": "internal chain of thought",
+                    },
+                },
+                # Tool 1: pending (empty label) -> running (command) -> running (stdout) -> completed.
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_1",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "tool",
+                            "callID": "call_bash_1",
+                            "tool": "bash",
+                            "state": {"status": "pending", "input": {}},
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_1",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "tool",
+                            "callID": "call_bash_1",
+                            "tool": "bash",
+                            "state": {"status": "running", "input": {"command": "ls -la"}},
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_1",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "tool",
+                            "callID": "call_bash_1",
+                            "tool": "bash",
+                            "state": {
+                                "status": "running",
+                                "input": {"command": "ls -la"},
+                                "metadata": {"output": "README.md\n"},
+                            },
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_1",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "tool",
+                            "callID": "call_bash_1",
+                            "tool": "bash",
+                            "state": {
+                                "status": "completed",
+                                "title": "List files",
+                                "time": {"start": 1700000000000, "end": 1700000000145},
+                            },
+                        }
+                    },
+                },
+                # Tool 2: running -> error (wall-clock fallback).
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_2",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "tool",
+                            "callID": "call_read_2",
+                            "tool": "read",
+                            "state": {
+                                "status": "running",
+                                "input": {"filePath": "/workspace/missing.py"},
+                            },
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_tool_2",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "tool",
+                            "callID": "call_read_2",
+                            "tool": "read",
+                            "state": {"status": "error"},
+                        }
+                    },
+                },
+                # Assistant text deltas in order.
+                {
+                    "type": "message.part.updated",
+                    "properties": {
+                        "part": {
+                            "id": "prt_text_1",
+                            "sessionID": oc_id,
+                            "messageID": "msg_asst_1",
+                            "type": "text",
+                            "text": "",
+                        }
+                    },
+                },
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": oc_id,
+                        "messageID": "msg_asst_1",
+                        "partID": "prt_text_1",
+                        "field": "text",
+                        "delta": "Hello",
+                    },
+                },
+                {
+                    "type": "message.part.delta",
+                    "properties": {
+                        "sessionID": oc_id,
+                        "messageID": "msg_asst_1",
+                        "partID": "prt_text_1",
+                        "field": "text",
+                        "delta": " world!",
+                    },
+                },
+                {
+                    "type": "session.idle",
+                    "properties": {"sessionID": oc_id},
+                },
+            ]
+
+        self.oc_message_events_builder = _build_events
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        headers = {
+            "Authorization": "Bearer test-key-secret",
+            "X-Hermes-Session-Id": "sess-stream-1",
+            "x-llm-d-inference-objective": "premium-traffic",
+        }
+
+        with mock.patch.dict(os.environ, {"HERMES_TURN_TRACE": "1"}):
+            async with self.client.post(
+                url,
+                headers=headers,
+                json={
+                    "model": "Qwen/Qwen3-32B",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "check workspace"}],
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(resp.headers.get("X-Accel-Buffering"), "no")
+                raw = await resp.read()
+
+        self.assertTrue(self.observed_event_headers)
+        self.assertEqual(
+            self.observed_event_headers[0].get("x-opencode-directory"), "/workspace"
+        )
+
+        frames, _ = self._parse_sse_stream(raw)
+        self.assertGreaterEqual(len(frames), 6)
+
+        # First frame is OpenAI assistant role chunk.
+        role_evt, role_data = frames[0]
+        self.assertIsNone(role_evt)
+        role_chunk = json.loads(role_data)
+        self.assertEqual(role_chunk["object"], "chat.completion.chunk")
+        self.assertEqual(role_chunk["choices"][0]["delta"], {"role": "assistant"})
+        self.assertIsNone(role_chunk["choices"][0]["finish_reason"])
+
+        # Last two frames are hermes.turn.trace followed immediately by [DONE].
+        self.assertEqual(frames[-1], (None, "[DONE]"))
+        trace_evt, trace_data = frames[-2]
+        self.assertEqual(trace_evt, "hermes.turn.trace")
+        self.assertLessEqual(len(trace_data.encode("utf-8")), 65536)
+        trace = json.loads(trace_data)
+        self.assertEqual(trace["llm_call_count"], 1)
+        self.assertGreater(trace["turn_server_ms"], 0)
+        self.assertGreater(trace["inference_ms"], 0)
+        self.assertGreaterEqual(trace["actor_exec_ms"], 0)
+        self.assertEqual(trace["calls"][0]["routed_endpoint"], "10.0.0.7:8000")
+
+        # Collect tool progress events and text deltas.
+        tool_events = [
+            json.loads(data)
+            for evt, data in frames
+            if evt == "hermes.tool.progress"
+        ]
+        self.assertEqual(len(tool_events), 5)
+        self.assertEqual(
+            tool_events[0],
+            {"tool": "bash", "label": "", "toolCallId": "call_bash_1", "status": "running"},
+        )
+        self.assertEqual(
+            tool_events[1],
+            {"tool": "bash", "label": "ls -la", "toolCallId": "call_bash_1", "status": "running"},
+        )
+        self.assertEqual(
+            tool_events[2],
+            {
+                "tool": "bash",
+                "label": "List files",
+                "toolCallId": "call_bash_1",
+                "status": "completed",
+                "duration_ms": 145.0,
+                "is_error": False,
+            },
+        )
+        self.assertEqual(
+            tool_events[3],
+            {
+                "tool": "read",
+                "label": "/workspace/missing.py",
+                "toolCallId": "call_read_2",
+                "status": "running",
+            },
+        )
+        self.assertEqual(tool_events[4]["tool"], "read")
+        self.assertEqual(tool_events[4]["label"], "/workspace/missing.py")
+        self.assertEqual(tool_events[4]["toolCallId"], "call_read_2")
+        self.assertEqual(tool_events[4]["status"], "error")
+        self.assertTrue(tool_events[4]["is_error"])
+        self.assertGreaterEqual(tool_events[4]["duration_ms"], 0.0)
+
+        openai_chunks = [
+            json.loads(data)
+            for evt, data in frames
+            if evt is None and data != "[DONE]"
+        ]
+        content_deltas = [
+            c["choices"][0]["delta"]["content"]
+            for c in openai_chunks
+            if "content" in c["choices"][0]["delta"]
+        ]
+        self.assertEqual(content_deltas, ["Hello", " world!"])
+
+        # Finish chunk has finish_reason=stop and aggregated usage.
+        finish_chunk = openai_chunks[-1]
+        self.assertEqual(finish_chunk["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(
+            finish_chunk["usage"],
+            {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+        )
+        # All chunks in the stream share the same completion ID.
+        self.assertEqual(len({c["id"] for c in openai_chunks}), 1)
+
+    async def test_streaming_chat_completions_omits_trace_when_disabled(self) -> None:
+        self.oc_message_events_builder = lambda oc_id, _p: [
+            {
+                "type": "message.updated",
+                "properties": {
+                    "info": {"id": "msg_a1", "sessionID": oc_id, "role": "assistant"}
+                },
+            },
+            {
+                "type": "message.part.delta",
+                "properties": {
+                    "sessionID": oc_id,
+                    "messageID": "msg_a1",
+                    "partID": "prt_t1",
+                    "field": "text",
+                    "delta": "No trace",
+                },
+            },
+            {"type": "session.idle", "properties": {"sessionID": oc_id}},
+        ]
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        with mock.patch.dict(os.environ, {"HERMES_TURN_TRACE": "0"}):
+            async with self.client.post(
+                url,
+                headers={
+                    "Authorization": "Bearer test-key-secret",
+                    "X-Hermes-Session-Id": "sess-no-trace",
+                },
+                json={
+                    "model": "Qwen/Qwen3-32B",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                raw = await resp.read()
+
+        frames, _ = self._parse_sse_stream(raw)
+        self.assertFalse(any(evt == "hermes.turn.trace" for evt, _ in frames))
+        self.assertEqual(frames[-1], (None, "[DONE]"))
+
+    async def test_streaming_chat_completions_falls_back_to_final_message_text(self) -> None:
+        # Emit zero message.part.delta events; adapter must emit final /message text.
+        self.oc_message_events_builder = lambda oc_id, _p: [
+            {"type": "session.idle", "properties": {"sessionID": oc_id}},
+        ]
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Hermes-Session-Id": "sess-fallback-1",
+            },
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "stream": True,
+                "messages": [{"role": "user", "content": "fallback test"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            raw = await resp.read()
+
+        frames, _ = self._parse_sse_stream(raw)
+        openai_chunks = [
+            json.loads(data)
+            for evt, data in frames
+            if evt is None and data != "[DONE]"
+        ]
+        content = "".join(
+            c["choices"][0]["delta"].get("content", "") for c in openai_chunks
+        )
+        self.assertEqual(content, "Echo from ses_mock_1: fallback test")
+        self.assertEqual(openai_chunks[-1]["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(frames[-1], (None, "[DONE]"))
+
+    async def test_streaming_chat_completions_emits_keepalive_and_explicit_non_stream(self) -> None:
+        # Shorten keepalive interval so a delayed turn emits `: keepalive`.
+        orig_cfg = self.actor_adapter.config
+        self.actor_adapter.config = adapter.AdapterConfig(
+            api_server_key=orig_cfg.api_server_key,
+            model_base_url=orig_cfg.model_base_url,
+            model_name=orig_cfg.model_name,
+            opencode_base_url=orig_cfg.opencode_base_url,
+            session_map_path=orig_cfg.session_map_path,
+            sse_keepalive_seconds=0.05,
+        )
+        self.oc_message_delay_seconds = 0.14
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Hermes-Session-Id": "sess-keepalive-1",
+            },
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "stream": True,
+                "messages": [{"role": "user", "content": "slow turn"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            raw = await resp.read()
+
+        _, comments = self._parse_sse_stream(raw)
+        self.assertIn("keepalive", comments)
+
+        # Explicit stream: false stays plain JSON + X-Hermes-Turn-Trace header.
+        self.oc_message_delay_seconds = 0.0
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Hermes-Session-Id": "sess-keepalive-1",
+            },
+            json={
+                "model": "Qwen/Qwen3-32B",
+                "stream": False,
+                "messages": [{"role": "user", "content": "plain json"}],
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("application/json", resp.headers.get("Content-Type", ""))
+            self.assertIsNotNone(resp.headers.get("X-Hermes-Turn-Trace"))
+            body = await resp.json()
+        self.assertEqual(body["object"], "chat.completion")
+        self.assertEqual(
+            body["choices"][0]["message"]["content"],
+            "Echo from ses_mock_1: plain json",
+        )
+
+    async def test_streaming_upstream_error_and_client_disconnect_release_lock(self) -> None:
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        headers = {
+            "Authorization": "Bearer test-key-secret",
+            "X-Hermes-Session-Id": "sess-err-stream",
+        }
+
+        # 1. Upstream OpenCode info.error emits SSE error frame + [DONE] and releases lock.
+        self.oc_return_error = True
+        async with self.client.post(
+            url,
+            headers=headers,
+            json={"stream": True, "messages": [{"role": "user", "content": "boom"}]},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            raw = await resp.read()
+
+        frames, _ = self._parse_sse_stream(raw)
+        err_frames = [json.loads(d) for evt, d in frames if evt == "error"]
+        self.assertEqual(len(err_frames), 1)
+        self.assertIn("upstream boom", err_frames[0]["error"]["message"])
+        self.assertEqual(frames[-1], (None, "[DONE]"))
+
+        # 2. Client disconnect mid-stream cancels background tasks and releases lock.
+        self.oc_return_error = False
+        self.oc_message_delay_seconds = 0.2
+        resp_disc = await self.client.post(
+            url,
+            headers=headers,
+            json={"stream": True, "messages": [{"role": "user", "content": "abort me"}]},
+        )
+        self.assertEqual(resp_disc.status, 200)
+        first_chunk = await resp_disc.content.readline()
+        self.assertTrue(first_chunk.startswith(b"data:"))
+        resp_disc.close()
+        await asyncio.sleep(0.05)
+
+        # 3. Subsequent turn acquires lock cleanly and succeeds.
+        self.oc_message_delay_seconds = 0.0
+        async with self.client.post(
+            url,
+            headers=headers,
+            json={"stream": False, "messages": [{"role": "user", "content": "after disconnect"}]},
+        ) as resp_ok:
+            self.assertEqual(resp_ok.status, 200)
+            body = await resp_ok.json()
+        self.assertIn("after disconnect", body["choices"][0]["message"]["content"])
 
 
 if __name__ == "__main__":
