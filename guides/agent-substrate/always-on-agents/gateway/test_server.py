@@ -1367,6 +1367,112 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.router.sse_mid_gate.set()
         self.assertEqual(self.gateway.get_inflight(actor), 0)
 
+    async def test_sse_upstream_error_frame_aborts_without_persisting_assistant(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Case 1: Explicit `event: error` SSE frame from upstream actor/adapter.
+        self.router.next_status = 200
+        self.router.sse_chunks = [
+            b'event: error\ndata: {"error":{"message":"Provider rate limit exceeded"}}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+        resp = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Trigger event error"},
+        )
+        self.assertEqual(resp.status, 200)
+        events = self._parse_sse_events(await resp.text())
+        names = [name for name, _ in events]
+        self.assertNotIn("turn.done", names)
+        self.assertEqual(names[-1], "turn.error")
+        self.assertIn("Provider rate limit exceeded", events[-1][1]["error"])
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+        hist = await (await self.client.get(f"/api/sessions/{sid}")).json()
+        roles = [m["role"] for m in hist["messages"]]
+        self.assertEqual(roles, ["user"])
+
+        # Case 2: Unnamed SSE data frame containing `{"error": {...}}`.
+        self.router.sse_chunks = [
+            b'data: {"error":{"message":"Context window exceeded","detail":"max_len=32768"}}\n\n',
+        ]
+        resp2 = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers={"Accept": "text/event-stream"},
+            json={"content": "Trigger inline error"},
+        )
+        self.assertEqual(resp2.status, 200)
+        events2 = self._parse_sse_events(await resp2.text())
+        names2 = [name for name, _ in events2]
+        self.assertNotIn("turn.done", names2)
+        self.assertEqual(names2[-1], "turn.error")
+        self.assertIn("Context window exceeded", events2[-1][1]["error"])
+        self.assertEqual(events2[-1][1].get("detail"), "max_len=32768")
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+        hist2 = await (await self.client.get(f"/api/sessions/{sid}")).json()
+        self.assertEqual([m["role"] for m in hist2["messages"]], ["user", "user"])
+
+    def test_sse_frame_parser_preserves_unicode_line_separators_and_caps_buffer(self) -> None:
+        parser = gw._SSEFrameParser()
+        payload = '{"choices":[{"delta":{"content":"before\u2028middle\u2029after"}}]}'
+        raw = f"data: {payload}\r\n\r\n".encode("utf-8")
+        # Feed split across a multi-byte UTF-8 sequence inside \u2028.
+        split_at = raw.index(b"\xe2\x80\xa8") + 1
+        self.assertEqual(parser.feed(raw[:split_at]), [])
+        frames = parser.feed(raw[split_at:])
+        self.assertEqual(len(frames), 1)
+        evt_name, data_str = frames[0]
+        self.assertIsNone(evt_name)
+        parsed = json.loads(data_str)
+        self.assertEqual(
+            parsed["choices"][0]["delta"]["content"],
+            "before\u2028middle\u2029after",
+        )
+
+        # Runaway frame beyond max_buf_bytes is dropped without crashing and parser recovers.
+        bounded = gw._SSEFrameParser(max_buf_bytes=64)
+        self.assertEqual(bounded.feed(b"data: " + (b"x" * 100)), [])
+        self.assertEqual(len(bounded._buf), 0)
+        recovered = bounded.feed(b"tail\n\ndata: ok\n\n")
+        self.assertEqual(recovered, [(None, "ok")])
+
+    async def test_update_session_activity_error_releases_inflight(self) -> None:
+        import sqlite3
+
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Persistent SQLite failure on update_session_activity must still release inflight to 0.
+        with mock.patch.object(
+            self.gateway.store,
+            "update_session_activity",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            resp = await self.client.post(
+                f"/api/sessions/{sid}/messages",
+                json={"content": "Trigger sqlite error"},
+            )
+            self.assertEqual(resp.status, 500)
+
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
+        # Verify subsequent turn succeeds once SQLite recovers (no stuck inflight).
+        self.router.sse_chunks = None
+        self.router.reply_text = "Recovered ok"
+        ok_resp = await self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "After recovery"},
+        )
+        self.assertEqual(ok_resp.status, 200)
+        ok_body = await ok_resp.json()
+        self.assertEqual(ok_body["assistant_message"]["content"], "Recovered ok")
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+
     def test_sqlite_idempotent_tool_events_column_migration(self) -> None:
         import sqlite3
 
