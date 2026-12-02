@@ -5,11 +5,23 @@
 
 ## Overview
 
-This sub-guide layers an interactive web chat UI and a real-time dual-plane observability dashboard on top of the shared `agent-substrate` foundation. It reuses the parent stack's `vLLM` model servers, `llm-d` Router (`agent-substrate-epp`), `InferenceObjective` priority tiers, Agent Substrate installation, shared [`../actors/`](../actors/) harness recipes, and shared [`../manifests/`](../manifests/) templates without duplicating any inference or actor manifests. Instead of driving 1,000 batch actors from a script, you create on-demand developer sandboxes from a browser backed by an always-on Session Gateway (`session-gateway`).
+This sub-guide layers an interactive web chat UI and a real-time dual-plane observability dashboard on top of
+the shared `agent-substrate` foundation. It reuses the parent stack's `vLLM` model servers, `llm-d` Router
+(`agent-substrate-epp`), `InferenceObjective` priority tiers, Agent Substrate installation, shared
+[`../actors/`](../actors/) harness recipes, and shared [`../manifests/`](../manifests/) templates without
+duplicating any inference or actor manifests. Instead of driving 1,000 batch actors from a script, you create
+on-demand developer sandboxes from a browser backed by an always-on Session Gateway (`session-gateway`).
 
 ### Composable Directory and Harness Contract
 
-This Topology 1 pattern separates the shared session gateway and Kubernetes manifests from the in-actor agent runtime. The parent directory ships two pluggable reference harnesses under `../actors/`: [Hermes Agent](https://github.com/NousResearch/hermes-agent) ([`../actors/hermes/`](../actors/hermes/), two-stage Python runtime built with `--target dev` and local `terminal` + `file` tools) and [OpenCode](https://github.com/anomalyco/opencode) ([`../actors/opencode/`](../actors/opencode/), `v1.19.6`, fronting `opencode serve` through an in-container adapter and loopback tracing proxy). Both images include `git`, `curl`, `ripgrep`, and Go inside a `2 vCPU`, `4 GiB` gVisor sandbox with no pre-cloned repositories or embedded secrets.
+This Topology 1 pattern separates the shared session gateway and Kubernetes manifests from the in-actor agent
+runtime. The parent directory ships two pluggable reference harnesses under `../actors/`: [Hermes
+Agent](https://github.com/NousResearch/hermes-agent) ([`../actors/hermes/`](../actors/hermes/), two-stage
+Python runtime built with `--target dev` and local `terminal` + `file` tools) and
+[OpenCode](https://github.com/anomalyco/opencode) ([`../actors/opencode/`](../actors/opencode/), `v1.19.6`,
+fronting `opencode serve` through an in-container adapter and loopback tracing proxy). Both images include
+`git`, `curl`, `ripgrep`, and Go inside a `2 vCPU`, `4 GiB` gVisor sandbox with no pre-cloned repositories or
+embedded secrets.
 
 ```text
 guides/agent-substrate/
@@ -56,9 +68,21 @@ flowchart LR
 
 Four architectural properties work together across every session:
 
-1. **Split presence from cognition**: `session-gateway` owns the user connection and stores transcripts and turn traces in its own SQLite PVC. Reloading the UI or browsing old threads reads directly from SQLite in `0 ms` and never wakes a suspended actor. After 60 seconds without a message (or when you click **Suspend Actor Now**), `IdleSuspender` checkpoints the actor with `SNAPSHOT_FIDELITY_MEMORY` and releases its worker pod. Sending a new prompt triggers an implicit `ResumeActor` through `atenet-router`, restoring process memory, `/workspace`, `/data` session state, and the Go build cache.
+1. **Split presence from cognition**: `session-gateway` owns the user connection and stores transcripts and
+   turn traces in its own SQLite PVC. Reloading the UI or browsing old threads reads directly from SQLite in
+   `0 ms` and never wakes a suspended actor. After 60 seconds without a message (or when you click **Suspend
+   Actor Now**), `IdleSuspender` checkpoints the actor with `SNAPSHOT_FIDELITY_MEMORY` and releases its worker
+   pod. Sending a new prompt triggers an implicit `ResumeActor` through `atenet-router`, restoring process
+   memory, `/workspace`, `/data` session state, and the Go build cache.
 2. **Generic zero-credential sandbox**: Neither harness image includes pre-cloned repositories or embedded secrets. Agent Substrate blocks all actor egress by default, and [`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl) opens only cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus read-only HTTPS TLS passthrough on port `443` to public GitHub and Go module mirrors.
-3. **Dual-plane latency breakdown**: Each completed turn decomposes end-to-end latency into three parts: `total_ms = actor_resume_ms + inference_ms + actor_exec_ms`. The actor reports `inference_ms`, `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Hermes-Turn-Trace` (via [`../actors/hermes/sitecustomize.py`](../actors/hermes/sitecustomize.py) with `HERMES_TURN_TRACE=1`, or via [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) loopback `:8082`), while `session-gateway` computes `actor_resume_ms` by subtracting in-actor execution time from total gateway round-trip time. Pairing actor control-plane state with scraped `vLLM` `:8000/metrics` exposes both sandbox and inference behavior in one dashboard.
+3. **Dual-plane latency breakdown**: Each completed turn decomposes end-to-end latency into three parts:
+   `total_ms = actor_resume_ms + inference_ms + actor_exec_ms`. The actor reports `inference_ms`,
+   `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Hermes-Turn-Trace` (via
+   [`../actors/hermes/sitecustomize.py`](../actors/hermes/sitecustomize.py) with `HERMES_TURN_TRACE=1`, or via
+   [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) loopback `:8082`), while `session-gateway`
+   computes `actor_resume_ms` by subtracting in-actor execution time from total gateway round-trip time.
+   Pairing actor control-plane state with scraped `vLLM` `:8000/metrics` exposes both sandbox and inference
+   behavior in one dashboard.
 4. **Prefix-cache affinity across suspend and resume**: Every turn propagates `X-Hermes-Session-Id` with `x-llm-d-inference-objective: premium-traffic` from `session-gateway` through the actor to `llm-d-router`. When a sandbox wakes after suspension, `session-affinity-scorer` steers the request back to the `vLLM` replica holding that session's resident HBM or offloaded Host-DRAM KV blocks.
 
 ## Prerequisites
@@ -101,7 +125,13 @@ export INTERACTIVE_ACTOR_IMAGE="$(docker inspect --format='{{index .RepoDigests 
 
 #### Option B: OpenCode (`ACTOR_TEMPLATE=opencode-interactive`)
 
-Build [`../actors/opencode/Dockerfile`](../actors/opencode/Dockerfile) directly from `guides/agent-substrate/actors/opencode`. Its [`../actors/opencode/entrypoint.sh`](../actors/opencode/entrypoint.sh) renders [`../actors/opencode/opencode.json.tmpl`](../actors/opencode/opencode.json.tmpl), starts `opencode serve` on `127.0.0.1:4096`, and launches [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) to serve `:80` and `:8081` while proxying outbound `llm-d` traffic over loopback `:8082` with `X-Hermes-Session-Id` and `X-Hermes-Turn-Trace`:
+Build [`../actors/opencode/Dockerfile`](../actors/opencode/Dockerfile) directly from
+`guides/agent-substrate/actors/opencode`. Its
+[`../actors/opencode/entrypoint.sh`](../actors/opencode/entrypoint.sh) renders
+[`../actors/opencode/opencode.json.tmpl`](../actors/opencode/opencode.json.tmpl), starts `opencode serve` on
+`127.0.0.1:4096`, and launches [`../actors/opencode/adapter.py`](../actors/opencode/adapter.py) to serve `:80`
+and `:8081` while proxying outbound `llm-d` traffic over loopback `:8082` with `X-Hermes-Session-Id` and
+`X-Hermes-Turn-Trace`:
 
 ```bash
 export ACTOR_TEMPLATE=opencode-interactive
@@ -239,7 +269,12 @@ kubectl port-forward svc/session-gateway 8080:8080 -n ${NAMESPACE}
 
 ![Interactive Chat View](docs/images/chat-view.png)
 
-In the **Chat** view, each multi-turn session runs inside its own sandboxed actor. Turn 1 clones `llm-d-router` at runtime and outputs a `go test -bench` table, and Turn 2 resumes the sandbox to inspect the existing files without re-cloning. Underneath each assistant response, an inline 3-way latency pill shows `Total | Resume | llm-d | Hermes tools` beside a `Woke from MEMORY snapshot` badge whenever the turn restored a suspended actor. The left sidebar displays live actor statuses (`RUNNING` or `SUSPENDED`), and the top telemetry bar shows `Zero-Wake History: 0ms` when you open or reload a suspended session from SQLite.
+In the **Chat** view, each multi-turn session runs inside its own sandboxed actor. Turn 1 clones
+`llm-d-router` at runtime and outputs a `go test -bench` table, and Turn 2 resumes the sandbox to inspect the
+existing files without re-cloning. Underneath each assistant response, an inline 3-way latency pill shows
+`Total | Resume | llm-d | Hermes tools` beside a `Woke from MEMORY snapshot` badge whenever the turn restored
+a suspended actor. The left sidebar displays live actor statuses (`RUNNING` or `SUSPENDED`), and the top
+telemetry bar shows `Zero-Wake History: 0ms` when you open or reload a suspended session from SQLite.
 
 ### Dual-Plane Observability Dashboard
 
@@ -256,7 +291,12 @@ Select the **Dashboard** tab in the top-right header to monitor both the Agent S
 
 Run through the full create, suspend, zero-wake reload, warm resume, and delete lifecycle in the UI:
 
-1. **Create a session and run a benchmark**: Click **+ New Session**, then click **1. Clone & Benchmark llm-d-router** (or send a prompt asking the agent to clone `https://github.com/llm-d/llm-d-router.git` into `/workspace` and run `go test -bench`). `session-gateway` creates a new actor from `${ACTOR_TEMPLATE}`, attaches `interactive-egress-policy`, and routes the turn through `atenet-router`. The sandbox clones the repository over read-only TLS passthrough, runs the Go benchmarks inside gVisor, and reports the results with the inline 3-way latency breakdown pill.
+1. **Create a session and run a benchmark**: Click **+ New Session**, then click **1. Clone & Benchmark
+   llm-d-router** (or send a prompt asking the agent to clone `https://github.com/llm-d/llm-d-router.git` into
+   `/workspace` and run `go test -bench`). `session-gateway` creates a new actor from `${ACTOR_TEMPLATE}`,
+   attaches `interactive-egress-policy`, and routes the turn through `atenet-router`. The sandbox clones the
+   repository over read-only TLS passthrough, runs the Go benchmarks inside gVisor, and reports the results
+   with the inline 3-way latency breakdown pill.
 2. **Auto-suspend or suspend manually**: Leave the session idle for 60 seconds, or click **Suspend Actor Now** (or **Suspend** in the Dashboard fleet table). `session-gateway` suspends the actor with `SNAPSHOT_FIDELITY_MEMORY`, checkpointing memory, `/workspace/llm-d-router`, the Go build cache, and `/data` session state (`/data/.hermes` for Hermes or `/data/.local/share` and `/data/opencode-sessions.json` for OpenCode). Verify that the actor switches to `ACTOR_STATE_SUSPENDED` and holds no worker pod:
 
 ```bash
