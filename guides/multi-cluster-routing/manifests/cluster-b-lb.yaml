@@ -3,7 +3,7 @@
 # CLUSTER_B_LB_ANNOTATIONS).
 #
 # Port 80 carries requests to the router's Envoy sidecar (8081); port 9090
-# carries the EPP metrics the load scorer reads. Both are plain HTTP and
+# carries the EPP metrics the hub reads. Both are plain HTTP and
 # unauthenticated, accepted only from HUB_EGRESS_CIDR.
 #
 # Whether the load balancer is internal or public is up to the provider, usually

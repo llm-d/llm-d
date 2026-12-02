@@ -235,7 +235,7 @@ helm install optimized-baseline ${ROUTER_STANDALONE_CHART} --kube-context ${CTX_
 <!-- guide:deploy.clusters end -->
 
 > [!TIP]
-> Already running clusters? With `HUB_SCORER=load`, add `-f .../router/leaf.values.yaml` to each router's
+> Already running clusters? With `HUB_SCORER=load` or `agentic-session`, add `-f .../router/leaf.values.yaml` to each router's
 > `helm upgrade`; with `HUB_SCORER=latency`, change nothing. Then go to Step 3.
 
 ## Step 2: Deploy the model servers
@@ -254,7 +254,7 @@ kubectl --context ${CTX_B} rollout status deployment/optimized-baseline-nvidia-g
 ## Step 3: Expose cluster B to the hub
 
 The hub's cluster cannot reach cluster B's router Service, so [`manifests/cluster-b-lb.yaml`](manifests/cluster-b-lb.yaml)
-puts a load balancer in front of it: port 80 for requests, port 9090 for the metrics the load scorer reads,
+puts a load balancer in front of it: port 80 for requests, port 9090 for the metrics the hub reads,
 accepted only from `HUB_EGRESS_CIDR`. Create it once and keep it: a recreated Service can receive a recycled IP that
 takes a while to route. With `CLUSTER_B_ACCESS=clusterip`, this step does nothing.
 
@@ -282,7 +282,7 @@ echo "cluster B load balancer IP: ${LB_IP:-none after 5 minutes (a load balancer
 ## Step 4: Create the cluster list
 
 [`manifests/clusters.yaml`](manifests/clusters.yaml) has one entry per cluster: where the hub sends requests
-(`address:80`) and, for the load policy, where it reads metrics (`metricsAddress:9090`). Cluster A's address is its
+(`address:80`) and, for the load and agentic-session policies, where it reads metrics (`metricsAddress:9090`). Cluster A's address is its
 router Service; cluster B's is the load balancer from Step 3, or its router Service with `CLUSTER_B_ACCESS=clusterip`.
 Add an entry for each extra cluster; the hub reloads the list without a restart once Kubernetes updates the mounted
 ConfigMap, which can take about a minute.
@@ -308,8 +308,9 @@ envsubst '${CLUSTER_A_IP} ${CLUSTER_B_IP}' < ${REPO_ROOT}/guides/${GUIDE_NAME}/m
 ## Step 5: Deploy the hub
 
 [`router/hub.values.yaml`](router/hub.values.yaml) turns a standard router install into a hub and mounts the cluster
-list; [`router/hub-load.values.yaml`](router/hub-load.values.yaml) or
-[`router/hub-latency.values.yaml`](router/hub-latency.values.yaml) adds the routing policy.
+list; [`router/hub-load.values.yaml`](router/hub-load.values.yaml),
+[`router/hub-latency.values.yaml`](router/hub-latency.values.yaml) or
+[`router/hub-agentic-session.values.yaml`](router/hub-agentic-session.values.yaml) adds the routing policy.
 
 <!-- guide:deploy.standalone start -->
 ```bash
@@ -357,7 +358,7 @@ kill ${PF_PID}
 [`verify.py`](verify.py) sends 200 streamed requests through the hub. It passes when all of them succeed and every
 cluster serves some, then prints each cluster's share of the traffic next to its share of the model-server replicas,
 along with the time to first token. It reads each cluster's counters through its own context
-(`--cluster b=NAMESPACE@CONTEXT`). With `HUB_SCORER=load`, it first checks, inside each cluster, that the cluster
+(`--cluster b=NAMESPACE@CONTEXT`). With `HUB_SCORER=load` or `agentic-session`, it first checks, inside each cluster, that the cluster
 router serves its metrics without a token; that check does not cover the hub's path to cluster B's load balancer. It
 counts requests with vLLM's own counter, so it needs vLLM model servers.
 
@@ -395,10 +396,12 @@ The `agentic-session` policy was tested on:
 - **Cluster B is reached over plain HTTP**, accepted only from the hub cluster's source addresses. That is enough for a
   test; across untrusted networks, use an internal load balancer on a private network, or mutual TLS between the hub
   and the cluster routers. mTLS is possible today, but needs Envoy configuration on the hub and on each cluster router
-  (the router chart has no values for it yet), and the hub's metrics source set to `https` with its certificates.
+  (the router chart has no values for it yet). The hub reads metrics directly from each cluster's EPP, not through
+  Envoy: set `--metrics-cert-dir` and `--metrics-client-ca-file` on each cluster's EPP, and `scheme: https` with
+  certificates on the hub's metrics source.
 - **Addresses must be IPs** with the standard router chart: cluster B's load balancer must publish an IP, so providers that publish only a hostname (AWS) are not supported yet. If cluster A's router Service or cluster B's load balancer is recreated, re-run Step 4.
 - **With the load and agentic-session policies, cluster metrics are unauthenticated** (`leaf.values.yaml`). Keep the metrics port reachable only from the hub: the LoadBalancer's source range does this for cluster B; restrict port 9090 in the hub's cluster with a NetworkPolicy.
-- **Restarting a cluster router with one EPP fails its requests for about 30 s**: the hub notices the cluster is down
+- **With `agentic-session`, restarting a cluster router with one EPP fails its requests for about 30 s**: the hub notices the cluster is down
   only when its metrics are 30 s old (`maxMetricsAgeSeconds`). Setting it to 10 shortened this to about 10 s, with no
   false failover in 30 min across sites.
 - **Hub config changes need a restart**: after a `helm upgrade` of the hub, run `kubectl --context ${CTX_HUB} rollout restart deployment/mc-hub-epp -n ${NS_HUB}`. The cluster list is the exception: the hub reloads it.
