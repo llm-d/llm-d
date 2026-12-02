@@ -321,20 +321,7 @@ kubectl exec deploy/hermes-fleet-driver -n ${NAMESPACE} -- \
 
 In the validation above, the follow-up turn across 1,000 agents took about `20 s` with this guide's routing and about `40 s` with random routing. Reinstall the router with `ROUTER_VALUES` afterwards ([parent guide Step 1](../README.md#1-deploy-the-llm-d-router)); a reinstall restarts the EPP and resets its metrics.
 
-Size `--context-words` to the fleet: `2000` (about 2,400 tokens per session) suits 1,000 agents on the default two replicas, and each pass takes a few minutes. With `5000` at that scale, sessions outgrow GPU memory and the Host-DRAM tier, so both routers recompute every prefix and show no difference. In the [Small-Scale Trial](#small-scale-trial) with 60 agents, use `5000`.
-
-#### Sizing the Host-DRAM Tier for Session Length
-
-A replica can reuse a session's prefix only from what it still holds: GPU memory first, then its Host-DRAM tier (`cpu_bytes_to_use`, `300 GiB` per replica by default). Once the fleet's combined session history outgrows both, evicted prefixes are recomputed. Measured with 1,000 agents and one follow-up turn per session:
-
-| Private context per session | Replicas | KV reloaded from Host DRAM | Mean TTFT |
-| --- | --- | --- | --- |
-| ~2,400 tokens | 2 | `477 GB` | `1.8 s` |
-| ~2,400 tokens | 4 | `549 GB` | `0.6 s` |
-| ~6,000 tokens | 2 | `0 GB` | `20.4 s` |
-| ~6,000 tokens | 4 | `605 GB` | `10.1 s` |
-
-Size replicas and `cpu_bytes_to_use` for `agents x expected session tokens`, or add the shared-filesystem tier from [Tiered Prefix Cache](../../tiered-prefix-cache/README.md).
+Size `--context-words` to the fleet: `2000` (about 2,400 tokens per session) suits 1,000 agents on the default two replicas, and each pass takes a few minutes. With `5000` at that scale, sessions outgrow GPU memory and the Host-DRAM tier, so both routers recompute every prefix and show no difference. In the [Small-Scale Trial](#small-scale-trial) with 60 agents, use `5000`. See [Sizing the Host-DRAM Tier for Session Length](../README.md#sizing-the-host-dram-tier-for-session-length) in the parent guide for the Host-DRAM capacity table and sizing formula.
 
 ### 4. Inspect EPP Flow-Control and Session Metrics
 
