@@ -1,9 +1,10 @@
-# Hermes configuration for interactive coding sandboxes, rendered at startup
-# from ActorTemplate environment variables.
+# Hermes configuration rendered at startup from ActorTemplate environment vars.
 #
-# - `platform_toolsets.api_server` enables local shell (`terminal`) and file
-#   (`file`) tools so the agent can clone repositories, read code, and run tests
-#   inside `/workspace`.
+# - Shared system prompt (`AGENTS.md`) gives fleet agents an identical prefix
+#   (~700 tokens) so llm-d prefix-cache routing serves Turn 1 from memory.
+# - `HERMES_TOOLSETS` defaults to `[]` (benchmark) and can be set to
+#   `[terminal, file]` for interactive coding sandboxes.
+# - `HERMES_CWD` defaults to `/data` (or `/workspace` for interactive sessions).
 # - `context_length` must be >= 65536 (Hermes refuses models below 64k context).
 # - `compression.enabled: false` avoids extra background summarization calls.
 model:
@@ -16,11 +17,9 @@ providers:
     base_url: ${MODEL_BASE_URL}
 terminal:
   backend: local
-  cwd: /workspace
+  cwd: ${HERMES_CWD}
 platform_toolsets:
-  api_server:
-    - terminal
-    - file
+  api_server: ${HERMES_TOOLSETS}
 approvals:
   mode: "off"
 compression:

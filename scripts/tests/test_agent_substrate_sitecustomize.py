@@ -1,4 +1,4 @@
-"""Unit tests for guides/agent-substrate/hermes/actor/sitecustomize.py.
+"""Unit tests for guides/agent-substrate/actors/hermes/sitecustomize.py.
 
 The module patches `httpx` and `aiohttp` when it is imported. Neither library
 is installed in CI, so each test imports it against a small stand-in `httpx`
@@ -16,7 +16,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "guides/agent-substrate/hermes/actor/sitecustomize.py"
+SCRIPT = ROOT / "guides/agent-substrate/actors/hermes/sitecustomize.py"
 LLMD = "http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local/v1"
 
 
@@ -266,3 +266,78 @@ def test_executor_calls_keep_the_turn_headers(hook) -> None:
             hook._TURN_HEADERS.reset(token)
 
     assert asyncio.run(run()) == TURN
+
+
+# --- opt-in per-turn latency tracing (HERMES_TURN_TRACE=1)
+
+
+def test_turn_trace_is_disabled_by_default(hook, monkeypatch) -> None:
+    monkeypatch.delenv("HERMES_TURN_TRACE", raising=False)
+    calls: list = []
+    trace_token = hook._TURN_TRACE.set(calls)
+    try:
+        _send(hook, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), TURN)
+    finally:
+        hook._TURN_TRACE.reset(trace_token)
+    assert calls == []
+
+
+def test_turn_trace_records_json_and_sse_calls_when_enabled(hook, monkeypatch) -> None:
+    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    calls: list = []
+    trace_token = hook._TURN_TRACE.set(calls)
+    try:
+        _send(hook, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), TURN)
+    finally:
+        hook._TURN_TRACE.reset(trace_token)
+    assert len(calls) == 1
+    assert calls[0]["model"] == "Qwen/Qwen3-32B"
+    assert calls[0]["status_code"] == 200
+
+    # Incremental SSE parsing updates request_id, finish_reason, and usage.
+    entry: dict = {"duration_ms": 0.0}
+    tap = hook._SSETraceTap(entry, 0.0, parse_sse=True)
+    chunk1 = (
+        'data: {"id":"chatcmpl-1","model":"Qwen/Qwen3-32B","choices":[{"delta":{"content":"hi"}}]}\n\n'
+    ).encode("utf-8")
+    chunk2 = (
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}],'
+        '"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,'
+        '"prompt_tokens_details":{"cached_tokens":8}}}\n\ndata: [DONE]\n\n'
+    ).encode("utf-8")
+    tap.feed(chunk1[:20])
+    tap.feed(chunk1[20:] + chunk2)
+    tap.finish()
+    assert entry["request_id"] == "chatcmpl-1"
+    assert entry["finish_reason"] == "stop"
+    assert entry["usage"] == {
+        "prompt_tokens": 10,
+        "completion_tokens": 2,
+        "total_tokens": 12,
+        "cached_tokens": 8,
+    }
+
+
+def test_turn_trace_serialization_caps_header_at_6144_bytes(hook) -> None:
+    oversized_calls = [
+        {
+            "started_at": 1.0,
+            "duration_ms": 12.5,
+            "status_code": 200,
+            "target_host": "agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local",
+            "path": "/v1/chat/completions",
+            "model": "Qwen/Qwen3-32B",
+            "request_id": f"req-{i:03d}-" + ("x" * 200),
+            "routed_endpoint": "10.0.0.1:8000",
+            "envoy_upstream_ms": 10.0,
+            "finish_reason": "stop",
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120, "cached_tokens": 80},
+        }
+        for i in range(32)
+    ]
+    encoded = hook._serialize_turn_trace(oversized_calls, turn_server_ms=500.0)
+    assert len(encoded.encode("utf-8")) <= 6144
+    parsed = json.loads(encoded)
+    assert parsed["truncated"] is True
+    assert parsed["llm_call_count"] == 32
+    assert len(parsed["calls"]) < 32

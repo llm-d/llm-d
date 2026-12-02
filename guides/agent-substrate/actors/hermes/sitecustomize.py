@@ -1,20 +1,28 @@
-"""Propagate Hermes session/tier headers and collect per-turn latency traces.
+"""Propagate Hermes session and llm-d tier headers directly to the llm-d Router.
 
-Extends `hermes/actor/sitecustomize.py` for the interactive-agent actor image:
+Upstream Hermes Agent (`gateway/platforms/api_server.py`) uses `X-Hermes-Session-Id`
+to select its local SQLite conversation store, then issues an OpenAI-compatible
+chat completion via `httpx`. This lightweight `sitecustomize` hook lets Hermes
+sandboxes talk directly to the llm-d Router (`MODEL_BASE_URL`) with no proxy:
   1. Answers `agent-warmup` golden-snapshot turns in-process inside `httpx` so
      no GPU/TPU capacity is needed at snapshot build time and zero TCP sockets
-     are frozen into the gVisor checkpoint.
+     are frozen into the gVisor checkpoint. Session IDs starting with
+     `agent-warmup` are reserved for this. While the warm-up is still running
+     (until `warmup.py` writes `WARMUP_DONE_FILE`), any request whose body
+     carries the marker is answered the same way; afterwards a real
+     conversation that merely mentions the marker is sent to llm-d as usual.
   2. Captures validated inbound `X-Hermes-Session-Id` and
      `x-llm-d-inference-objective` headers on the `aiohttp` request context
      (including worker-thread handoffs via `run_in_executor`) and attaches them
      to outbound `httpx` requests to llm-d.
   3. Defaults `chat_template_kwargs.enable_thinking = False` on outbound
-     `/chat/completions` payloads so reasoning-default models emit concise
-     visible replies within per-turn `max_tokens` budgets.
-  4. Records empirically measured wall-clock latency, routing headers, finish
-     reasons, and token usage for every non-warmup outbound LLM call in a turn,
-     and attaches a bounded `X-Hermes-Turn-Trace` JSON header to the inbound
-     `/v1/chat/completions` HTTP response.
+     `/chat/completions` payloads so reasoning-default models (`Qwen/Qwen3-32B`)
+     emit concise visible replies within per-turn `max_tokens` budgets.
+  4. When `HERMES_TURN_TRACE=1` (off by default), records empirically measured
+     wall-clock latency, routing headers, finish reasons, and token usage for
+     every non-warmup outbound LLM call in a turn (streaming SSE or JSON) and
+     attaches a bounded `X-Hermes-Turn-Trace` JSON header (<= 6144 bytes) to
+     the inbound `/v1/chat/completions` HTTP response.
 """
 
 from __future__ import annotations
@@ -59,6 +67,15 @@ _TURN_TRACE: contextvars.ContextVar[list[dict[str, Any]] | None] = (
     contextvars.ContextVar("llmd_hermes_turn_trace", default=None)
 )
 _TRACE_APPEND_LOCK = threading.Lock()
+
+
+def _turn_trace_enabled() -> bool:
+    return (os.environ.get("HERMES_TURN_TRACE") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 def _sanitize_headers(raw_headers) -> dict[str, str]:
@@ -263,9 +280,15 @@ def _attach_trace_entry(
                 and content_encoding in ("", "identity")
             )
             tap = _SSETraceTap(entry, t0, parse_sse=parse_sse)
-            inner_stream = response.stream
-            if is_async and isinstance(inner_stream, httpx_mod.AsyncByteStream):
-                class _TracingAsyncStream(httpx_mod.AsyncByteStream):
+            inner_stream = getattr(response, "stream", None)
+            async_stream_cls = getattr(httpx_mod, "AsyncByteStream", None)
+            sync_stream_cls = getattr(httpx_mod, "SyncByteStream", None)
+            if (
+                is_async
+                and async_stream_cls is not None
+                and isinstance(inner_stream, async_stream_cls)
+            ):
+                class _TracingAsyncStream(async_stream_cls):
                     async def __aiter__(self):
                         try:
                             async for chunk in inner_stream:
@@ -279,8 +302,12 @@ def _attach_trace_entry(
                         await inner_stream.aclose()
 
                 response.stream = _TracingAsyncStream()
-            elif not is_async and isinstance(inner_stream, httpx_mod.SyncByteStream):
-                class _TracingSyncStream(httpx_mod.SyncByteStream):
+            elif (
+                not is_async
+                and sync_stream_cls is not None
+                and isinstance(inner_stream, sync_stream_cls)
+            ):
+                class _TracingSyncStream(sync_stream_cls):
                     def __iter__(self):
                         try:
                             for chunk in inner_stream:
@@ -361,7 +388,8 @@ def _install_aiohttp_hook() -> None:
             _WARMUP_MARKER
         )
         should_trace = (
-            request.method == "POST"
+            _turn_trace_enabled()
+            and request.method == "POST"
             and request.path.endswith("/v1/chat/completions")
             and not is_warmup
         )
@@ -548,7 +576,7 @@ def _install_httpx_hook() -> None:
         if warmup_resp is not None:
             return warmup_resp
 
-        trace_list = _TURN_TRACE.get()
+        trace_list = _TURN_TRACE.get() if _turn_trace_enabled() else None
         should_trace = (
             trace_list is not None
             and request.method == "POST"
@@ -582,7 +610,7 @@ def _install_httpx_hook() -> None:
         if warmup_resp is not None:
             return warmup_resp
 
-        trace_list = _TURN_TRACE.get()
+        trace_list = _TURN_TRACE.get() if _turn_trace_enabled() else None
         should_trace = (
             trace_list is not None
             and request.method == "POST"
