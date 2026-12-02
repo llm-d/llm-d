@@ -1,0 +1,142 @@
+name: agent-substrate
+
+env:
+  static:
+    # BRANCH lives inline in prerequisites.clone so README rendering never
+    # emits duplicate exports.
+    REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
+
+    GUIDE_NAME: agent-substrate
+    NAMESPACE: llm-d-agent-substrate
+
+    MODEL_NAME: {default: "Qwen/Qwen3-32B"}
+    INFRA_PROVIDER: {default: base, values: [base, gke]}
+
+    # Router values combine X-Hermes-Session-Id session awareness,
+    # approximate prefix-cache + in-flight token-load scoring, and 3-tier
+    # priority Flow Control.
+    ROUTER_VALUES: {default: "${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"}
+    EXTRA_HELM_ARGS: {default: ""}
+
+    # Keep the worker image at the Agent Substrate release installed on the cluster (v1.0.0 or later).
+    SUBSTRATE_VERSION: {default: "v1.0.0"}
+    SUBSTRATE_WORKER_IMAGE: {default: "ghcr.io/agent-substrate/substrate/ateworker-gvisor:${SUBSTRATE_VERSION}"}
+    # Host of the llm-d Router as the agents reach it. It is the host in the
+    # ActorTemplate's MODEL_BASE_URL and the base host each agent's EgressPolicy allows.
+    LLMD_HOST: {default: "${GUIDE_NAME}-epp.${NAMESPACE}.svc.cluster.local"}
+
+    MONITORING: {default: "false", values: ["false", "true"]}
+
+  source: ["${REPO_ROOT}/guides/env.sh"]
+
+prerequisites:
+  clone:
+    - skip_in: [ci]
+      run: |
+        export BRANCH=main # branch, tag, or commit hash
+        git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
+
+  crds:
+    - run: |
+        # GAIE_URL is calculated from GAIE_VERSION in ${REPO_ROOT}/guides/env.sh
+        kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+    - run: |
+        # ROUTER_RELEASE_URL is calculated from ROUTER_RELEASE_VERSION in ${REPO_ROOT}/guides/env.sh
+        kubectl apply -f https://github.com/llm-d/llm-d-router/${ROUTER_RELEASE_URL}/manifests.yaml
+
+  namespace:
+    - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+
+  secrets:
+    - skip_in: [ci]
+      run: |
+        export HF_TOKEN=<your HuggingFace token>
+        kubectl create secret generic llm-d-hf-token \
+          --from-literal="HF_TOKEN=${HF_TOKEN}" \
+          --namespace "${NAMESPACE}" \
+          --dry-run=client -o yaml | kubectl apply -f -
+    - run: |
+        # Bearer key shared between callers (fleet driver or session gateway) and agent sandboxes.
+        # Created once: each ActorTemplate bakes the key in, so a re-run must not rotate it.
+        kubectl get secret hermes-api-key --namespace "${NAMESPACE}" >/dev/null 2>&1 \
+          || kubectl create secret generic hermes-api-key \
+            --from-literal="HERMES_API_KEY=$(openssl rand -hex 24)" \
+            --namespace "${NAMESPACE}"
+
+deploy:
+  standalone:
+    - run: |
+        helm upgrade --install ${GUIDE_NAME} \
+            ${ROUTER_STANDALONE_CHART} \
+            -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+            -f ${ROUTER_VALUES} \
+            ${EXTRA_HELM_ARGS} \
+            -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+
+  modelserver:
+    - run: |
+        # tiered-prefix-cache's native Host-DRAM KV offloading model server, labeled for
+        # this guide and patched to a 64k context window (required by Hermes Agent).
+        kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/
+
+  wait:
+    - skip_in: [ci]
+      run: |
+        kubectl wait --for=condition=Available deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=300s
+        kubectl wait --for=condition=Available deployment -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=decode -n ${NAMESPACE} --timeout=1800s
+
+  objectives:
+    - run: kubectl apply -f ${REPO_ROOT}/guides/${GUIDE_NAME}/objectives.yaml -n ${NAMESPACE}
+
+  monitoring:
+    - when: {MONITORING: ["true"]}
+      run: kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring
+
+verify:
+  endpoint:
+    standalone:
+      - run: export IP=$(kubectl get service ${GUIDE_NAME}-epp -n ${NAMESPACE} -o jsonpath='{.spec.clusterIP}')
+
+  tests:
+    router_ready:
+      - run: |
+          # Confirm EPP Flow Control and experimental agent-identity plugin loaded cleanly.
+          kubectl logs deploy/${GUIDE_NAME}-epp -c epp -n ${NAMESPACE} | grep "Initializing Flow Control layer"
+
+    request:
+      - run: |
+          # Smoke-check llm-d serving with X-Hermes-Session-Id and priority tier headers.
+          kubectl run curl-smoke --rm -i --restart=Never \
+            --image=${CURL_TEST_IMAGE} \
+            --namespace="${NAMESPACE}" \
+            --env="IP=${IP}" \
+            --env="MODEL_NAME=${MODEL_NAME}" \
+            -- /bin/sh -c 'curl -fsS -X POST "http://${IP}/v1/chat/completions" \
+              -H "Content-Type: application/json" \
+              -H "X-Hermes-Session-Id: smoke-0001" \
+              -H "x-llm-d-inference-objective: premium-traffic" \
+              -d "{\"model\": \"${MODEL_NAME}\", \"messages\": [{\"role\": \"user\", \"content\": \"Say ready.\"}], \"max_tokens\": 16, \"chat_template_kwargs\": {\"enable_thinking\": false}}"'
+
+    prefix_cache_metrics:
+      - run: |
+          # Inspect per-replica vLLM HBM prefix-cache hit rate and Host-DRAM KV offload counters.
+          for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=decode -o jsonpath='{.items[*].metadata.name}'); do
+            echo "== ${pod}"
+            kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
+              | awk '
+                /^vllm:prefix_cache_hits_total/ {h=$NF}
+                /^vllm:prefix_cache_queries_total/ {q=$NF}
+                /^vllm:kv_offload_.*_bytes_total/ {print "  " $0}
+                END {printf "  HBM prefix-cache hit rate: %.1f%% (%.0f / %.0f tokens)\n", (q>0 ? 100*h/q : 0), h, q}
+              '
+          done
+
+cleanup:
+  - run: kubectl delete secret hermes-api-key -n ${NAMESPACE} --ignore-not-found=true
+  - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
+  - run: kubectl delete -f ${REPO_ROOT}/guides/${GUIDE_NAME}/objectives.yaml -n ${NAMESPACE} --ignore-not-found=true
+  - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/ --ignore-not-found=true
+  - when: {MONITORING: ["true"]}
+    run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+  - skip_in: [ci]
+    run: kubectl delete namespace ${NAMESPACE} --ignore-not-found=true
