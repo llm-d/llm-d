@@ -89,6 +89,7 @@ spec:
               path: /health
               port: http
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 120
           readinessProbe:
             httpGet:
@@ -106,7 +107,9 @@ spec:
             failureThreshold: 6
           lifecycle:
             # The pod leaves the Service's endpoints before the server gets
-            # SIGTERM, so a rollout fails no render.
+            # SIGTERM, so new connections go to the other pods. Keep-alive
+            # connections the router already holds to this pod stay open until
+            # SIGTERM closes them, and a render in flight on one of them fails.
             preStop:
               exec:
                 command: ["/bin/sleep", "10"]
