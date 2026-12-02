@@ -37,8 +37,21 @@ Two planes work together across both interactive sessions and large-scale fleets
    - **Default-deny egress (`atenet-egress`)**: Agent Substrate blocks all actor outbound traffic and DNS by default. Each actor receives an explicit `EgressPolicy`: air-gapped to only the in-cluster `llm-d` Router host ([`manifests/hermes-egress-policy.yaml.tmpl`](./manifests/hermes-egress-policy.yaml.tmpl)) for benchmarks, or `llm-d` plus read-only public HTTPS (`:443`) for developer coding sessions ([`manifests/egress-policy-dev.yaml.tmpl`](./manifests/egress-policy-dev.yaml.tmpl)).
 2. **Inference plane (`llm-d`)**:
    - **End-to-end session identity (`X-Hermes-Session-Id`)**: Callers send `X-Hermes-Session-Id` and `x-llm-d-inference-objective` to each sandbox. Inside the sandbox, [`actors/hermes/sitecustomize.py`](./actors/hermes/sitecustomize.py) propagates both headers onto outbound `/v1/chat/completions` calls to the `llm-d` Router (and short-circuits `agent-warmup` turns in-process during golden-snapshot creation so zero TCP sockets freeze into the gVisor checkpoint).
-   - **Session affinity and Host-DRAM KV tiering (`agent-identity` + `session-affinity-scorer`)**: `agent-identity` (`additionalSessionHeaders: ["x-hermes-session-id"]`) runs before Flow Control admission and sets the request's `FairnessID`. `session-affinity-scorer` (`strategy: session_id`, `evictionTtlSeconds: 900`) keeps a 15-minute `session_id -> replica` binding. When a paused sandbox wakes minutes later after its GPU HBM KV blocks have been evicted into that replica's **Host CPU DRAM** (via native `vLLM` CPU KV offloading on NVIDIA GPUs, or `TPURaidenOffloadingConnector` on Cloud TPU v7x Ironwood), `session-affinity-scorer` routes the turn back to the replica holding those offloaded blocks instead of recomputing prefill elsewhere.
-   - **Prefix-cache and real-time token-load scoring (`prefix-cache-scorer` + `token-load-scorer`)**: On Turn 1 (unbound session), `session-affinity-scorer` is neutral (`0` on all pods). `prefix-cache-scorer` (`weight: 3`) favors pods with the shared system prompt cached, while `token-load-scorer` (`weight: 2`, fed by `inflight-load-producer`) tracks real-time in-flight uncached prompt tokens so concurrent wake bursts spread across replicas without waiting on Prometheus scrape intervals. Because `session-affinity-scorer` is a soft weighted scorer (`weight: 2`), overloaded pods naturally shed excess bursts onto idle replicas.
+   - **Session affinity and Host-DRAM KV tiering (`agent-identity` + `session-affinity-scorer`)**:
+     `agent-identity` (`additionalSessionHeaders: ["x-hermes-session-id"]`) runs before Flow Control admission
+     and sets the request's `FairnessID`. `session-affinity-scorer` (`strategy: session_id`,
+     `evictionTtlSeconds: 900`) keeps a 15-minute `session_id -> replica` binding. When a paused sandbox wakes
+     minutes later after its GPU HBM KV blocks have been evicted into that replica's **Host CPU DRAM** (via
+     native `vLLM` CPU KV offloading on NVIDIA GPUs, or `TPURaidenOffloadingConnector` on Cloud TPU v7x
+     Ironwood), `session-affinity-scorer` routes the turn back to the replica holding those offloaded blocks
+     instead of recomputing prefill elsewhere.
+   - **Prefix-cache and real-time token-load scoring (`prefix-cache-scorer` + `token-load-scorer`)**: On Turn
+     1 (unbound session), `session-affinity-scorer` is neutral (`0` on all pods). `prefix-cache-scorer`
+     (`weight: 3`) favors pods with the shared system prompt cached, while `token-load-scorer` (`weight: 2`,
+     fed by `inflight-load-producer`) tracks real-time in-flight uncached prompt tokens so concurrent wake
+     bursts spread across replicas without waiting on Prometheus scrape intervals. Because
+     `session-affinity-scorer` is a soft weighted scorer (`weight: 2`), overloaded pods naturally shed excess
+     bursts onto idle replicas.
    - **Multi-tier Flow Control (`InferenceObjective` priority bands `100` / `0` / `-10`)**: [`objectives.yaml`](./objectives.yaml) defines three priority tiers mapped to EPP `priorityBands`:
      - `premium-traffic` (`priority: 100`): interactive, user-facing agents (`maxRequests: "1k"`).
      - `standard-traffic` (`priority: 0`): standard multi-turn agents (`maxRequests: "500"`).
@@ -66,7 +79,14 @@ Both sub-guides consume these shared directories and manifests under `guides/age
 - **Agent Substrate `v1.0.0` or later**: Installed on the cluster (`ate-system` control plane, `atenet-router`, and the gVisor sandbox class) with the matching `kubectl-ate` CLI plugin. On GKE, install with [`substrate-gke`](https://github.com/ai-on-gke/substrate-gke).
 - **Homogeneous sandbox CPU nodes**: Dedicated CPU nodes on a **single CPU platform** (all the same machine family) labeled `pool=hermes` and tainted `ate.dev/sandboxClass=hermes:NoSchedule`. Size node count to your chosen sub-guide (for example, `18` nodes of `16 vCPU` / `62 GB` for the 1,000-agent benchmark, `3` nodes of `8 vCPU` / `32 GB` for the 60-agent trial, or `1+` nodes with `8+ vCPU` / `16+ GB` for interactive sessions).
 - **Agent Substrate access and registry permissions**:
-  - **`atenet-router` SPIFFE ingress allowlist**: `atenet-router` serves TLS only and admits only listed client identities (`--ingress-allowed-spiffe-ids` / `ATE_INGRESS_ALLOWED_SPIFFE_IDS`). Include the SPIFFE ID of every caller you plan to run: `spiffe://cluster.local/ns/llm-d-agent-substrate/sa/hermes-fleet-driver` (for the fleet benchmark) and `spiffe://cluster.local/ns/llm-d-agent-substrate/sa/session-gateway` (for interactive agents). Each `ate-setup` deploy replaces the list, so preserve existing IDs when updating it; see [Reaching actors through the ingress router](https://github.com/ai-on-gke/substrate-gke#reaching-actors-through-the-ingress-router).
+  - **`atenet-router` SPIFFE ingress allowlist**: `atenet-router` serves TLS only and admits only listed
+    client identities (`--ingress-allowed-spiffe-ids` / `ATE_INGRESS_ALLOWED_SPIFFE_IDS`). Include the SPIFFE
+    ID of every caller you plan to run:
+    `spiffe://cluster.local/ns/llm-d-agent-substrate/sa/hermes-fleet-driver` (for the fleet benchmark) and
+    `spiffe://cluster.local/ns/llm-d-agent-substrate/sa/session-gateway` (for interactive agents). Each
+    `ate-setup` deploy replaces the list, so preserve existing IDs when updating it; see [Reaching actors
+    through the ingress
+    router](https://github.com/ai-on-gke/substrate-gke#reaching-actors-through-the-ingress-router).
   - **`ate-api-server` namespace label (`ate.dev/api-access=true`)**: Workloads in `${NAMESPACE}` that call `api.ate-system.svc:443` directly (such as `session-gateway`) require the namespace label `ate.dev/api-access=true` so the `ate-system` NetworkPolicy admits them:
     ```bash
     kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
@@ -166,7 +186,12 @@ kubectl get secret hermes-api-key --namespace "${NAMESPACE}" >/dev/null 2>&1 \
 
 [`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) layers `agent-identity` (`x-hermes-session-id`), `session-affinity-scorer`, `approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl` onto [`recipes/router/base.values.yaml`](../recipes/router/base.values.yaml).
 
-Deploy the router in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in front of the router: agents in the same cluster reach it through a `ClusterIP` Service, and no Gateway API infrastructure is needed. To put a Kubernetes Gateway in front instead (a managed L7 front door such as the [GKE Inference Gateway](../../docs/infrastructure/gateway/gke.md), a Gateway shared with other routes, or callers outside the cluster), see Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
+Deploy the router in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in
+front of the router: agents in the same cluster reach it through a `ClusterIP` Service, and no Gateway API
+infrastructure is needed. To put a Kubernetes Gateway in front instead (a managed L7 front door such as the
+[GKE Inference Gateway](../../docs/infrastructure/gateway/gke.md), a Gateway shared with other routes, or
+callers outside the cluster), see Gateway Mode in the [Optimized
+Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
 
 <!-- guide:deploy.standalone start -->
 ```bash
@@ -181,7 +206,12 @@ helm upgrade --install ${GUIDE_NAME} \
 
 ### 2. Deploy the Model Server with Host-DRAM KV Offloading
 
-Hermes Agent requires a model context window of at least `64k` tokens. Apply this guide's model-server overlay ([`modelserver/gpu/vllm/`](./modelserver/gpu/vllm/)): the [Tiered Prefix Cache](../tiered-prefix-cache/README.md) native CPU KV-offloading model server (`2 x TP=2` `Qwen/Qwen3-32B`, evicted KV blocks kept in Host DRAM), labeled for `agent-substrate` and patched to a `64k` context window (`--max-model-len=65536`). On GKE, set `export INFRA_PROVIDER=gke` first (or see [Cloud TPU v7x (Ironwood) Model Servers](#cloud-tpu-v7x-ironwood-model-servers)):
+Hermes Agent requires a model context window of at least `64k` tokens. Apply this guide's model-server overlay
+([`modelserver/gpu/vllm/`](./modelserver/gpu/vllm/)): the [Tiered Prefix
+Cache](../tiered-prefix-cache/README.md) native CPU KV-offloading model server (`2 x TP=2` `Qwen/Qwen3-32B`,
+evicted KV blocks kept in Host DRAM), labeled for `agent-substrate` and patched to a `64k` context window
+(`--max-model-len=65536`). On GKE, set `export INFRA_PROVIDER=gke` first (or see [Cloud TPU v7x (Ironwood)
+Model Servers](#cloud-tpu-v7x-ironwood-model-servers)):
 
 <!-- guide:deploy.modelserver start -->
 ```bash

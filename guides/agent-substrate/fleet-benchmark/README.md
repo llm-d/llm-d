@@ -287,7 +287,12 @@ kubectl exec deploy/hermes-fleet-driver -n ${NAMESPACE} -- \
     --agents ${HERMES_AGENTS} --turns 1 --recall-only --generation 2 --context-words 2000 --concurrency 200
 ```
 
-Note the `wall=` time the driver prints for the follow-up turn, and inspect the `vLLM` prefix-cache and Host-DRAM KV offload counters from the [parent guide](../README.md#inspect-vllm-prefix-cache-and-host-dram-kv-offload-metrics) before and after it. Then measure the same two turns against a baseline that picks a model server at random: install the router with [`../router/agent-substrate.baseline-random.values.yaml`](../router/agent-substrate.baseline-random.values.yaml) (same Flow Control and session identity, no scorers) and repeat with a new `--generation`:
+Note the `wall=` time the driver prints for the follow-up turn, and inspect the `vLLM` prefix-cache and
+Host-DRAM KV offload counters from the [parent
+guide](../README.md#inspect-vllm-prefix-cache-and-host-dram-kv-offload-metrics) before and after it. Then
+measure the same two turns against a baseline that picks a model server at random: install the router with
+[`../router/agent-substrate.baseline-random.values.yaml`](../router/agent-substrate.baseline-random.values.yaml)
+(same Flow Control and session identity, no scorers) and repeat with a new `--generation`:
 
 ```bash
 helm upgrade --install ${GUIDE_NAME} \
@@ -353,7 +358,13 @@ for line in urllib.request.urlopen(req, timeout=10).read().decode().splitlines()
 '
 ```
 
-Look for `llm_d_epp_flow_control_queue_size` and `llm_d_epp_flow_control_request_queue_duration_seconds_count` labeled by `priority="100"`, `priority="0"`, and `priority="-10"`, along with `llm_d_epp_fairness_id_resolved_total{source="agent_identity"}` per `X-Hermes-Session-Id`. Under saturation, queue depth accumulates in `priority="-10"` (`best-effort-traffic`) while `priority="100"` (`premium-traffic`) drains immediately. To read `vLLM` HBM prefix-cache hit rates and Host-DRAM offload bytes across replicas, run the scrape loop in the [parent guide](../README.md#inspect-vllm-prefix-cache-and-host-dram-kv-offload-metrics).
+Look for `llm_d_epp_flow_control_queue_size` and `llm_d_epp_flow_control_request_queue_duration_seconds_count`
+labeled by `priority="100"`, `priority="0"`, and `priority="-10"`, along with
+`llm_d_epp_fairness_id_resolved_total{source="agent_identity"}` per `X-Hermes-Session-Id`. Under saturation,
+queue depth accumulates in `priority="-10"` (`best-effort-traffic`) while `priority="100"` (`premium-traffic`)
+drains immediately. To read `vLLM` HBM prefix-cache hit rates and Host-DRAM offload bytes across replicas, run
+the scrape loop in the [parent
+guide](../README.md#inspect-vllm-prefix-cache-and-host-dram-kv-offload-metrics).
 
 ---
 
