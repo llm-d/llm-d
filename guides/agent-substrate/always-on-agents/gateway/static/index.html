@@ -162,6 +162,51 @@
       gap: 8px;
     }
 
+    .sidebar-runtime-picker {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sidebar-runtime-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      letter-spacing: 0.02em;
+    }
+
+    .sidebar-runtime-picker .select-tier {
+      width: 100%;
+      text-overflow: ellipsis;
+    }
+
+    .runtime-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(79, 140, 255, 0.35);
+      background: rgba(79, 140, 255, 0.12);
+      color: #bfdbfe;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-item-runtime {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+    }
+
     .btn {
       display: inline-flex;
       align-items: center;
@@ -1470,6 +1515,10 @@
     <!-- Left Sidebar -->
     <aside class="sidebar">
       <div class="sidebar-header">
+        <div class="sidebar-runtime-picker">
+          <label for="template-select" class="sidebar-runtime-label">Harness Runtime</label>
+          <select id="template-select" class="select-tier"></select>
+        </div>
         <button type="button" class="btn btn-primary" id="btn-new-session">+ New Session</button>
         <div class="sidebar-meta">
           <span id="sidebar-counts">0 sessions</span>
@@ -1564,6 +1613,7 @@
                   <tr>
                     <th>Session</th>
                     <th>Actor Name</th>
+                    <th>Runtime</th>
                     <th>Live State</th>
                     <th>Worker Pod / Node</th>
                     <th>In-Flight</th>
@@ -1658,6 +1708,10 @@
         dashSessionFilter: "",
         atespace: "",
         actorTemplate: "",
+        defaultTemplate: "",
+        availableTemplates: [],
+        selectedTemplate: "",
+        templatesSignature: "",
         modelName: "",
         idleTimeoutSeconds: 60,
       };
@@ -1671,6 +1725,7 @@
         telemetryVllmOffload: document.getElementById("telemetry-vllm-offload"),
         pillZeroWake: document.getElementById("pill-zero-wake"),
         telemetryZeroWake: document.getElementById("telemetry-zero-wake"),
+        templateSelect: document.getElementById("template-select"),
         btnNewSession: document.getElementById("btn-new-session"),
         sidebarCounts: document.getElementById("sidebar-counts"),
         sidebarIdlePolicy: document.getElementById("sidebar-idle-policy"),
@@ -2062,14 +2117,68 @@
         return state.sessions.find((s) => s.id === state.activeSessionId) || null;
       }
 
+      function syncTemplateSelect(templates, defaultTemplate) {
+        const defName = defaultTemplate || state.defaultTemplate || state.actorTemplate || "";
+        if (defName) {
+          state.defaultTemplate = defName;
+          state.actorTemplate = defName;
+        }
+        const rawList = Array.isArray(templates) && templates.length > 0
+          ? templates
+          : (defName ? [{ name: defName, ready: true, error: "", image_name: "", model_name: "" }] : []);
+        const list = rawList.filter((t) => t && typeof t.name === "string" && t.name.trim());
+        state.availableTemplates = list;
+
+        const sig = list
+          .map((t) => `${t.name}|${t.ready === false ? "0" : "1"}|${t.error || ""}|${t.image_name || ""}|${t.model_name || ""}`)
+          .join(";");
+        if (sig === state.templatesSignature && el.templateSelect.options.length > 0) {
+          return;
+        }
+        state.templatesSignature = sig;
+
+        const prev = state.selectedTemplate || el.templateSelect.value || "";
+        el.templateSelect.replaceChildren();
+        for (const tpl of list) {
+          const opt = document.createElement("option");
+          opt.value = tpl.name;
+          let label = tpl.name;
+          if (tpl.ready === false) {
+            opt.disabled = true;
+            label += tpl.error ? " (error)" : " (building)";
+            if (tpl.error) opt.title = tpl.error;
+          } else if (tpl.image_name) {
+            opt.title = tpl.model_name ? `${tpl.image_name} (${tpl.model_name})` : tpl.image_name;
+          }
+          opt.textContent = label;
+          el.templateSelect.appendChild(opt);
+        }
+
+        const prevEntry = list.find((t) => t.name === prev && t.ready !== false);
+        const defEntry = list.find((t) => t.name === defName && t.ready !== false);
+        const firstReady = list.find((t) => t.ready !== false);
+        const chosen =
+          (prevEntry && prevEntry.name) ||
+          (defEntry && defEntry.name) ||
+          (firstReady && firstReady.name) ||
+          (list[0] && list[0].name) ||
+          "";
+        if (chosen) {
+          el.templateSelect.value = chosen;
+        }
+        state.selectedTemplate = el.templateSelect.value || chosen;
+      }
+
       function renderTopTelemetry() {
+        const active = getActiveSession();
         if (state.atespace) {
-          const tplPart = state.actorTemplate ? ` · template: ${state.actorTemplate}` : "";
+          const activeTpl =
+            (active && active.actor_template) || state.defaultTemplate || state.actorTemplate;
+          const tplPart = activeTpl ? ` · runtime: ${activeTpl}` : "";
           el.atespaceLabel.textContent = `atespace: ${state.atespace}${tplPart} · model: ${state.modelName || "default"}`;
         }
         el.sidebarIdlePolicy.textContent = `idle: ${Math.round(state.idleTimeoutSeconds)}s`;
 
-        const active = getActiveSession();
         if (active) {
           const shortState = formatStateLabel(active.state);
           const extra =
@@ -2149,6 +2258,21 @@
           top.appendChild(delBtn);
           item.appendChild(top);
 
+          const runtimeRow = document.createElement("div");
+          runtimeRow.className = "session-item-runtime";
+          const actorSpan = document.createElement("span");
+          actorSpan.textContent = sess.actor_name;
+          runtimeRow.appendChild(actorSpan);
+          const sessTpl = sess.actor_template || state.defaultTemplate || state.actorTemplate || "";
+          if (sessTpl) {
+            const tplPill = document.createElement("span");
+            tplPill.className = "runtime-pill";
+            tplPill.textContent = sessTpl;
+            tplPill.title = `Harness Runtime: ${sessTpl}`;
+            runtimeRow.appendChild(tplPill);
+          }
+          item.appendChild(runtimeRow);
+
           const meta = document.createElement("div");
           meta.className = "session-item-meta";
           meta.appendChild(makeStateBadge(sess.state));
@@ -2159,7 +2283,8 @@
           } else if (sess.idle_seconds_remaining !== null && sess.idle_seconds_remaining !== undefined) {
             countdown.textContent = `idle ${Math.ceil(sess.idle_seconds_remaining)}s`;
           } else {
-            countdown.textContent = sess.actor_name;
+            const cnt = typeof sess.message_count === "number" ? sess.message_count : 0;
+            countdown.textContent = `${cnt} msg${cnt === 1 ? "" : "s"}`;
           }
           meta.appendChild(countdown);
           item.appendChild(meta);
@@ -2180,8 +2305,10 @@
         }
 
         el.activeSessionTitle.textContent = active.title || "New Session";
+        const tplName = active.actor_template || state.defaultTemplate || state.actorTemplate || "";
+        const tplPart = tplName ? ` · runtime: ${tplName}` : "";
         const podPart = active.worker_pod ? ` · worker: ${active.worker_pod}` : "";
-        el.activeSessionSub.textContent = `${active.id} · ${active.actor_name} · ${formatStateLabel(active.state)}${podPart}`;
+        el.activeSessionSub.textContent = `${active.id} · ${active.actor_name}${tplPart} · ${formatStateLabel(active.state)}${podPart}`;
 
         const canSuspend =
           !state.sending &&
@@ -2312,12 +2439,17 @@
 
         const metaRow = document.createElement("div");
         metaRow.className = "ready-card-meta";
-        const tplName = (prov && prov.actor_template) || state.actorTemplate || "default";
+        const tplName =
+          active.actor_template ||
+          (prov && prov.actor_template) ||
+          state.defaultTemplate ||
+          state.actorTemplate ||
+          "default";
         const mdlName = (prov && prov.model_name) || state.modelName || "default";
         const idleSec = Math.round(state.idleTimeoutSeconds);
 
         const metaItems = [
-          ["Template", tplName],
+          ["Runtime", tplName],
           ["Model", mdlName],
           ["State", shortState === "SUSPENDED" ? "SUSPENDED (golden snapshot)" : shortState],
         ];
@@ -2621,7 +2753,12 @@
           const data = await apiFetch("/api/sessions");
           state.sessions = data.sessions || [];
           state.atespace = data.atespace || state.atespace;
-          state.actorTemplate = data.actor_template || state.actorTemplate;
+          const defTpl = data.default_template || data.actor_template || state.defaultTemplate;
+          if (defTpl) {
+            state.defaultTemplate = defTpl;
+            state.actorTemplate = defTpl;
+          }
+          syncTemplateSelect(data.available_templates, defTpl);
           state.modelName = data.model_name || state.modelName;
           if (data.idle_timeout_seconds) {
             state.idleTimeoutSeconds = data.idle_timeout_seconds;
@@ -2690,17 +2827,16 @@
         clearError();
         el.btnNewSession.disabled = true;
         try {
+          const chosenTemplate = el.templateSelect.value || state.selectedTemplate || "";
+          const reqBody = chosenTemplate ? { actor_template: chosenTemplate } : {};
           const sess = await apiFetch("/api/sessions", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
+            body: JSON.stringify(reqBody),
           });
           if (sess.provisioning) {
             state.sessionProvisioning[sess.id] = sess.provisioning;
-            if (sess.provisioning.actor_template) {
-              state.actorTemplate = sess.provisioning.actor_template;
-            }
-            if (sess.provisioning.model_name) {
+            if (sess.provisioning.model_name && !state.modelName) {
               state.modelName = sess.provisioning.model_name;
             }
           }
@@ -2801,7 +2937,7 @@
         if (rows.length === 0) {
           const tr = document.createElement("tr");
           const td = document.createElement("td");
-          td.colSpan = 7;
+          td.colSpan = 8;
           td.className = "dash-empty";
           td.textContent = "No sessions provisioned yet.";
           tr.appendChild(td);
@@ -2826,6 +2962,16 @@
           const tdActor = document.createElement("td");
           tdActor.textContent = sess.actor_name || "N/A";
           tr.appendChild(tdActor);
+
+          const tdRuntime = document.createElement("td");
+          const sessTpl =
+            sess.actor_template || state.defaultTemplate || state.actorTemplate || "N/A";
+          const runtimePill = document.createElement("span");
+          runtimePill.className = "runtime-pill";
+          runtimePill.textContent = sessTpl;
+          runtimePill.title = sessTpl;
+          tdRuntime.appendChild(runtimePill);
+          tr.appendChild(tdRuntime);
 
           const tdState = document.createElement("td");
           tdState.appendChild(makeStateBadge(sess.state));
@@ -3459,7 +3605,14 @@
           const data = await apiFetch("/api/telemetry");
           state.telemetry = data;
           if (data.atespace) state.atespace = data.atespace;
-          if (data.actor_template) state.actorTemplate = data.actor_template;
+          const defTpl = data.default_template || data.actor_template || state.defaultTemplate;
+          if (defTpl) {
+            state.defaultTemplate = defTpl;
+            state.actorTemplate = defTpl;
+          }
+          if (Array.isArray(data.available_templates)) {
+            syncTemplateSelect(data.available_templates, defTpl);
+          }
           if (data.model_name) state.modelName = data.model_name;
           if (data.idle_timeout_seconds) state.idleTimeoutSeconds = data.idle_timeout_seconds;
           if (Array.isArray(data.sessions)) {
@@ -3481,6 +3634,9 @@
       }
 
       // Wire event listeners (zero inline onclick attributes).
+      el.templateSelect.addEventListener("change", () => {
+        state.selectedTemplate = el.templateSelect.value;
+      });
       el.btnViewChat.addEventListener("click", () => setActiveView("chat"));
       el.btnViewDashboard.addEventListener("click", () => setActiveView("dashboard"));
       el.btnDashRefresh.addEventListener("click", () => pollAll());

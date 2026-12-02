@@ -108,6 +108,7 @@ class GatewayConfig:
     router_cert_dir: str = "/run/router-client"
     atespace: str = "agent-hermes-interactive"
     actor_template: str = "hermes-interactive"
+    actor_templates: tuple[str, ...] = ()
     egress_policy_path: str = "/etc/session-gateway/egress-policy.yaml"
     hermes_key_file: str = "/var/run/secrets/hermes/HERMES_API_KEY"
     hermes_api_key: str = ""
@@ -133,6 +134,21 @@ class GatewayConfig:
             raise GatewayValidationError(
                 f"Invalid ACTOR_TEMPLATE: {self.actor_template!r}"
             )
+        if self.actor_templates:
+            deduped: list[str] = []
+            seen: set[str] = set()
+            for raw_tpl in self.actor_templates:
+                tpl = str(raw_tpl).strip()
+                if not tpl or not _K8S_NAME_RE.fullmatch(tpl):
+                    raise GatewayValidationError(
+                        f"Invalid ACTOR_TEMPLATES entry: {raw_tpl!r}"
+                    )
+                if tpl not in seen:
+                    seen.add(tpl)
+                    deduped.append(tpl)
+            if self.actor_template not in seen:
+                deduped.insert(0, self.actor_template)
+            object.__setattr__(self, "actor_templates", tuple(deduped))
         if not _HEADER_TOKEN_RE.fullmatch(self.inference_objective):
             raise GatewayValidationError(
                 f"Invalid INFERENCE_OBJECTIVE: {self.inference_objective!r}"
@@ -205,6 +221,14 @@ class GatewayConfig:
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
                 raise GatewayValidationError(f"Invalid VLLM_METRICS_URLS entry: {url!r}")
 
+        raw_templates = src.get("ACTOR_TEMPLATES", "").strip()
+        actor_templates = tuple(
+            t.strip() for t in raw_templates.split(",") if t.strip()
+        )
+        for tpl in actor_templates:
+            if not _K8S_NAME_RE.fullmatch(tpl):
+                raise GatewayValidationError(f"Invalid ACTOR_TEMPLATES entry: {tpl!r}")
+
         return cls(
             port=_parse_int("PORT", 8080),
             host=src.get("HOST", "0.0.0.0").strip() or "0.0.0.0",
@@ -218,6 +242,7 @@ class GatewayConfig:
             or "agent-hermes-interactive",
             actor_template=src.get("ACTOR_TEMPLATE", "hermes-interactive").strip()
             or "hermes-interactive",
+            actor_templates=actor_templates,
             egress_policy_path=(
                 src["EGRESS_POLICY_PATH"].strip()
                 if "EGRESS_POLICY_PATH" in src
@@ -264,6 +289,24 @@ class ActorInfo:
             "worker": self.worker or self.worker_pod,
             "node": self.node,
             "version": self.version,
+        }
+
+
+@dataclass(frozen=True)
+class ActorTemplateInfo:
+    name: str
+    ready: bool
+    error: str = ""
+    image_name: str = ""
+    model_name: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "ready": self.ready,
+            "error": self.error,
+            "image_name": self.image_name,
+            "model_name": self.model_name,
         }
 
 
@@ -526,6 +569,113 @@ def parse_kubectl_ate_actors_json(raw_json: str) -> dict[str, ActorInfo]:
             version=version,
         )
     return actors
+
+
+def _extract_short_image_name(raw_image: str) -> str:
+    """Extract strictly the short image basename (strip registry prefix, tag, and digest)."""
+    cleaned = raw_image.strip()
+    if not cleaned:
+        return ""
+    without_digest = cleaned.split("@", 1)[0]
+    basename = without_digest.rsplit("/", 1)[-1]
+    return basename.split(":", 1)[0].strip()[:128]
+
+
+def parse_actor_templates_json(raw: str) -> list[ActorTemplateInfo]:
+    """Parse `kubectl ate get actor-templates -a <atespace> -o json` output safely.
+
+    Never exposes `API_SERVER_KEY` or arbitrary container environment variables;
+    extracts only template readiness, short image basename, and `MODEL_NAME`.
+    """
+    stripped = raw.strip()
+    if not stripped:
+        return []
+    data = json.loads(stripped)
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        if "actorTemplates" in data or "actor_templates" in data or "items" in data:
+            items = (
+                data.get("actorTemplates")
+                or data.get("actor_templates")
+                or data.get("items")
+                or []
+            )
+        elif "metadata" in data or "status" in data:
+            items = [data]
+        else:
+            items = []
+    else:
+        return []
+
+    templates: list[ActorTemplateInfo] = []
+    seen_names: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        name = str(meta.get("name") or "").strip()
+        if not name or not _K8S_NAME_RE.fullmatch(name) or name in seen_names:
+            continue
+        seen_names.add(name)
+
+        status = item.get("status") if isinstance(item.get("status"), dict) else {}
+        golden = (
+            status.get("goldenSnapshotStatus")
+            if isinstance(status.get("goldenSnapshotStatus"), dict)
+            else {}
+        )
+        raw_tag = golden.get("goldenTag")
+        if isinstance(raw_tag, dict):
+            tag_name = str(raw_tag.get("name") or "").strip()
+        elif isinstance(raw_tag, str):
+            tag_name = raw_tag.strip()
+        else:
+            tag_name = ""
+
+        raw_err = golden.get("error")
+        if raw_err is None or raw_err == "":
+            raw_err = golden.get("errorMessage")
+        if isinstance(raw_err, dict):
+            err_msg = str(raw_err.get("message") or json.dumps(raw_err, separators=(",", ":")))
+        else:
+            err_msg = str(raw_err or "")
+        error = err_msg.strip()[:200]
+        ready = bool(tag_name) and not bool(error)
+
+        containers = item.get("containers")
+        if not isinstance(containers, list):
+            spec = item.get("spec")
+            containers = spec.get("containers") if isinstance(spec, dict) else None
+
+        image_name = ""
+        model_name = ""
+        if isinstance(containers, list) and containers and isinstance(containers[0], dict):
+            c0 = containers[0]
+            raw_img = c0.get("image")
+            if isinstance(raw_img, str):
+                image_name = _extract_short_image_name(raw_img)
+            env_list = c0.get("env")
+            if isinstance(env_list, list):
+                for env_item in env_list:
+                    if not isinstance(env_item, dict):
+                        continue
+                    if env_item.get("name") == "MODEL_NAME":
+                        val = env_item.get("value")
+                        if isinstance(val, str):
+                            model_name = val.strip()[:256]
+                        break
+
+        templates.append(
+            ActorTemplateInfo(
+                name=name,
+                ready=ready,
+                error=error,
+                image_name=image_name,
+                model_name=model_name,
+            )
+        )
+    return templates
 
 
 def _coerce_non_neg_float(val: Any) -> float | None:
@@ -904,6 +1054,7 @@ class SessionStore:
                     id TEXT PRIMARY KEY,
                     title TEXT,
                     actor_name TEXT,
+                    actor_template TEXT,
                     created_at REAL,
                     last_active_at REAL,
                     last_state TEXT
@@ -977,6 +1128,14 @@ class SessionStore:
                     ON llm_calls(trace_id, call_index);
                 """
             )
+            session_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "actor_template" not in session_cols:
+                self._conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN actor_template TEXT"
+                )
             existing_cols = {
                 row["name"]
                 for row in self._conn.execute("PRAGMA table_info(turn_traces)").fetchall()
@@ -1001,19 +1160,21 @@ class SessionStore:
         actor_name: str,
         now: float,
         last_state: str = ACTOR_STATE_SUSPENDED,
+        actor_template: str | None = None,
     ) -> dict[str, Any]:
         with self._conn:
             self._conn.execute(
                 """
-                INSERT INTO sessions (id, title, actor_name, created_at, last_active_at, last_state)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO sessions (id, title, actor_name, actor_template, created_at, last_active_at, last_state)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, title, actor_name, now, now, last_state),
+                (session_id, title, actor_name, actor_template, now, now, last_state),
             )
         return {
             "id": session_id,
             "title": title,
             "actor_name": actor_name,
+            "actor_template": actor_template,
             "created_at": now,
             "last_active_at": now,
             "last_state": last_state,
@@ -1022,7 +1183,7 @@ class SessionStore:
     def list_sessions(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
-            SELECT s.id, s.title, s.actor_name, s.created_at, s.last_active_at, s.last_state,
+            SELECT s.id, s.title, s.actor_name, s.actor_template, s.created_at, s.last_active_at, s.last_state,
                    COUNT(m.id) AS message_count
             FROM sessions s
             LEFT JOIN messages m ON m.session_id = s.id
@@ -1035,7 +1196,7 @@ class SessionStore:
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             """
-            SELECT id, title, actor_name, created_at, last_active_at, last_state
+            SELECT id, title, actor_name, actor_template, created_at, last_active_at, last_state
             FROM sessions
             WHERE id = ?
             """,
@@ -1437,8 +1598,10 @@ class SubstrateController(abc.ABC):
     """Pluggable control-plane adapter for Agent Substrate actor lifecycle."""
 
     @abc.abstractmethod
-    async def create_actor(self, actor_name: str) -> None:
-        """Create a new actor from ACTOR_TEMPLATE in ATESPACE."""
+    async def create_actor(
+        self, actor_name: str, *, actor_template: str | None = None
+    ) -> None:
+        """Create a new actor from `actor_template` (or default ACTOR_TEMPLATE) in ATESPACE."""
 
     @abc.abstractmethod
     async def apply_egress_policy(self, actor_name: str, policy_path: str) -> None:
@@ -1464,6 +1627,10 @@ class SubstrateController(abc.ABC):
         """Read-only status lookup for a single actor (never wakes actors)."""
         actors = await self.list_actors()
         return actors.get(actor_name)
+
+    async def list_actor_templates(self) -> list[ActorTemplateInfo]:
+        """Read-only list of ActorTemplates in ATESPACE (never wakes actors)."""
+        return []
 
 
 class KubectlAteController(SubstrateController):
@@ -1507,8 +1674,13 @@ class KubectlAteController(SubstrateController):
             )
         return out_text
 
-    async def create_actor(self, actor_name: str) -> None:
+    async def create_actor(
+        self, actor_name: str, *, actor_template: str | None = None
+    ) -> None:
         _validate_actor_name(actor_name)
+        template_name = (actor_template or self._config.actor_template).strip()
+        if not _K8S_NAME_RE.fullmatch(template_name):
+            raise GatewayValidationError(f"Invalid actor_template: {template_name!r}")
         await self._run(
             [
                 "create",
@@ -1516,7 +1688,7 @@ class KubectlAteController(SubstrateController):
                 "-a",
                 self._config.atespace,
                 "--template",
-                self._config.actor_template,
+                template_name,
                 actor_name,
             ]
         )
@@ -1580,6 +1752,12 @@ class KubectlAteController(SubstrateController):
         )
         parsed = parse_kubectl_ate_actors_json(out)
         return parsed.get(actor_name)
+
+    async def list_actor_templates(self) -> list[ActorTemplateInfo]:
+        out = await self._run(
+            ["get", "actor-templates", "-a", self._config.atespace, "-o", "json"]
+        )
+        return parse_actor_templates_json(out)
 
 
 class RouterTLSProvider:
@@ -1877,6 +2055,11 @@ class SessionGateway:
         self._actor_locks: dict[str, asyncio.Lock] = {}
         self._lifecycle_op: dict[str, str] = {}
         self._actor_cache: dict[str, ActorInfo] = {}
+        self._template_cache: list[ActorTemplateInfo] = []
+        self._template_cache_ts: float | None = None
+        self._template_cache_discovered: bool = False
+        self._template_cache_error: str | None = None
+        self.template_cache_ttl_seconds: float = 15.0
         self._http_client: aiohttp.ClientSession | None = None
         self.wake_poll_interval_seconds: float = 1.5
         self.sse_keepalive_seconds: float = 15.0
@@ -1959,6 +2142,79 @@ class SessionGateway:
         self._actor_cache = merged
         return dict(merged)
 
+    def _fallback_actor_templates(self) -> list[ActorTemplateInfo]:
+        names = self.config.actor_templates or (self.config.actor_template,)
+        return [ActorTemplateInfo(name=name, ready=True) for name in names]
+
+    async def refresh_actor_templates(
+        self, *, allow_stale: bool = True
+    ) -> tuple[list[ActorTemplateInfo], str | None, bool]:
+        """Discover ActorTemplates in ATESPACE with TTL caching and safe fallback.
+
+        Returns `(templates, substrate_error, discovered_live)`.
+        """
+        now = self.clock()
+        if (
+            allow_stale
+            and self._template_cache_ts is not None
+            and (now - self._template_cache_ts) < self.template_cache_ttl_seconds
+        ):
+            return (
+                list(self._template_cache),
+                self._template_cache_error,
+                self._template_cache_discovered,
+            )
+
+        try:
+            raw_templates = await self.controller.list_actor_templates()
+        except Exception as exc:
+            err_msg = str(exc)
+            if allow_stale and self._template_cache:
+                return (
+                    list(self._template_cache),
+                    err_msg,
+                    self._template_cache_discovered,
+                )
+            return (self._fallback_actor_templates(), err_msg, False)
+
+        if not raw_templates:
+            fallback = self._fallback_actor_templates()
+            self._template_cache = fallback
+            self._template_cache_ts = now
+            self._template_cache_discovered = False
+            self._template_cache_error = None
+            return (list(fallback), None, False)
+
+        by_name = {t.name: t for t in raw_templates}
+        if self.config.actor_templates:
+            ordered = [
+                by_name[name]
+                for name in self.config.actor_templates
+                if name in by_name
+            ]
+            if not ordered:
+                fallback = [
+                    ActorTemplateInfo(name=self.config.actor_template, ready=True)
+                ]
+                self._template_cache = fallback
+                self._template_cache_ts = now
+                self._template_cache_discovered = False
+                self._template_cache_error = None
+                return (list(fallback), None, False)
+        else:
+            ordered = []
+            if self.config.actor_template in by_name:
+                ordered.append(by_name[self.config.actor_template])
+            for name in sorted(by_name):
+                if name != self.config.actor_template:
+                    ordered.append(by_name[name])
+
+        self._template_cache = ordered
+        self._template_cache_ts = now
+        self._template_cache_discovered = True
+        self._template_cache_error = None
+        return (list(ordered), None, True)
+
     def _enrich_session(
         self,
         sess: dict[str, Any],
@@ -1987,6 +2243,9 @@ class SessionGateway:
                 idle_remaining = max(0.0, round(self.config.idle_timeout_seconds - elapsed, 1))
 
         enriched = dict(sess)
+        enriched["actor_template"] = (
+            str(sess.get("actor_template") or "").strip() or self.config.actor_template
+        )
         enriched["state"] = state
         enriched["worker_pod"] = live.worker_pod if live is not None else ""
         enriched["worker"] = (live.worker or live.worker_pod) if live is not None else ""
@@ -2024,6 +2283,18 @@ class SessionGateway:
             return web.json_response({"status": "not_ready", "db": "error"}, status=503)
         return web.json_response({"status": "ready", "db": "ok"})
 
+    async def handle_list_templates(self, request: web.Request) -> web.Response:
+        templates, substrate_error, _ = await self.refresh_actor_templates(
+            allow_stale=False
+        )
+        return web.json_response(
+            {
+                "default_template": self.config.actor_template,
+                "templates": [t.to_dict() for t in templates],
+                "substrate_error": substrate_error,
+            }
+        )
+
     async def handle_list_sessions(self, request: web.Request) -> web.Response:
         now = self.clock()
         substrate_error: str | None = None
@@ -2033,6 +2304,10 @@ class SessionGateway:
             substrate_error = str(exc)
             live_actors = dict(self._actor_cache)
 
+        templates, tpl_err, _ = await self.refresh_actor_templates(allow_stale=True)
+        if tpl_err and not substrate_error:
+            substrate_error = tpl_err
+
         raw_sessions = self.store.list_sessions()
         sessions = [self._enrich_session(s, live_actors, now) for s in raw_sessions]
         return web.json_response(
@@ -2040,6 +2315,8 @@ class SessionGateway:
                 "sessions": sessions,
                 "atespace": self.config.atespace,
                 "actor_template": self.config.actor_template,
+                "default_template": self.config.actor_template,
+                "available_templates": [t.to_dict() for t in templates],
                 "model_name": self.config.model_name,
                 "inference_objective": self.config.inference_objective,
                 "idle_timeout_seconds": self.config.idle_timeout_seconds,
@@ -2049,6 +2326,7 @@ class SessionGateway:
 
     async def handle_create_session(self, request: web.Request) -> web.Response:
         title = "New Session"
+        requested_template: str | None = None
         if request.can_read_body:
             raw = await request.read()
             if raw.strip():
@@ -2069,6 +2347,66 @@ class SessionGateway:
                         )
                     if cleaned:
                         title = cleaned
+                if "actor_template" in payload and payload["actor_template"] is not None:
+                    if not isinstance(payload["actor_template"], str):
+                        return web.json_response(
+                            {"error": "actor_template must be a string"}, status=400
+                        )
+                    cleaned_tpl = payload["actor_template"].strip()
+                    if not cleaned_tpl or not _K8S_NAME_RE.fullmatch(cleaned_tpl):
+                        return web.json_response(
+                            {
+                                "error": (
+                                    f"Invalid actor_template: "
+                                    f"{payload['actor_template']!r}"
+                                )
+                            },
+                            status=400,
+                        )
+                    requested_template = cleaned_tpl
+
+        chosen_template = requested_template or self.config.actor_template
+        matched_template: ActorTemplateInfo | None = None
+        if requested_template is not None:
+            if (
+                self.config.actor_templates
+                and chosen_template not in self.config.actor_templates
+            ):
+                return web.json_response(
+                    {
+                        "error": (
+                            f"ActorTemplate {chosen_template!r} is not in allowed "
+                            f"ACTOR_TEMPLATES"
+                        )
+                    },
+                    status=400,
+                )
+            templates, disc_err, disc_live = await self.refresh_actor_templates(
+                allow_stale=False
+            )
+            if disc_err is None and disc_live:
+                matched_template = next(
+                    (t for t in templates if t.name == chosen_template), None
+                )
+                if matched_template is None:
+                    return web.json_response(
+                        {"error": f"Unknown ActorTemplate: {chosen_template}"},
+                        status=400,
+                    )
+                if not matched_template.ready:
+                    reason = (
+                        f": {matched_template.error}"
+                        if matched_template.error
+                        else " (golden snapshot not ready)"
+                    )
+                    return web.json_response(
+                        {
+                            "error": (
+                                f"ActorTemplate {chosen_template} is not ready{reason}"
+                            )
+                        },
+                        status=409,
+                    )
 
         session_id = f"sess-{secrets.token_hex(4)}"
         actor_name = f"agent-{secrets.token_hex(4)}"
@@ -2092,7 +2430,9 @@ class SessionGateway:
 
         t_actor = time.monotonic()
         try:
-            await self.controller.create_actor(actor_name)
+            await self.controller.create_actor(
+                actor_name, actor_template=chosen_template
+            )
         except Exception as exc:
             LOGGER.error("Failed to create actor %s: %s", actor_name, exc)
             return web.json_response(
@@ -2129,6 +2469,7 @@ class SessionGateway:
             actor_name=actor_name,
             now=now,
             last_state=ACTOR_STATE_SUSPENDED,
+            actor_template=chosen_template,
         )
         self.set_cached_actor_state(actor_name, ACTOR_STATE_SUSPENDED)
         enriched = self._enrich_session(session, self._actor_cache, now)
@@ -2136,8 +2477,12 @@ class SessionGateway:
         enriched["provisioning"] = {
             "create_actor_ms": create_actor_ms,
             "apply_egress_policy_ms": apply_egress_policy_ms,
-            "actor_template": self.config.actor_template,
-            "model_name": self.config.model_name,
+            "actor_template": chosen_template,
+            "model_name": (
+                matched_template.model_name
+                if matched_template is not None and matched_template.model_name
+                else self.config.model_name
+            ),
         }
         return web.json_response(enriched, status=201)
 
@@ -3265,8 +3610,9 @@ class SessionGateway:
         now = self.clock()
         actors_task = self.refresh_actor_states(allow_stale=False)
         vllm_task = self.vllm_scraper.scrape(self.http_client)
-        actors_res, vllm_res = await asyncio.gather(
-            actors_task, vllm_task, return_exceptions=True
+        templates_task = self.refresh_actor_templates(allow_stale=True)
+        actors_res, vllm_res, templates_res = await asyncio.gather(
+            actors_task, vllm_task, templates_task, return_exceptions=True
         )
 
         substrate_error: str | None = None
@@ -3281,6 +3627,15 @@ class SessionGateway:
         else:
             vllm_snapshot = vllm_res
 
+        if isinstance(templates_res, Exception):
+            templates = self._fallback_actor_templates()
+            if not substrate_error:
+                substrate_error = str(templates_res)
+        else:
+            templates, tpl_err, _ = templates_res
+            if tpl_err and not substrate_error:
+                substrate_error = tpl_err
+
         raw_sessions = self.store.list_sessions()
         session_telemetry = [
             self._enrich_session(s, live_actors, now) for s in raw_sessions
@@ -3294,6 +3649,8 @@ class SessionGateway:
                 "timestamp": now,
                 "atespace": self.config.atespace,
                 "actor_template": self.config.actor_template,
+                "default_template": self.config.actor_template,
+                "available_templates": [t.to_dict() for t in templates],
                 "model_name": self.config.model_name,
                 "idle_timeout_seconds": self.config.idle_timeout_seconds,
                 "actors": {name: info.to_dict() for name, info in live_actors.items()},
@@ -3364,6 +3721,7 @@ def create_app(
     app.router.add_get("/", gateway.handle_index)
     app.router.add_get("/healthz", gateway.handle_healthz)
     app.router.add_get("/readyz", gateway.handle_readyz)
+    app.router.add_get("/api/templates", gateway.handle_list_templates)
     app.router.add_get("/api/sessions", gateway.handle_list_sessions)
     app.router.add_post("/api/sessions", gateway.handle_create_session)
     app.router.add_get("/api/sessions/{id}", gateway.handle_get_session)
