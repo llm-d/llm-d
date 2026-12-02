@@ -73,7 +73,7 @@ For agentic and multi-turn workloads, use `agentic-session`.
     pods, so a larger cluster takes more sessions and load spreads evenly across pods.
   - **Spill over:** a session moves only when its cluster is full, to the cluster the TTFT and KV-cache scorers
     pick, and stays there until it is idle for 30 minutes (`stickTtlSeconds`).
-  - **Failover:** a cluster whose metrics stop arriving for 30 s counts as down, and its sessions move to the
+  - **Failover:** a cluster whose metrics stop arriving for 30 s (`maxMetricsAgeSeconds`) counts as down, and its sessions move to the
     other clusters, so the clusters back each other up.
   - **Tenant affinity (optional):** pin a tenant to a specific cluster, for example to give a key tenant dedicated
     or faster hardware, or to keep its shared prompts in one cluster's cache. List tenants
@@ -212,7 +212,7 @@ kubectl --context ${CTX_B} create secret generic llm-d-hf-token \
 ## Step 1: Deploy the cluster routers
 
 Cluster A's router goes into the hub's Kubernetes cluster and cluster B's into the other one. With
-`HUB_SCORER=load`, `LEAF_VALUES` adds [`router/leaf.values.yaml`](router/leaf.values.yaml) to each cluster router so
+`HUB_SCORER=load` or `agentic-session`, `LEAF_VALUES` adds [`router/leaf.values.yaml`](router/leaf.values.yaml) to each cluster router so
 the hub can read its metrics. With `HUB_SCORER=latency`, the cluster routers need no changes.
 
 <!-- guide:deploy.clusters start -->
@@ -385,15 +385,22 @@ The `agentic-session` policy was tested on:
   prefix-cache hit rate rose from 34 to 42% to 52 to 73%.
 - **A controlled run with clusters of 5, 2 and 2 pods:** sessions split 56 / 23 / 21%. Restarting a pod moved no
   session, and taking a cluster down moved only that cluster's sessions.
+- **Failover and scale:** a 2 min network cut to one cluster: 15,966 of 16,000 requests succeeded (the 32 in flight
+  timed out); 3 h of multi-tenant agentic load with a burst and a cluster down for 15 min: 61,442 of 61,444
+  succeeded; 186 requests/s through the hub: under 0.5 CPU, 23 ms added (mostly the network hop).
 
 ## Known Constraints
 
 - **The latency scorer needs streamed traffic** (`latency`, and the spill pick of `agentic-session`): it learns only from streamed responses, so with non-streamed requests every cluster scores the same.
 - **Cluster B is reached over plain HTTP**, accepted only from the hub cluster's source addresses. That is enough for a
-  test; across untrusted networks, use an internal load balancer on a private network, or put TLS or mutual TLS in
-  front of the router. The router chart's Envoy cannot open TLS to a remote cluster today.
+  test; across untrusted networks, use an internal load balancer on a private network, or mutual TLS between the hub
+  and the cluster routers. mTLS is possible today, but needs Envoy configuration on the hub and on each cluster router
+  (the router chart has no values for it yet), and the hub's metrics source set to `https` with its certificates.
 - **Addresses must be IPs** with the standard router chart: cluster B's load balancer must publish an IP, so providers that publish only a hostname (AWS) are not supported yet. If cluster A's router Service or cluster B's load balancer is recreated, re-run Step 4.
 - **With the load and agentic-session policies, cluster metrics are unauthenticated** (`leaf.values.yaml`). Keep the metrics port reachable only from the hub: the LoadBalancer's source range does this for cluster B; restrict port 9090 in the hub's cluster with a NetworkPolicy.
+- **Restarting a cluster router with one EPP fails its requests for about 30 s**: the hub notices the cluster is down
+  only when its metrics are 30 s old (`maxMetricsAgeSeconds`). Setting it to 10 shortened this to about 10 s, with no
+  false failover in 30 min across sites.
 - **Hub config changes need a restart**: after a `helm upgrade` of the hub, run `kubectl --context ${CTX_HUB} rollout restart deployment/mc-hub-epp -n ${NS_HUB}`. The cluster list is the exception: the hub reloads it.
 
 ## Cleanup
