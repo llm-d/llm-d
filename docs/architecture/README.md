@@ -70,7 +70,6 @@ llm-d supports proactive, SLO-aware autoscaling driven by metrics exported by th
 
 - **[KEDA + EPP Metrics](autoscaling/keda-epp.md)**: Scaling on real-time queuing signals (queue depth, pool saturation, token backlog) using KEDA Prometheus triggers.
 - **[SLO-Aware Autoscaling](autoscaling/slo-aware-keda.md)**: Closed-loop control scaling replicas based on estimated latency headroom against SLO targets.
-- **[Workload Variant Autoscaler (WVA)](autoscaling/wva.md)**: Global multi-variant optimization across heterogeneous hardware (deprecated).
 
 See [Autoscaling](autoscaling/README.md) for full details.
 
