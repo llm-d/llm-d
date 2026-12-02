@@ -64,6 +64,7 @@ spec:
         activationThreshold: "0"
         ignoreNullValues: "false"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Offered requests/s at the router, flow control off: admitted plus shed for
@@ -83,6 +84,7 @@ spec:
         activationThreshold: "0"
         ignoreNullValues: "false"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Output tokens/s decode produced.
@@ -97,6 +99,7 @@ spec:
         threshold: "1"
         activationThreshold: "0"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Requests/s decode finished (gen / ok = mean output length).
@@ -111,6 +114,7 @@ spec:
         threshold: "1"
         activationThreshold: "0"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Decode pods exporting metrics.
@@ -125,6 +129,7 @@ spec:
         threshold: "1"
         activationThreshold: "0"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Guard: mean decode KV cache usage.
@@ -139,6 +144,7 @@ spec:
         threshold: "1"
         activationThreshold: "0"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Guard: decode ITL p90 over 2 min; `> 0` drops an idle window's NaN.
@@ -154,6 +160,7 @@ spec:
         threshold: "1"
         activationThreshold: "0"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
   advanced:
