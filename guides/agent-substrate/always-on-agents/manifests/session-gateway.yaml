@@ -3,7 +3,7 @@
 # Expects in the target namespace (`llm-d-agent-substrate` by default):
 #   - Secret `hermes-api-key` (`HERMES_API_KEY`, created by the parent guide)
 #   - ConfigMap `interactive-egress-policy` (key `egress-policy.yaml`, rendered
-#     from `../manifests/egress-policy-dev.yaml.tmpl`)
+#     from `guides/agent-substrate/manifests/hermes-egress-policy.yaml.tmpl`)
 #   - Namespace label `ate.dev/api-access=true` so NetworkPolicy allows dialing
 #     `api.ate-system.svc:443`
 #   - Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}`

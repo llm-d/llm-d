@@ -74,7 +74,11 @@ Four architectural properties work together across every session:
    Actor Now**), `IdleSuspender` checkpoints the actor with `SNAPSHOT_FIDELITY_MEMORY` and releases its worker
    pod. Sending a new prompt triggers an implicit `ResumeActor` through `atenet-router`, restoring process
    memory, `/workspace`, `/data` session state, and the Go build cache.
-2. **Generic zero-credential sandbox**: Neither harness image includes pre-cloned repositories or embedded secrets. Agent Substrate blocks all actor egress by default, and [`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl) opens only cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus read-only HTTPS TLS passthrough on port `443` to public GitHub and Go module mirrors.
+2. **Generic zero-credential sandbox**: Neither harness image includes pre-cloned repositories or embedded
+   secrets. Agent Substrate blocks all actor egress by default, and
+   [`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl) opens only
+   cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus read-only HTTPS TLS
+   passthrough on port `443` to public GitHub and Go module mirrors.
 3. **Dual-plane latency breakdown**: Each completed turn decomposes end-to-end latency into three parts:
    `total_ms = actor_resume_ms + inference_ms + actor_exec_ms`. The actor reports `inference_ms`,
    `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Hermes-Turn-Trace` (via
@@ -106,7 +110,12 @@ export LLMD_BASE_URL="http://${LLMD_HOST}:80/v1"
 
 ### 1. Choose Your Agent Harness (`hermes` or `opencode`)
 
-Both harnesses share the same [`../manifests/hermes-workerpool.yaml.tmpl`](../manifests/hermes-workerpool.yaml.tmpl), [`../manifests/hermes-template.yaml.tmpl`](../manifests/hermes-template.yaml.tmpl), [`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl), and `session-gateway`. Pick Option A or Option B to set `ACTOR_TEMPLATE`, build and push the actor image, and pin `INTERACTIVE_ACTOR_IMAGE` by digest so restored sandboxes always match the golden snapshot.
+Both harnesses share the same
+[`../manifests/hermes-workerpool.yaml.tmpl`](../manifests/hermes-workerpool.yaml.tmpl),
+[`../manifests/hermes-template.yaml.tmpl`](../manifests/hermes-template.yaml.tmpl),
+[`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl), and
+`session-gateway`. Pick Option A or Option B to set `ACTOR_TEMPLATE`, build and push the actor image, and pin
+`INTERACTIVE_ACTOR_IMAGE` by digest so restored sandboxes always match the golden snapshot.
 
 #### Option A: Hermes Agent (`ACTOR_TEMPLATE=hermes-interactive`)
 
@@ -225,12 +234,15 @@ echo "Golden snapshot: ${GOLDEN}"
 
 ### 4. Deploy the Egress Policy ConfigMap and Session Gateway
 
-Render the shared [`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl) into ConfigMap `interactive-egress-policy` (mounted at `/etc/session-gateway/egress-policy.yaml`), then deploy [`manifests/session-gateway.yaml`](./manifests/session-gateway.yaml):
+Render the shared
+[`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl) into ConfigMap
+`interactive-egress-policy` (mounted at `/etc/session-gateway/egress-policy.yaml`), then deploy
+[`manifests/session-gateway.yaml`](./manifests/session-gateway.yaml):
 
 ```bash
 INTERACTIVE_EGRESS_FILE=$(mktemp)
 envsubst '${LLMD_HOST}' \
-  < guides/agent-substrate/manifests/egress-policy-dev.yaml.tmpl \
+  < guides/agent-substrate/manifests/hermes-egress-policy.yaml.tmpl \
   > "${INTERACTIVE_EGRESS_FILE}"
 kubectl create configmap interactive-egress-policy \
   --from-file=egress-policy.yaml="${INTERACTIVE_EGRESS_FILE}" \
