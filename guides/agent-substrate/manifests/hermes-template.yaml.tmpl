@@ -6,11 +6,11 @@
 # Defaults (1,000-agent fleet benchmark):
 #   - ACTOR_TEMPLATE=hermes-dense, WORKLOAD_LABEL=hermes
 #   - MAX_TOKENS=64, CONTEXT_LENGTH=65536
-#   - HERMES_TOOLSETS=[], HERMES_CWD=/data, HERMES_TURN_TRACE=0
+#   - HERMES_TOOLSETS=[], HERMES_CWD=/data, AGENT_TURN_TRACE=0
 #   - ACTOR_CPU_MILLICORES=1000, ACTOR_MEM_BYTES=1073741824 (1Gi)
 #
 # Interactive coding templates can override with HERMES_TOOLSETS="[terminal, file]",
-# HERMES_CWD=/workspace, HERMES_TURN_TRACE=1, MAX_TOKENS=4096,
+# HERMES_CWD=/workspace, AGENT_TURN_TRACE=1, MAX_TOKENS=4096,
 # ACTOR_CPU_MILLICORES=2000, and ACTOR_MEM_BYTES=4294967296 (4Gi).
 #
 # `SNAPSHOT_FIDELITY_MEMORY` captures process memory and the container's root
@@ -41,8 +41,8 @@ containers:
         value: "${HERMES_TOOLSETS}"
       - name: HERMES_CWD
         value: "${HERMES_CWD}"
-      - name: HERMES_TURN_TRACE
-        value: "${HERMES_TURN_TRACE}"
+      - name: AGENT_TURN_TRACE
+        value: "${AGENT_TURN_TRACE}"
     # Resume returns, and the golden snapshot is taken, only after this probe
     # answers 200, which warmup.py does once the warm-up turns have completed.
     wakeupProbe:
