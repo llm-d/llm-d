@@ -15,8 +15,8 @@ Once you deploy and verify the shared stack below, pick a workload sub-guide:
 
 | Sub-Guide | Focus | Actor Target & Profile |
 | --- | --- | --- |
-| **[1,000-Agent Fleet Scale Benchmark](./fleet-benchmark/README.md)** | Deploy and benchmark 1,000 stateful Hermes Agent sandboxes across 3 priority tiers, verifying sub-second wake bursts, suspend and resume recall, Host-DRAM KV reuse, and Flow Control isolation (includes a 60-agent small-scale trial). | `actors/hermes` (`--target base`), `HERMES_TOOLSETS=[]`, `HERMES_TURN_TRACE=0` |
-| **Always-On Sandboxed Agents** (`./always-on-agents/README.md`, added in Part 2) | Interactive coding sessions with a zero-wake session gateway, developer toolsets (`[terminal, file]`), per-turn latency tracing, and a live dual-plane observability dashboard. | `actors/hermes` (`--target dev`), `HERMES_TOOLSETS=[terminal, file]`, `HERMES_TURN_TRACE=1` |
+| **[1,000-Agent Fleet Scale Benchmark](./fleet-benchmark/README.md)** | Deploy and benchmark 1,000 stateful Hermes Agent sandboxes across 3 priority tiers, verifying sub-second wake bursts, suspend and resume recall, Host-DRAM KV reuse, and Flow Control isolation (includes a 60-agent small-scale trial). | `actors/hermes` (`--target base`), `HERMES_TOOLSETS=[]`, `AGENT_TURN_TRACE=0` |
+| **Always-On Sandboxed Agents** (`./always-on-agents/README.md`, added in Part 2) | Interactive coding sessions with a zero-wake session gateway, developer toolsets (`[terminal, file]`), per-turn latency tracing, and a live dual-plane observability dashboard. | `actors/hermes` (`--target dev`), `HERMES_TOOLSETS=[terminal, file]`, `AGENT_TURN_TRACE=1` |
 
 ---
 
@@ -40,9 +40,9 @@ Two planes work together across both interactive sessions and large-scale fleets
      in-cluster `llm-d` Router host (`:80`) and read-only public HTTPS (`:443`) to GitHub and Go module mirrors
      with zero credentials (drop the `tlsPassthrough` block if you want a strictly air-gapped router-only policy).
 2. **Inference plane (`llm-d`)**:
-   - **End-to-end session identity (`X-Hermes-Session-Id`)**: Callers send `X-Hermes-Session-Id` and `x-llm-d-inference-objective` to each sandbox. Inside the sandbox, [`actors/hermes/sitecustomize.py`](./actors/hermes/sitecustomize.py) propagates both headers onto outbound `/v1/chat/completions` calls to the `llm-d` Router (and short-circuits `agent-warmup` turns in-process during golden-snapshot creation so zero TCP sockets freeze into the gVisor checkpoint).
+   - **End-to-end session identity (`X-Session-Id` / `X-Hermes-Session-Id`)**: Callers send `X-Session-Id` (or `X-Hermes-Session-Id` for Hermes-native clients) and `x-llm-d-inference-objective` to each sandbox. Inside the Hermes sandbox, [`actors/hermes/sitecustomize.py`](./actors/hermes/sitecustomize.py) propagates both session headers and the tier header onto outbound `/v1/chat/completions` calls to the `llm-d` Router (and short-circuits `agent-warmup` turns in-process during golden-snapshot creation so zero TCP sockets freeze into the gVisor checkpoint).
    - **Session affinity and Host-DRAM KV tiering (`agent-identity` + `session-affinity-scorer`)**:
-     `agent-identity` (`additionalSessionHeaders: ["x-hermes-session-id"]`) runs before Flow Control admission
+     `agent-identity` (`additionalSessionHeaders: ["x-session-id", "x-hermes-session-id"]`) runs before Flow Control admission
      and sets the request's `FairnessID`. `session-affinity-scorer` (`strategy: session_id`,
      `evictionTtlSeconds: 900`) keeps a 15-minute `session_id -> replica` binding. When a paused sandbox wakes
      minutes later after its GPU HBM KV blocks have been evicted into that replica's **Host CPU DRAM** (via
@@ -60,7 +60,7 @@ Two planes work together across both interactive sessions and large-scale fleets
      - `premium-traffic` (`priority: 100`): interactive, user-facing agents (`maxRequests: "1k"`).
      - `standard-traffic` (`priority: 0`): standard multi-turn agents (`maxRequests: "500"`).
      - `best-effort-traffic` (`priority: -10`): background batch swarms (`maxRequests: "200"`, queued behind `100` and `0` and shed first under saturation).
-     - Within every band, `round-robin-fairness-policy` interleaves per-session queues keyed by `X-Hermes-Session-Id` so one chatty tool loop cannot starve other sessions in the same tier.
+     - Within every band, `round-robin-fairness-policy` interleaves per-session queues keyed by `X-Session-Id` / `X-Hermes-Session-Id` so one chatty tool loop cannot starve other sessions in the same tier.
 
 ### Shared Assets
 
@@ -71,7 +71,7 @@ Both sub-guides consume these shared directories and manifests under `guides/age
 | [`modelserver/`](./modelserver/) | Inference (`llm-d`) | `vLLM` model-server overlays with 64k+ context and Host-DRAM KV offloading for NVIDIA GPUs ([`modelserver/gpu/vllm/`](./modelserver/gpu/vllm/)) and GKE Cloud TPU v7x Ironwood ([`modelserver/tpu/v7/vllm/gke/`](./modelserver/tpu/v7/vllm/gke/)). |
 | [`router/`](./router/) | Inference (`llm-d`) | `llm-d` Router Helm values layering `agent-identity`, `session-affinity-scorer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl` ([`agent-substrate.values.yaml`](./router/agent-substrate.values.yaml)), plus a random-routing baseline ([`agent-substrate.baseline-random.values.yaml`](./router/agent-substrate.baseline-random.values.yaml)). |
 | [`objectives.yaml`](./objectives.yaml) | Inference (`llm-d`) | Three `InferenceObjective` priority tiers: `premium-traffic` (`100`), `standard-traffic` (`0`), and `best-effort-traffic` (`-10`). |
-| [`actors/hermes/`](./actors/hermes/) | Sandbox (Substrate) | Two-stage Hermes Agent `Dockerfile` (`base` for lean fleet density; `dev` adding `git`, `curl`, `ripgrep`, and Go `1.27.4` in `/workspace`), parameterized `config.yaml.tmpl` and `entrypoint.sh`, golden-snapshot `warmup.py`, and `sitecustomize.py` header propagation with opt-in `X-Hermes-Turn-Trace` capture. |
+| [`actors/hermes/`](./actors/hermes/) | Sandbox (Substrate) | Two-stage Hermes Agent `Dockerfile` (`base` for lean fleet density; `dev` adding `git`, `curl`, `ripgrep`, and Go `1.27.4` in `/workspace`), parameterized `config.yaml.tmpl` and `entrypoint.sh`, golden-snapshot `warmup.py`, and `sitecustomize.py` header propagation with opt-in `X-Agent-Turn-Trace` / `agent.turn.trace` capture. |
 | [`manifests/`](./manifests/) | Sandbox (Substrate) | Parameterized `WorkerPool` ([`hermes-workerpool.yaml.tmpl`](./manifests/hermes-workerpool.yaml.tmpl)), `ActorTemplate` ([`hermes-template.yaml.tmpl`](./manifests/hermes-template.yaml.tmpl)), and shared `EgressPolicy` ([`hermes-egress-policy.yaml.tmpl`](./manifests/hermes-egress-policy.yaml.tmpl)). |
 
 ---
@@ -190,7 +190,7 @@ kubectl get secret hermes-api-key --namespace "${NAMESPACE}" >/dev/null 2>&1 \
 
 ### 1. Deploy the `llm-d` Router
 
-[`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) layers `agent-identity` (`x-hermes-session-id`), `session-affinity-scorer`, `approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl` onto [`recipes/router/base.values.yaml`](../recipes/router/base.values.yaml).
+[`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) layers `agent-identity` (`x-session-id`, `x-hermes-session-id`), `session-affinity-scorer`, `approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl` onto [`recipes/router/base.values.yaml`](../recipes/router/base.values.yaml).
 
 Deploy the router in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in
 front of the router: agents in the same cluster reach it through a `ClusterIP` Service, and no Gateway API
@@ -333,7 +333,7 @@ With the shared `llm-d` stack verified, continue to a sub-guide:
 
 | Workload Pattern | Recommended Profile | Why It Helps |
 | --- | --- | --- |
-| **Stateful sandboxes with pause/resume + Host-DRAM KV offload (Default)** | [`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) (`prefix-cache-scorer` + `session-affinity-scorer` + `token-load-scorer`) | `session-affinity-scorer` (`X-Hermes-Session-Id`) remembers which pod holds a paused agent's Host-DRAM offloaded KV blocks even after approximate HBM LRU state ages out, while `token-load-scorer` prevents concurrent wake bursts from overloading one replica. |
+| **Stateful sandboxes with pause/resume + Host-DRAM KV offload (Default)** | [`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) (`prefix-cache-scorer` + `session-affinity-scorer` + `token-load-scorer`) | `session-affinity-scorer` (`X-Session-Id` / `X-Hermes-Session-Id`) remembers which pod holds a paused agent's Host-DRAM offloaded KV blocks even after approximate HBM LRU state ages out, while `token-load-scorer` prevents concurrent wake bursts from overloading one replica. |
 | **High KV-eviction churn with vLLM ZMQ KV events** | Layer [`precise-prefix-cache-producer`](../precise-prefix-cache-routing/README.md) with `session-affinity-scorer` + `token-load-scorer` | Subscribes to vLLM ZMQ KV events (`:5556` / `:5559`) and tokenizes on the model servers (`token-producer`), giving `prefix-cache-scorer` and `inflight-load-producer` exact resident-block visibility when using a KV-events-enabled vLLM overlay. |
 | **Stateless clients without a session ID header** | [Optimized Baseline](../optimized-baseline/README.md) (`prefix-cache-affinity-filter` + `token-load-scorer`) | Uses calibrated `peakPrefillThroughput` gating ("sticky until saturated"). Do **not** combine `prefix-cache-affinity-filter` with weighted `prefix-cache-scorer` or `session-affinity-scorer`, as weighted affinity scorers override the filter's load-break fallback. |
 | **Deep variable-length agent loops competing in one batch tier** | Layer [`program-aware-fairness` (`turn-priority`)](../turn-priority-fairness/README.md) on `priority: -10` | Replaces `round-robin-fairness-policy` in the batch band so deeper multi-turn conversations finish and release KV blocks before newly started sessions enter the pool. |

@@ -122,9 +122,29 @@ def test_only_the_session_and_tier_headers_are_extracted(hook) -> None:
     assert hook._sanitize_headers(inbound) == TURN
 
 
+def test_generic_and_hermes_session_headers_are_both_extracted_and_forwarded(hook) -> None:
+    inbound = {
+        "X-Session-Id": " sess-generic-42 ",
+        "X-Hermes-Session-Id": " agent-0007-g1 ",
+        "X-LLM-D-Inference-Objective": "premium-traffic",
+    }
+    sanitized = hook._sanitize_headers(inbound)
+    assert sanitized == {
+        "x-session-id": "sess-generic-42",
+        "x-hermes-session-id": "agent-0007-g1",
+        "x-llm-d-inference-objective": "premium-traffic",
+    }
+    _send(hook, _chat({"model": "m", "messages": []}), sanitized)
+    (sent,) = hook.sent
+    assert sent.headers["x-session-id"] == "sess-generic-42"
+    assert sent.headers["x-hermes-session-id"] == "agent-0007-g1"
+    assert sent.headers["x-llm-d-inference-objective"] == "premium-traffic"
+
+
+@pytest.mark.parametrize("header", ["x-session-id", "x-hermes-session-id"])
 @pytest.mark.parametrize("value", ["agent 0007", "agent-0007\r\nx-injected: 1", "a" * 129, "", "   "])
-def test_unsafe_header_values_are_dropped(hook, value) -> None:
-    assert hook._sanitize_headers({"x-hermes-session-id": value}) == {}
+def test_unsafe_header_values_are_dropped(hook, header, value) -> None:
+    assert hook._sanitize_headers({header: value}) == {}
 
 
 # --- outbound requests to llm-d
@@ -179,8 +199,9 @@ def test_requests_to_other_paths_are_not_rewritten(hook) -> None:
 # --- golden-snapshot warm-up turns are answered in-process
 
 
-def test_a_warmup_session_is_answered_without_calling_llmd(hook) -> None:
-    response = _send(hook, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), {"x-hermes-session-id": "agent-warmup-a"})
+@pytest.mark.parametrize("header", ["x-session-id", "x-hermes-session-id"])
+def test_a_warmup_session_is_answered_without_calling_llmd(hook, header) -> None:
+    response = _send(hook, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), {header: "agent-warmup-a"})
     assert hook.sent == []
     assert response.status_code == 200
     assert response.json_body["model"] == "Qwen/Qwen3-32B"
@@ -268,11 +289,11 @@ def test_executor_calls_keep_the_turn_headers(hook) -> None:
     assert asyncio.run(run()) == TURN
 
 
-# --- opt-in per-turn latency tracing (HERMES_TURN_TRACE=1)
+# --- opt-in per-turn latency tracing (AGENT_TURN_TRACE=1)
 
 
 def test_turn_trace_is_disabled_by_default(hook, monkeypatch) -> None:
-    monkeypatch.delenv("HERMES_TURN_TRACE", raising=False)
+    monkeypatch.delenv("AGENT_TURN_TRACE", raising=False)
     calls: list = []
     trace_token = hook._TURN_TRACE.set(calls)
     try:
@@ -283,7 +304,7 @@ def test_turn_trace_is_disabled_by_default(hook, monkeypatch) -> None:
 
 
 def test_turn_trace_records_json_and_sse_calls_when_enabled(hook, monkeypatch) -> None:
-    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
     calls: list = []
     trace_token = hook._TURN_TRACE.set(calls)
     try:
@@ -344,7 +365,7 @@ def test_turn_trace_serialization_caps_header_at_6144_bytes(hook) -> None:
 
 
 def test_traced_outbound_requests_force_identity_accept_encoding(hook, monkeypatch) -> None:
-    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
     calls: list = []
     trace_token = hook._TURN_TRACE.set(calls)
     try:
@@ -422,7 +443,7 @@ def _load_hook_with_aiohttp(monkeypatch, tmp_path):
 
 
 def test_streaming_turn_emits_sse_turn_trace_once_before_done(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
     mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
     # Re-installing the hook must remain idempotent.
     mod._install_aiohttp_hook()
@@ -448,17 +469,17 @@ def test_streaming_turn_emits_sse_turn_trace_once_before_done(monkeypatch, tmp_p
         return resp
 
     resp = asyncio.run(mw(req, streaming_handler))
-    assert "X-Hermes-Turn-Trace" not in resp.headers
+    assert "X-Agent-Turn-Trace" not in resp.headers
     wire = b"".join(resp.written).decode("utf-8")
-    assert wire.count("event: hermes.turn.trace\n") == 1
+    assert wire.count("event: agent.turn.trace\n") == 1
 
-    trace_idx = wire.index("event: hermes.turn.trace\n")
+    trace_idx = wire.index("event: agent.turn.trace\n")
     done_idx = wire.index("data: [DONE]\n\n")
     assert trace_idx < done_idx
 
     trace_block = wire[trace_idx:done_idx].strip()
     lines = trace_block.splitlines()
-    assert lines[0] == "event: hermes.turn.trace"
+    assert lines[0] == "event: agent.turn.trace"
     assert lines[1].startswith("data: ")
     trace = json.loads(lines[1][6:])
     assert trace["llm_call_count"] == 2
@@ -469,7 +490,7 @@ def test_streaming_turn_emits_sse_turn_trace_once_before_done(monkeypatch, tmp_p
 
 
 def test_non_streaming_turn_keeps_turn_trace_header_unchanged(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
     mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
 
     app = web_mod.Application()
@@ -485,15 +506,15 @@ def test_non_streaming_turn_keeps_turn_trace_header_unchanged(monkeypatch, tmp_p
         return web_mod.Response(body=b'{"choices":[]}')
 
     resp = asyncio.run(mw(req, json_handler))
-    assert "X-Hermes-Turn-Trace" in resp.headers
-    trace = json.loads(resp.headers["X-Hermes-Turn-Trace"])
+    assert "X-Agent-Turn-Trace" in resp.headers
+    trace = json.loads(resp.headers["X-Agent-Turn-Trace"])
     assert trace["llm_call_count"] == 1
     assert len(trace["calls"]) == 1
     assert trace["turn_server_ms"] >= 0.0
 
 
 def test_non_sse_stream_response_is_not_modified(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("HERMES_TURN_TRACE", "1")
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
     mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
 
     app = web_mod.Application()

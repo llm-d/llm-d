@@ -11,20 +11,20 @@ sandboxes talk directly to the llm-d Router (`MODEL_BASE_URL`) with no proxy:
      (until `warmup.py` writes `WARMUP_DONE_FILE`), any request whose body
      carries the marker is answered the same way; afterwards a real
      conversation that merely mentions the marker is sent to llm-d as usual.
-  2. Captures validated inbound `X-Hermes-Session-Id` and
+  2. Captures validated inbound `X-Session-Id`, `X-Hermes-Session-Id`, and
      `x-llm-d-inference-objective` headers on the `aiohttp` request context
      (including worker-thread handoffs via `run_in_executor`) and attaches them
      to outbound `httpx` requests to llm-d.
   3. Defaults `chat_template_kwargs.enable_thinking = False` on outbound
      `/chat/completions` payloads so reasoning-default models (`Qwen/Qwen3-32B`)
      emit concise visible replies within per-turn `max_tokens` budgets.
-  4. When `HERMES_TURN_TRACE=1` (off by default), records empirically measured
+  4. When `AGENT_TURN_TRACE=1` (off by default), records empirically measured
      wall-clock latency, routing headers, finish reasons, and token usage for
      every non-warmup outbound LLM call in a turn (streaming SSE or JSON),
      requests uncompressed upstream SSE (`Accept-Encoding: identity`), and
-     attaches a bounded `X-Hermes-Turn-Trace` JSON header (<= 6144 bytes) on
+     attaches a bounded `X-Agent-Turn-Trace` JSON header (<= 6144 bytes) on
      non-streaming `/v1/chat/completions` responses or emits an
-     `event: hermes.turn.trace` SSE frame right before `data: [DONE]` on
+     `event: agent.turn.trace` SSE frame right before `data: [DONE]` on
      streaming responses.
 """
 
@@ -48,8 +48,12 @@ _WARMUP_BYTES = _WARMUP_MARKER.encode("utf-8")
 # snapshot's root filesystem, so it exists in every actor restored from it.
 _WARMUP_DONE_FILE = os.environ.get("WARMUP_DONE_FILE", "/tmp/agent-warmup-done")
 _SAFE_HEADER_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-_FORWARDED_HEADERS = (
+_SESSION_ID_HEADERS = (
+    "x-session-id",
     "x-hermes-session-id",
+)
+_FORWARDED_HEADERS = (
+    *_SESSION_ID_HEADERS,
     "x-llm-d-inference-objective",
 )
 _ROUTED_ENDPOINT_HEADERS = (
@@ -78,19 +82,19 @@ class _TurnTraceState:
 
 
 _TURN_HEADERS: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
-    "llmd_hermes_turn_headers", default={}
+    "llmd_agent_turn_headers", default={}
 )
 _TURN_TRACE: contextvars.ContextVar[list[dict[str, Any]] | None] = (
-    contextvars.ContextVar("llmd_hermes_turn_trace", default=None)
+    contextvars.ContextVar("llmd_agent_turn_trace", default=None)
 )
 _TURN_TRACE_STATE: contextvars.ContextVar[_TurnTraceState | None] = (
-    contextvars.ContextVar("llmd_hermes_turn_trace_state", default=None)
+    contextvars.ContextVar("llmd_agent_turn_trace_state", default=None)
 )
 _TRACE_APPEND_LOCK = threading.Lock()
 
 
 def _turn_trace_enabled() -> bool:
-    return (os.environ.get("HERMES_TURN_TRACE") or "").strip().lower() in (
+    return (os.environ.get("AGENT_TURN_TRACE") or "").strip().lower() in (
         "1",
         "true",
         "yes",
@@ -100,11 +104,19 @@ def _turn_trace_enabled() -> bool:
 
 def _sanitize_headers(raw_headers) -> dict[str, str]:
     extracted: dict[str, str] = {}
+    lowered = {str(k).lower(): v for k, v in raw_headers.items()}
     for name in _FORWARDED_HEADERS:
-        val = (raw_headers.get(name) or "").strip()
+        val = (lowered.get(name) or "").strip()
         if val and _SAFE_HEADER_RE.fullmatch(val):
             extracted[name] = val
     return extracted
+
+
+def _is_warmup_session(headers: dict[str, str]) -> bool:
+    return any(
+        headers.get(name, "").startswith(_WARMUP_MARKER)
+        for name in _SESSION_ID_HEADERS
+    )
 
 
 def _format_target_host(url) -> str:
@@ -393,7 +405,7 @@ def _inject_sse_turn_trace(
     data: Any,
     state: _TurnTraceState | None,
 ) -> bytes | None:
-    """Return rewritten SSE bytes with `event: hermes.turn.trace` before `[DONE]`, or None."""
+    """Return rewritten SSE bytes with `event: agent.turn.trace` before `[DONE]`, or None."""
     if state is None or state.sse_emitted:
         return None
     if not isinstance(data, (bytes, bytearray, memoryview)):
@@ -424,7 +436,7 @@ def _inject_sse_turn_trace(
         max_bytes=_MAX_TRACE_SSE_BYTES,
     )
     trace_frame = (
-        b"event: hermes.turn.trace\ndata: " + encoded.encode("utf-8") + b"\n\n"
+        b"event: agent.turn.trace\ndata: " + encoded.encode("utf-8") + b"\n\n"
     )
     prefix, suffix = data_bytes.split(marker, 1)
     return prefix + trace_frame + marker + suffix
@@ -461,9 +473,7 @@ def _install_aiohttp_hook() -> None:
     @aiohttp.web.middleware
     async def _llmd_header_middleware(request, handler):
         headers = _sanitize_headers(request.headers)
-        is_warmup = headers.get("x-hermes-session-id", "").startswith(
-            _WARMUP_MARKER
-        )
+        is_warmup = _is_warmup_session(headers)
         should_trace = (
             _turn_trace_enabled()
             and request.method == "POST"
@@ -496,7 +506,7 @@ def _install_aiohttp_hook() -> None:
                 turn_server_ms = round(
                     (time.monotonic() - turn_start) * 1000.0, 2
                 )
-                resp.headers["X-Hermes-Turn-Trace"] = _serialize_turn_trace(
+                resp.headers["X-Agent-Turn-Trace"] = _serialize_turn_trace(
                     trace_calls,
                     turn_server_ms=turn_server_ms,
                 )
@@ -632,11 +642,12 @@ def _prepare_or_short_circuit(httpx_mod, request, raw_body: bytes):
     """`raw_body` is the request body the caller already read: `request.read()`
     on the sync path, `await request.aread()` on the async path."""
     turn_headers = _TURN_HEADERS.get()
+    existing_headers = {str(hk).lower() for hk in request.headers}
     for k, v in turn_headers.items():
-        if k not in request.headers:
+        if k not in existing_headers:
             request.headers[k] = v
 
-    if turn_headers.get("x-hermes-session-id", "").startswith(_WARMUP_MARKER) or (
+    if _is_warmup_session(turn_headers) or (
         raw_body and _WARMUP_BYTES in raw_body and not os.path.exists(_WARMUP_DONE_FILE)
     ):
         return request, _make_warmup_response(httpx_mod, request, raw_body)
