@@ -102,8 +102,8 @@ support:
       engines: {vllm: community, sglang: community}
     ascend:
       label: Huawei Ascend
-      notes: "910B3 ARM64/HAMi · same-node 1P+1D (TP=1) · vLLM Mooncake/HCCS; SGLang native Ascend/MemFabric"
-      model: Qwen3-0.6B
+      notes: "910B3 ARM64/HAMi · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric"
+      model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
       engines: {vllm: community, sglang: community}
@@ -224,10 +224,15 @@ deploy:
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.values.yaml"
     - when: {ACCELERATOR_TYPE: [ascend]}
       skip_in: [ci]
-      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/ascend.values.yaml"
+      run: |
+        export ACCELERATOR_VALUES="--set router.inferencePool.failureMode=FailClose --set router.proxy.failOpen=false"
+        export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set-string router.modelServers.matchLabels.llm-d\.ai/deployment=ascend-${MODEL_SERVER}-pd --set-string router.modelServers.matchLabels.leaderworkerset\.sigs\.k8s\.io/worker-index=0"
+    - when: {ACCELERATOR_TYPE: [ascend], MODEL_SERVER: [vllm]}
+      skip_in: [ci]
+      run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
     - when: {ACCELERATOR_TYPE: [ascend], MODEL_SERVER: [sglang]}
       skip_in: [ci]
-      run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/ascend-sglang.values.yaml"
+      run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.type=sglang"
 
   standalone:
     - run: |
@@ -295,22 +300,8 @@ deploy:
       - when: {ACCELERATOR_TYPE: [ascend]}
         skip_in: [ci]
         run: |
-          (
-            set -eu
-            overlay="${ASCEND_MODEL_OVERLAY:-${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}}"
-            manifest="${ASCEND_MODEL_MANIFEST:-ascend-${NAMESPACE}-${MODEL_SERVER}.yaml}"
-            rendered=$(mktemp "${manifest}.XXXXXX")
-            trap 'rm -f -- "$rendered"' EXIT
-            kubectl kustomize "$overlay" > "$rendered"
-            if [ ! -s "$rendered" ] || grep -n 'REPLACE_' "$rendered"; then
-              echo 'Render a model manifest with all Ascend site placeholders filled.' >&2
-              exit 1
-            fi
-            kubectl apply -n "${NAMESPACE}" --server-side --dry-run=server -f "$rendered"
-            mv -- "$rendered" "$manifest"
-            kubectl apply -n "${NAMESPACE}" --server-side -f "$manifest"
-            printf 'Keep %s for cleanup.\n' "$manifest"
-          )
+          kubectl apply -n ${NAMESPACE} \
+            -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
     npu:
       - when: {ACCELERATOR_TYPE: [npu]}
         run: |

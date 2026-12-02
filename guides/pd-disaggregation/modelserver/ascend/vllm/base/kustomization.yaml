@@ -17,7 +17,7 @@ labels:
       llm-d.ai/engine-type: vllm
       llm-d.ai/guide: pd-disaggregation
       llm-d.ai/inference-serving: 'true'
-      llm-d.ai/model: qwen3-0-6b
+      llm-d.ai/model: qwen3-32b
       llm-d.ai/deployment: ascend-vllm-pd
     fields:
       - path: spec/roles/spec/leaderWorkerTemplate/workerTemplate/metadata/labels

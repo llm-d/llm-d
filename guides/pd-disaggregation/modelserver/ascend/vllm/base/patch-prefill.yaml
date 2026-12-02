@@ -1,4 +1,3 @@
-# Same-node Ascend 910B3 / HAMi / TP=1. Set site placement and local weights before applying.
 apiVersion: disaggregatedset.x-k8s.io/v1
 kind: DisaggregatedSet
 metadata:
@@ -7,14 +6,18 @@ spec:
   roles:
   - name: prefill
     spec:
-      # Both NPUs are allocated. Release a card before replacing this singleton.
       rolloutStrategy:
         rollingUpdateConfiguration:
           maxSurge: 0
           maxUnavailable: 1
       leaderWorkerTemplate:
         workerTemplate:
+          metadata:
+            annotations:
+              llm-d.ai/active-ports: "8002"
           spec:
+            hostNetwork: true
+            dnsPolicy: ClusterFirstWithHostNet
             affinity:
               nodeAffinity:
                 requiredDuringSchedulingIgnoredDuringExecution:
@@ -40,23 +43,6 @@ spec:
                 if [ -f /usr/local/Ascend/nnal/atb/set_env.sh ]; then
                   source /usr/local/Ascend/nnal/atb/set_env.sh || exit 1
                 fi
-                if [ "${TP_SIZE:-}" != 1 ]; then
-                  echo 'HCCS requires TP_SIZE=1' >&2
-                  exit 1
-                fi
-                case "${ASCEND_VISIBLE_DEVICES:-}" in
-                  ''|*[!0-9]*)
-                    echo 'Expected one numeric physical NPU ID' >&2
-                    exit 1
-                    ;;
-                esac
-                : "${HCCS_NET_INSTANCE_ID:?Pod node name is required for HCCS}"
-                printf -v ASCEND_LOCAL_COMM_RES \
-                  '{"version":"1.3","net_instance_id":"%s","endpoint_list":[{"protocol":"hccs","comm_id":"%s","placement":"device"}]}' \
-                  "$HCCS_NET_INSTANCE_ID" "$ASCEND_VISIBLE_DEVICES"
-                export ASCEND_LOCAL_COMM_RES
-                test -r "${MODEL_PATH}/config.json"
-                : "${KV_TRANSFER_CONFIG:?KV_TRANSFER_CONFIG is required for PD}"
                 exec "$@"
               - --
               - python
@@ -87,13 +73,13 @@ spec:
               - $(KV_TRANSFER_CONFIG)
               env:
               - name: KV_TRANSFER_CONFIG
-                value: '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_producer","kv_port":30000,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":1},"decode":{"dp_size":1,"tp_size":1}}}'
+                value: '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_producer","kv_port":30000,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":2},"decode":{"dp_size":1,"tp_size":2}}}'
               - name: SERVED_MODEL_NAME
-                value: Qwen3-0.6B
+                value: Qwen3-32B
               - name: HTTP_PORT
-                value: '8000'
+                value: '8002'
               - name: TP_SIZE
-                value: '1'
+                value: '2'
               - name: MODEL_PATH
                 value: /models/model
               - name: HF_HUB_OFFLINE
@@ -101,19 +87,15 @@ spec:
               - name: TRANSFORMERS_OFFLINE
                 value: '1'
               - name: GPU_MEMORY_UTILIZATION
-                value: '0.5'
+                value: '0.85'
               - name: MAX_MODEL_LEN
                 value: '4096'
               - name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE
                 value: '120'
               - name: LD_LIBRARY_PATH
                 value: /vllm-workspace/vllm-ascend/vllm_ascend/lib64:/vllm-workspace/vllm-ascend/vllm_ascend:/usr/local/lib64:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/lib64:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/devlib:/usr/local/Ascend/driver/lib64:/usr/local/lib
-              - name: ASCEND_GLOBAL_RESOURCE_CONFIG
-                value: '{"comm_resource_config.protocol_desc":["hccs:device"]}'
-              - name: HCCS_NET_INSTANCE_ID
-                valueFrom:
-                  fieldRef:
-                    fieldPath: spec.nodeName
+              - name: ASCEND_LOCAL_COMM_RES
+                value: '{"version":"1.3"}'
               - name: PYTORCH_NPU_ALLOC_CONF
                 value: expandable_segments:True
               - name: POD_IP
@@ -129,28 +111,31 @@ spec:
                   fieldRef:
                     fieldPath: status.podIP
               - name: HCCL_SOCKET_IFNAME
-                value: eth0
+                value: REPLACE_ASCEND_HOST_INTERFACE
               - name: GLOO_SOCKET_IFNAME
-                value: eth0
+                value: REPLACE_ASCEND_HOST_INTERFACE
               - name: TP_SOCKET_IFNAME
-                value: eth0
+                value: REPLACE_ASCEND_HOST_INTERFACE
               ports:
               - $patch: replace
               - name: modelserver
-                containerPort: 8000
+                containerPort: 8002
                 protocol: TCP
               - name: kv-handshake
                 containerPort: 30000
+                protocol: TCP
+              - name: kv-handshake-r1
+                containerPort: 30001
                 protocol: TCP
               resources:
                 limits:
                   cpu: '16'
                   memory: 128Gi
-                  huawei.com/Ascend910B3: '1'
+                  huawei.com/Ascend910B3: '2'
                 requests:
                   cpu: '16'
                   memory: 128Gi
-                  huawei.com/Ascend910B3: '1'
+                  huawei.com/Ascend910B3: '2'
               volumeMounts:
               - mountPath: /models/model
                 name: model-weights

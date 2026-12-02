@@ -189,8 +189,6 @@ CPU-only inference is supported for deployments without GPU accelerators. This e
 
 ## Huawei Ascend
 
-The Ascend P/D community profile serves `Qwen3-0.6B` with vLLM or SGLang on a
-single Linux ARM64 910B3 node with HAMi and local weights. It runs one prefill
-pod and one decode pod at `TP=1` each. See the
-[P/D Disaggregation guide](../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) for
-deployment prerequisites and KV transfer verification.
+The Ascend community profiles serve local BF16 `Qwen3-32B` weights with vLLM or SGLang on a single Linux ARM64 910B3 node with HAMi.
+[Optimized Baseline](../../guides/optimized-baseline/README.md#2-deploy-the-model-server) uses two NPUs for one vLLM TP=2 replica.
+[P/D Disaggregation](../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) uses four NPUs for one Prefill and one Decode at TP=2 per role.

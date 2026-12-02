@@ -10,7 +10,7 @@ spec:
     port: 22222
     protocol: TCP
     targetPort: mf-store
-  # Prefill resolves its own store address before the model becomes ready.
+  # Decode can discover the store while Prefill is starting.
   publishNotReadyAddresses: true
   selector:
     disaggregatedset.x-k8s.io/name: REPLACE_DISAGGREGATED_SET

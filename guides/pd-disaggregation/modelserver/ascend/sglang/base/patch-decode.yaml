@@ -37,19 +37,19 @@ spec:
               - |
                 source /usr/local/Ascend/ascend-toolkit/set_env.sh || exit 1
                 source /usr/local/Ascend/nnal/atb/set_env.sh || exit 1
-                # One slice, one single-Pod instance per role. Store discovery is one-shot.
-                test -r "${MODEL_PATH}/config.json" || { echo "Missing model config.json: ${MODEL_PATH}" >&2; exit 1; }
-                count=0
-                while :; do
-                  ips=( $(getent hosts "${ASCEND_MF_STORE_HOST}" | awk '$1 ~ /^[0-9]+\./ {print $1}' | sort -u) )
-                  if [ "${#ips[@]}" -eq 1 ]; then PREFILL_IP=${ips[0]}; break; fi
-                  count=$((count + 1))
-                  if [ "$count" -ge 150 ]; then echo "Expected exactly one Prefill IPv4; check store EndpointSlice/DNS/replicas" >&2; exit 1; fi
-                  echo "Waiting for exactly one Prefill address: ${ASCEND_MF_STORE_HOST}" >&2
-                  sleep 2
-                done
-                export ASCEND_MF_STORE_URL="tcp://${PREFILL_IP}:${ASCEND_MF_STORE_PORT}"
-                echo "role=decode MF_STORE=${ASCEND_MF_STORE_URL} HTTP=${HTTP_PORT}"
+                # MemFabric needs a numeric address of the single Prefill store.
+                # The Service publishes the endpoint before Prefill is ready.
+                prefill_ip=$(timeout 300 bash -ec '
+                  while true; do
+                    mapfile -t ips < <(getent ahostsv4 "$ASCEND_MF_STORE_HOST" | cut -d " " -f 1 | sort -u)
+                    if (( ${#ips[@]} == 1 )); then
+                      printf "%s" "${ips[0]}"
+                      exit 0
+                    fi
+                    sleep 2
+                  done
+                ') || { echo "Expected one Prefill IPv4 for $ASCEND_MF_STORE_HOST" >&2; exit 1; }
+                export ASCEND_MF_STORE_URL="tcp://${prefill_ip}:${ASCEND_MF_STORE_PORT}"
                 exec "$@"
               - --
               - python3
@@ -62,6 +62,8 @@ spec:
               - $(SERVED_MODEL_NAME)
               - --mem-fraction-static
               - $(MEM_FRACTION_STATIC)
+              - --context-length
+              - '4096'
               - --disable-radix-cache
               - --tp-size
               - $(TP_SIZE)
@@ -87,13 +89,13 @@ spec:
               env:
               - $patch: replace
               - name: SERVED_MODEL_NAME
-                value: Qwen3-0.6B
+                value: Qwen3-32B
               - name: HTTP_PORT
                 value: '8200'
               - name: BOOTSTRAP_PORT
                 value: '34000'
               - name: TP_SIZE
-                value: '1'
+                value: '2'
               - name: LD_LIBRARY_PATH
                 value: /usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/lib64:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/devlib:/usr/local/Ascend/driver/lib64:/usr/local/lib
               - name: PYTORCH_NPU_ALLOC_CONF
@@ -135,11 +137,11 @@ spec:
               resources:
                 limits:
                   cpu: '16'
-                  huawei.com/Ascend910B3: '1'
+                  huawei.com/Ascend910B3: '2'
                   memory: 128Gi
                 requests:
                   cpu: '16'
-                  huawei.com/Ascend910B3: '1'
+                  huawei.com/Ascend910B3: '2'
                   memory: 128Gi
               volumeMounts:
               - mountPath: /models/model

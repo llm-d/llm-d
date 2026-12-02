@@ -43,7 +43,7 @@ This guide includes configurations for the following accelerator and model serve
 | MetaX GPU | `metax` | `Qwen/Qwen3-32B` | 🟡 community | — | C500X · 1P (TP=2) + 1D (TP=4) · NIXL over TCP |
 | Biren GPU | `biren` | `Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8` | 🟡 community | — | 166M · 1P+1D, each TP=4 · NixlConnector over RDMA (UCX_TLS=rc_v) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | MTT S5000 · vLLM 1P TP=4 + 1D TP=4, Mooncake TCP; SGLang 1P+1D TP=8, Mooncake RDMA |
-| Huawei Ascend | `ascend` | `Qwen3-0.6B` | 🟡 community | 🟡 community | 910B3 ARM64/HAMi · same-node 1P+1D (TP=1) · vLLM Mooncake/HCCS; SGLang native Ascend/MemFabric |
+| Huawei Ascend | `ascend` | `Qwen3-32B` | 🟡 community | 🟡 community | 910B3 ARM64/HAMi · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric |
 | Rebellions NPU | `npu` | `MiniMaxAI/MiniMax-M2.7` | 🟡 community | — | 4 NPUs + 1 RoCE VF per pod via DRA · 1P (PP=4) + 1D (DP=4, EP) · RblnNixlConnector |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
@@ -66,7 +66,7 @@ P/D disaggregation requires a KV transfer connector to move KV cache blocks from
 | NixlConnector | `biren/vllm/base` | RDMA (`UCX_TLS=rc_v`) | Biren 166M, `kv_buffer_device=cpu`. See the [Biren tab](#2-deploy-the-model-server). |
 | MooncakeConnector | `mthreads/vllm/base` | TCP via Mooncake MUSA transport | MTT S5000 compatibility path; requires the same TP on prefill and decode. See the [Moore Threads tab](#2-deploy-the-model-server). |
 | SGLang mooncake | `mthreads/sglang/base` | RDMA via Mooncake Transfer Engine | SGLang `--disaggregation-transfer-backend mooncake` (not vLLM `MooncakeConnector`). Same TP on prefill and decode. |
-| MooncakeConnectorV1 | `ascend/vllm/base` | HCCS on the same node | One whole NPU per role. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
+| MooncakeConnectorV1 | `ascend/vllm/base` | Host networking on the same node | Two whole NPUs per role. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
 | SGLang ascend | `ascend/sglang/base` | Ascend MemFabric | One Prefill IPv4 and a configuration store. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
 | SGLang raiden | `tpu/v7/sglang` | TCP over DCN via tpu-sync | SGLang `--disaggregation-transfer-backend raiden` on Torch TPU; the decode pulls each chunk's pages as the prefill commits them. See the [Google TPU tab](#2-deploy-the-model-server). |
 
@@ -290,25 +290,36 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 <details data-when="ACCELERATOR_TYPE=ascend">
 <summary>Huawei Ascend router values</summary>
 
-Load the Ascend 1P1D routing profile. If the site manages its router with rendered manifests, apply these values through its existing deployment procedure and skip the Helm install below.
+Use the shared P/D Router profile. For Ascend, keep endpoint selection fail-closed and scope the pool to the selected engine’s P/D leaders.
 
 <!-- guide:deploy.accelerator_values[2] start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/ascend.values.yaml"
+export ACCELERATOR_VALUES="--set router.inferencePool.failureMode=FailClose --set router.proxy.failOpen=false"
+export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set-string router.modelServers.matchLabels.llm-d\.ai/deployment=ascend-${MODEL_SERVER}-pd --set-string router.modelServers.matchLabels.leaderworkerset\.sigs\.k8s\.io/worker-index=0"
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[2] end -->
 
-For `MODEL_SERVER=sglang`, append the SGLang engine type and deployment selector.
+For `MODEL_SERVER=vllm`, select the Decode sidecar and Prefill ports.
 
 <!-- guide:deploy.accelerator_values[3] start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/ascend-sglang.values.yaml"
+export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[3] end -->
+
+For `MODEL_SERVER=sglang`, set the Router model server type to SGLang.
+
+<!-- guide:deploy.accelerator_values[4] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.type=sglang"
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.accelerator_values[4] end -->
 
 </details>
 
@@ -625,38 +636,25 @@ Treat the vLLM path as a compatibility smoke test until a clean multi-hour soak 
 <!-- guide:deploy.modelserver.ascend[0] start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-(
-  set -eu
-  overlay="${ASCEND_MODEL_OVERLAY:-${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}}"
-  manifest="${ASCEND_MODEL_MANIFEST:-ascend-${NAMESPACE}-${MODEL_SERVER}.yaml}"
-  rendered=$(mktemp "${manifest}.XXXXXX")
-  trap 'rm -f -- "$rendered"' EXIT
-  kubectl kustomize "$overlay" > "$rendered"
-  if [ ! -s "$rendered" ] || grep -n 'REPLACE_' "$rendered"; then
-    echo 'Render a model manifest with all Ascend site placeholders filled.' >&2
-    exit 1
-  fi
-  kubectl apply -n "${NAMESPACE}" --server-side --dry-run=server -f "$rendered"
-  mv -- "$rendered" "$manifest"
-  kubectl apply -n "${NAMESPACE}" --server-side -f "$manifest"
-  printf 'Keep %s for cleanup.\n' "$manifest"
-)
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.ascend[0] end -->
 
-The `ascend` overlay serves `Qwen3-0.6B` with vLLM or SGLang (`pd-disagg-ascend-vllm` / `pd-disagg-ascend-sglang`) on one Linux ARM64 Ascend 910B3 node, with **1 Prefill + 1 Decode** at `TP=1` and one whole NPU per role. Set `ACCELERATOR_TYPE=ascend`, `MODEL_SERVER=vllm` or `sglang`, `INFRA_PROVIDER=base`, and `MODEL=Qwen3-0.6B`.
+The `ascend` overlay serves `Qwen3-32B` with vLLM or SGLang (`pd-disagg-ascend-vllm` / `pd-disagg-ascend-sglang`) on one Linux ARM64 Ascend 910B3 node, with **1 Prefill + 1 Decode** at `TP=2` and two whole NPUs per role. Set `ACCELERATOR_TYPE=ascend`, `MODEL_SERVER=vllm` or `sglang`, `INFRA_PROVIDER=base`, and `MODEL=Qwen3-32B`.
 
 **Requirements:**
 
-- One 910B3 node with two allocatable `huawei.com/Ascend910B3` devices, HAMi (`hami-scheduler`), and host drivers compatible with the engine's CANN runtime. Confirm that the two roles get distinct physical NPUs.
-- Kubernetes with native sidecar support, InferencePool v1, and LWS with `DisaggregatedSet` enabled. On clusters that already run a shared LWS controller watching `${NAMESPACE}`, skip the Helm LWS install step above instead of running `helm upgrade --install`.
+- One Ascend 910B3 node.
+- HAMi and its corresponding Ascend device plugin.
+- Kubernetes with native sidecar support, InferencePool v1, and LWS with `DisaggregatedSet` enabled.
 - Readable model weights on the node. Skip creating `llm-d-hf-token` when using local weights.
 
 **Configuration notes:**
 
-- Replace `REPLACE_ASCEND_NODE` and `/REPLACE_MODEL_DIRECTORY` in the role patches, or supply a site overlay via `ASCEND_MODEL_OVERLAY`. Keep the applied `ASCEND_MODEL_MANIFEST` for cleanup if the site overlay renames resources.
-- vLLM uses the `nixlv2` sidecar handoff and transfers KV via `MooncakeConnectorV1` over same-node HCCS. SGLang uses the `sglang` sidecar handoff (bootstrap port `34000`) and its native `ascend`/MemFabric backend with the headless MF-store Service on port `22222`; keep SGLang at one Prefill and one slice, and keep store Service and role env names in sync if renamed. Both NPUs are allocated (`maxSurge: 0`, `maxUnavailable: 1`), so replacing a role briefly interrupts serving; if SGLang Prefill gets a new IP, restart Decode if it still points to the old store address.
+- Replace `REPLACE_ASCEND_NODE` and `/REPLACE_MODEL_DIRECTORY` in the role patches before deployment. The selected node needs four allocatable whole NPUs. For vLLM, set the three socket-interface variables on both roles to the node interface that carries its IPv4 address (replace `REPLACE_ASCEND_HOST_INTERFACE`). Reserve ports `8001`, `8002`, `8200`, `30000–30001`, and `30100–30101` on that node before deployment.
+- vLLM uses the `nixlv2` sidecar handoff and transfers KV via `MooncakeConnectorV1` using host networking on the same node. The Router discovers Prefill on `8002` and the Decode sidecar on `8001`. The Decode engine listens on `8200` behind the sidecar. SGLang uses the `sglang` sidecar handoff (bootstrap port `34000`) and its native `ascend`/MemFabric backend with the headless MF-store Service on port `22222`; keep SGLang at one Prefill and one slice, and keep store Service and role env names in sync if renamed. All four NPUs are allocated (`maxSurge: 0`, `maxUnavailable: 1`), so replacing a role briefly interrupts serving; if SGLang Prefill gets a new IP, restart Decode if it still points to the old store address.
 - For KV transfer validation (including ARM64 nodes without a compatible curl Pod image), use [Verify Ascend KV transfer](#verify-ascend-kv-transfer).
 
 </details>
@@ -893,8 +891,6 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/
 <!-- guide:cleanup.modelserver end -->
 
 On DisaggregatedSet paths, deleting the set cascades to its LeaderWorkerSets, their pods, and per-slice Services. For TPU dynamic sub-slices, delete the overlay before removing any node pools so that Kueue releases the `Slice` resources it created.
-
-For Ascend, stop any local port-forward. If you deployed through a site overlay that renames resources (such as the SGLang store Service), delete the model server with `kubectl delete -n "${NAMESPACE}" -f "${ASCEND_MODEL_MANIFEST:-ascend-${NAMESPACE}-${MODEL_SERVER}.yaml}"` instead of `-k`. On a shared namespace or site-managed Router/LWS/monitoring stack, stop after deleting the model server (emit/run only `cleanup.modelserver` or `kubectl delete -f`, and skip the Router/monitoring/namespace steps below).
 
 <!-- guide:cleanup.rest start -->
 ```bash
