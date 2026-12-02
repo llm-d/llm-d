@@ -338,6 +338,19 @@ With the shared `llm-d` stack verified, continue to a sub-guide:
 | **Stateless clients without a session ID header** | [Optimized Baseline](../optimized-baseline/README.md) (`prefix-cache-affinity-filter` + `token-load-scorer`) | Uses calibrated `peakPrefillThroughput` gating ("sticky until saturated"). Do **not** combine `prefix-cache-affinity-filter` with weighted `prefix-cache-scorer` or `session-affinity-scorer`, as weighted affinity scorers override the filter's load-break fallback. |
 | **Deep variable-length agent loops competing in one batch tier** | Layer [`program-aware-fairness` (`turn-priority`)](../turn-priority-fairness/README.md) on `priority: -10` | Replaces `round-robin-fairness-policy` in the batch band so deeper multi-turn conversations finish and release KV blocks before newly started sessions enter the pool. |
 
+### Sizing the Host-DRAM Tier for Session Length
+
+A replica can only reuse a session's prefix from what it still holds: GPU memory first, then its Host-DRAM tier (`cpu_bytes_to_use`, `300 GiB` per replica by default). Once the fleet's combined session history outgrows both, evicted prefixes are recomputed. Measured with 1,000 agents and one follow-up turn per session:
+
+| Private context per session | Replicas | KV reloaded from Host DRAM | Mean TTFT |
+| --- | --- | --- | --- |
+| ~2,400 tokens | 2 | `477 GB` | `1.8 s` |
+| ~2,400 tokens | 4 | `549 GB` | `0.6 s` |
+| ~6,000 tokens | 2 | `0 GB` | `20.4 s` |
+| ~6,000 tokens | 4 | `605 GB` | `10.1 s` |
+
+Size replicas and `cpu_bytes_to_use` for `agents × expected session tokens`, or add the shared-filesystem tier from [Tiered Prefix Cache](../tiered-prefix-cache/README.md). Note that `vllm:prefix_cache_hits_total` counts only GPU-memory hits; read `vllm:kv_offload_total_bytes_total{transfer_type="CPU_to_GPU"}` to see what the Host-DRAM tier served.
+
 ### Sizing `maxConcurrency`
 
 [`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) sets `maxConcurrency: 128` (`concurrencyMode: requests`) as a starting point for `2-4` vLLM replicas serving short-completion agent turns (`max_tokens: 48-64`). Re-derive `maxConcurrency` for your replica count, model size, and average prompt length using [Tune Flow Control Concurrency](../../docs/operations/traffic/flow-control-tuning.md).
