@@ -1636,7 +1636,7 @@
             <div class="latency-legend">
               <span class="trace-seg-label"><span class="seg-dot seg-dot-resume"></span>Actor Resume / Router</span>
               <span class="trace-seg-label"><span class="seg-dot seg-dot-inference"></span>LLM Inference (llm-d)</span>
-              <span class="trace-seg-label"><span class="seg-dot seg-dot-exec"></span>Actor / Hermes Exec</span>
+              <span class="trace-seg-label"><span class="seg-dot seg-dot-exec"></span>Actor / Tools Exec</span>
             </div>
             <div class="latency-bars" id="dash-latency-bars"></div>
           </div>
@@ -3036,7 +3036,7 @@
           makeKpiCard("Avg LLM Inference", formatLatency(summary.avg_inference_ms), "Outbound llm-d HTTP")
         );
         el.dashLatencyKpis.appendChild(
-          makeKpiCard("Avg Actor Exec", formatLatency(summary.avg_actor_exec_ms), "Hermes tools & harness")
+          makeKpiCard("Avg Actor Exec", formatLatency(summary.avg_actor_exec_ms), "Agent tools & harness")
         );
         el.dashLatencyKpis.appendChild(
           makeKpiCard("Avg Total Turn", formatLatency(summary.avg_total_ms), `${summary.total_turns || 0} recorded`)
@@ -3118,7 +3118,7 @@
               const segE = document.createElement("div");
               segE.className = "bar-seg bar-seg-exec";
               segE.style.width = `${((eMs / denom) * 100).toFixed(2)}%`;
-              segE.title = `Actor / Hermes Exec: ${formatLatency(eMs)}`;
+              segE.title = `Actor / Tools Exec: ${formatLatency(eMs)}`;
               scaled.appendChild(segE);
             }
           } else {
@@ -3139,7 +3139,7 @@
               typeof t.llm_call_count === "number"
                 ? ` (${t.llm_call_count} call${t.llm_call_count === 1 ? "" : "s"})`
                 : "";
-            detail.textContent = `Resume ${formatLatency(t.actor_resume_ms)} | llm-d ${formatLatency(t.inference_ms)}${callsStr} | Hermes ${formatLatency(t.actor_exec_ms)}`;
+            detail.textContent = `Resume ${formatLatency(t.actor_resume_ms)} | llm-d ${formatLatency(t.inference_ms)}${callsStr} | Actor ${formatLatency(t.actor_exec_ms)}`;
           } else {
             detail.textContent = "Breakdown N/A (actor omitted X-Agent-Turn-Trace)";
           }
