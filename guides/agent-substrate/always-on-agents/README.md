@@ -3,14 +3,21 @@
 > [!NOTE]
 > **Parent Guide:** [Always-On Sandboxed Agents on `llm-d` + Agent Substrate](../README.md) · **Requires:** The shared `llm-d` + Agent Substrate stack deployed in `${NAMESPACE}` from the [parent guide](../README.md).
 
-## Overview
+## Why Always-On Sandboxed Agents?
 
-This sub-guide layers an interactive web chat UI and a real-time dual-plane observability dashboard on top of
-the shared `agent-substrate` foundation. It reuses the parent stack's `vLLM` model servers, `llm-d` Router
-(`agent-substrate-epp`), `InferenceObjective` priority tiers, Agent Substrate installation, shared
-[`../actors/`](../actors/) harness recipes, and shared [`../manifests/`](../manifests/) templates without
-duplicating any inference or actor manifests. Instead of driving 1,000 batch actors from a script, you create
-on-demand developer sandboxes from a browser backed by an always-on Session Gateway (`session-gateway`).
+Engineering teams running coding agents on developer laptops hit four recurring problems: unmanaged host
+access, lost workspace state across idle periods, fragmented per-tool interfaces, and cold KV caches on shared
+inference clusters. This sub-guide moves desktop coding harnesses into cloud-managed, always-on sandboxes
+backed by a single Session Gateway (`session-gateway`) on top of the shared `agent-substrate` stack (`vLLM`,
+`agent-substrate-epp`, `InferenceObjective` priority tiers, [`../actors/`](../actors/), and
+[`../manifests/`](../manifests/)). Read the
+[Agent Substrate and llm-d Co-Design](https://docs.google.com/document/d/1LoRJpnDmBof1hgrDYo0T_aYr9jYO7ubMhiL1Ybmd2Mg/edit?usp=drivesdk&resourcekey=0-As34s4cNFZxGDH7UjYQAPg)
+for the full design rationale.
+
+1. **Near-zero idle cost with instant workspace continuity**: Idle sandboxes auto-suspend to `SNAPSHOT_FIDELITY_MEMORY` (`0 vCPU` and `0 RAM`), resume in roughly 1 second on the next prompt with `/workspace` and build caches intact, and serve chat and tool history from `session-gateway` SQLite in `0 ms` without waking the actor.
+2. **Org-level security and egress boundaries**: Each sandbox runs inside gVisor with default-deny egress (`atenet-egress`), zero embedded credentials, and explicit per-host allowlists instead of unmanaged developer laptops.
+3. **Pluggable harnesses behind one streaming UI**: Pick the runtime (`ActorTemplate`) per session from the **Harness Runtime** selector, watch live SSE token streaming and real-time tool-call progress, and compare runtimes side by side.
+4. **Shared `llm-d` inference efficiency**: End-to-end `X-Session-Id` propagation pins resumed sessions to warm `vLLM` HBM and Host-DRAM KV prefix caches.
 
 ### Composable Directory and Harness Contract
 
@@ -55,22 +62,22 @@ Any in-actor agent harness (Hermes Agent, OpenCode, OpenClaw, Claude Code, ADK, 
 
 ```mermaid
 flowchart LR
-  Browser["Browser UI<br/>(Chat + Dashboard, localhost:8080)"]
-  GW["session-gateway<br/>SQLite history &amp; traces<br/>IdleSuspender · Telemetry"]
+  Browser["Browser UI<br/>Chat + Dashboard<br/>Harness Runtime selector"]
+  GW["session-gateway<br/>SQLite WAL history &amp; traces<br/>GET /api/templates · IdleSuspender"]
   ATEAPI["ate-api-server<br/>(ate-system)"]
   Router["atenet-router<br/>(SPIFFE mTLS)"]
-  Actor["Pluggable Substrate Actor<br/>(Hermes dev or OpenCode · gVisor 2 vCPU, 4 GiB)<br/>SNAPSHOT_FIDELITY_MEMORY"]
+  Actor["Pluggable Substrate Actor<br/>Hermes dev or OpenCode · gVisor 2 vCPU, 4 GiB<br/>SNAPSHOT_FIDELITY_MEMORY"]
   Egress["atenet-egress<br/>Read-only EgressPolicy"]
-  LLMD["llm-d-router (EPP)<br/>agent-identity · session-affinity<br/>prefix-cache · premium-traffic"]
+  LLMD["llm-d-router (EPP)<br/>x-session-id · session-affinity<br/>prefix-cache"]
   VLLM["vLLM Replicas<br/>HBM + Host-DRAM KV Offload"]
   Public["Public GitHub &amp; Go Proxy<br/>(Read-only HTTPS :443)"]
 
-  Browser <-->|"HTTP JSON (zero-wake GET)"| GW
-  GW -->|"create, suspend, delete,<br/>egress-policy (SA token)"| ATEAPI
-  GW <-->|"POST /v1/chat/completions<br/>X-Session-Id"| Router
+  Browser <-->|"SSE token &amp; tool stream<br/>+ zero-wake GET"| GW
+  GW -->|"create, suspend, delete,<br/>list actor-templates"| ATEAPI
+  GW <-->|"POST /v1/chat/completions<br/>X-Session-Id, stream: true"| Router
   Router <-->|"implicit ResumeActor"| Actor
   Actor -->|"outbound egress"| Egress
-  Egress -->|"HTTP :80 + session header"| LLMD
+  Egress -->|"HTTP :80 + X-Session-Id"| LLMD
   Egress -->|"TLS :443 (no credentials)"| Public
   LLMD -->|"session-affine + prefix cache"| VLLM
   GW -.->|"pods/proxy :8000/metrics"| VLLM
@@ -99,6 +106,24 @@ Four architectural properties work together across every session:
    Pairing actor control-plane state with scraped `vLLM` `:8000/metrics` exposes both sandbox and inference
    behavior in one dashboard.
 4. **Prefix-cache affinity across suspend and resume**: Every turn propagates `X-Session-Id` (configurable via `SESSION_ID_HEADER`) with `x-llm-d-inference-objective: premium-traffic` from `session-gateway` through the actor to `llm-d-router`. When a sandbox wakes after suspension, `session-affinity-scorer` steers the request back to the `vLLM` replica holding that session's resident HBM or offloaded Host-DRAM KV blocks.
+
+## Interactive UX Showcase
+
+### Chat View
+
+![Interactive Chat View](./docs/images/chat-view.png)
+
+Select a runtime from the **Harness Runtime** selector to launch side-by-side sandbox sessions, stream live
+SSE tokens and expandable **Tools used** cards, inspect zero-wake SQLite history (`0ms`), and read the inline
+3-way latency breakdown (`Total | Resume | llm-d | Tools`) alongside `Woke from MEMORY snapshot` badges.
+
+### Observability Dashboard
+
+![Dual-Plane Observability Dashboard](./docs/images/dashboard-view.png)
+
+Switch to the **Dashboard** tab to inspect live actor fleet state and harness runtimes alongside per-turn
+latency breakdowns, `vLLM` HBM prefix-cache hit rates, Host-DRAM KV offload traffic, and outbound LLM routing
+traces.
 
 ## Prerequisites
 
@@ -290,23 +315,20 @@ kubectl port-forward svc/session-gateway 8080:8080 -n ${NAMESPACE}
 
 ### Interactive Chat View
 
-![Interactive Chat View](docs/images/chat-view.png)
-
-In the **Chat** view, each multi-turn session runs inside its own sandboxed actor. The sidebar's **Harness
-Runtime** selector auto-discovers ready `ActorTemplate`s in `${INTERACTIVE_ATESPACE}` so operators can launch
-Hermes and OpenCode sessions side by side in one gateway (set optional `ACTOR_TEMPLATES` to restrict the list
-to an explicit allowlist). Turn 1 clones `llm-d-router` at runtime and outputs a `go test -bench` table, and
-Turn 2 resumes the sandbox to inspect the existing files without re-cloning. Underneath each assistant
-response, an inline 3-way latency pill shows `Total | Resume | llm-d | Hermes tools` beside a `Woke from
-MEMORY snapshot` badge whenever the turn restored a suspended actor. The left sidebar displays live actor
-statuses (`RUNNING` or `SUSPENDED`) with each session's runtime tag, and the top telemetry bar shows
-`Zero-Wake History: 0ms` when you open or reload a suspended session from SQLite.
+See [Interactive UX Showcase](#interactive-ux-showcase) for a live capture of the **Chat** view. Each
+multi-turn session runs inside its own sandboxed actor. The sidebar's **Harness Runtime** selector
+auto-discovers ready `ActorTemplate`s in `${INTERACTIVE_ATESPACE}` so operators can launch multiple runtimes
+side by side in one gateway (set optional `ACTOR_TEMPLATES` to restrict the list to an explicit allowlist).
+Turn 1 clones `llm-d-router` at runtime and outputs a `go test -bench` table, and Turn 2 resumes the sandbox
+to inspect the existing files without re-cloning. Underneath each assistant response, an expandable **Tools
+used** card records each tool call and duration, and an inline 3-way latency pill shows `Total | Resume |
+llm-d | Tools` beside a `Woke from MEMORY snapshot` badge whenever the turn restored a suspended actor. The
+left sidebar displays live actor statuses (`RUNNING` or `SUSPENDED`) with each session's runtime tag, and the
+top telemetry bar shows `Zero-Wake History: 0ms` when you open or reload a suspended session from SQLite.
 
 ### Dual-Plane Observability Dashboard
 
-![Dual-Plane Observability Dashboard](docs/images/dashboard-view.png)
-
-Select the **Dashboard** tab in the top-right header to monitor both the Agent Substrate sandbox plane and the `llm-d` inference plane in four live panels (refreshed every 3 seconds):
+See [Interactive UX Showcase](#interactive-ux-showcase) for a live capture of the **Dashboard** view. Select the **Dashboard** tab in the top-right header to monitor both the Agent Substrate sandbox plane and the `llm-d` inference plane in four live panels (refreshed every 3 seconds):
 
 1. **Live Actor Fleet Status**: Shows each session's actor name, harness runtime (`ActorTemplate`), live state (`RUNNING` or `SUSPENDED`), worker pod and node placement, in-flight request count, idle countdown, and a quick **Suspend** button.
 2. **User Request Latency Breakdown**: Displays average resume, `llm-d` inference, actor execution, and total turn latencies alongside per-turn stacked bars comparing Actor Resume, `llm-d` Inference, and Actor Tool Execution.
