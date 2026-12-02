@@ -281,6 +281,25 @@ curl -s http://127.0.0.1:8081/v1/completions \
 - Ensure firewall rules allow Envoy and EPP to reach the worker on its service port.
 - Check that the `address` in `endpoints.yaml` matches the worker's actual IP.
 
+### No traces in the collector
+
+- Check that Envoy has a tracer: `curl -s http://127.0.0.1:19000/clusters | grep '^otel_collector'`
+  should list the collector, and `curl -s http://127.0.0.1:19000/stats | grep tracing.opentelemetry`
+  should show `spans_sent` growing. The counter goes up when Envoy hands spans to its exporter,
+  whether or not the collector accepts them.
+- Envoy traces 10% of requests by default. Set `random_sampling` to `100` while testing.
+- Confirm a collector listens on `127.0.0.1:4317` on the Envoy and EPP host.
+- The EPP logs export failures as `trace error occurred` (`docker logs epp`).
+
+### Envoy and EPP spans land in separate traces
+
+- Envoy older than 1.31 does not pass trace context on the ext_proc stream, and EPP
+  images older than v0.11.0 do not read it.
+- If the client sends its own `traceparent` header, the EPP prefers it to Envoy's
+  context ([llm-d-router#2830](https://github.com/llm-d/llm-d-router/pull/2830)). The EPP's
+  spans then become siblings of Envoy's spans under the client's span, not children of
+  Envoy's ext_proc span. If the client does not export its span, the trace shows two roots.
+
 ## Live reload
 
 `watchFile: true` in [`router/epp/config.yaml`](./router/epp/config.yaml) means edits to
@@ -322,10 +341,87 @@ config and vLLM/sidecar setup, and use the file-discovery plugin in place of
 `InferencePool` discovery (set `llm-d.ai/role: prefill` or `decode` on each
 endpoint's `labels`).
 
+## Tracing
+
+Envoy and the EPP both emit OpenTelemetry spans and send them over OTLP/gRPC
+to `127.0.0.1:4317`. Run any OTLP receiver there, such as an OpenTelemetry
+Collector or Jaeger, and each traced request becomes a single trace:
+
+- Envoy's `ingress` span is the root.
+- The EPP's scheduling spans sit under Envoy's ext_proc call.
+- The request to the model server has its own span.
+
+Nothing has to listen on `:4317`; spans that cannot be exported are dropped.
+
+The trace stays connected because Envoy passes its trace context on the ext_proc
+gRPC stream (Envoy 1.31 and later) and the EPP reads it (EPP v0.11.0 and later,
+[llm-d-router#2830](https://github.com/llm-d/llm-d-router/pull/2830)).
+
+### Sampling
+
+[`router/envoy/envoy.yaml`](./router/envoy/envoy.yaml) traces 10% of requests
+(`random_sampling`), the same default as `router.proxy.tracing.samplingPercentage`
+in the router's Helm chart. Requests that arrive with a `traceparent` header keep
+its sampling decision. The EPP's default sampler is parent-based, so the EPP follows
+Envoy's decision. To trace more or fewer requests, change `random_sampling`, not the
+EPP's `OTEL_TRACES_SAMPLER_ARG`. Set it to `100` when you check a handful of test
+requests.
+
+### EPP settings
+
+Tracing is on by default in the EPP (`--tracing`). The EPP reads the standard
+OpenTelemetry environment variables; pass them with `-e` on the `docker run`
+in step 4:
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Plaintext gRPC to `localhost:4317` | The default applies only when no `OTEL_EXPORTER_OTLP_*` endpoint, insecure or certificate variable is set. For a collector on another host, set e.g. `http://10.0.0.20:4317` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `http/protobuf` sends to `localhost:4318` by default |
+| `OTEL_TRACES_SAMPLER` | `parentbased_traceidratio` | |
+| `OTEL_TRACES_SAMPLER_ARG` | `0.1` | Applies only to traces the EPP starts itself, for example when Envoy has no tracer |
+| `OTEL_SERVICE_NAME` | `llm-d-epp` | |
+| `OTEL_TRACES_EXPORTER` | `otlp` | `none` creates spans but exports nothing; `console` prints them to stdout |
+
+### Try it with Jaeger
+
+Jaeger's all-in-one image receives OTLP on `:4317` and `:4318` and serves its UI
+on `:16686`, so it can stand in for a collector:
+
+```bash
+docker run -d --name jaeger --network host jaegertracing/jaeger:2.11.0
+```
+
+Then:
+
+1. Set `random_sampling` to `100` in `/etc/envoy/envoy.yaml`.
+2. Recreate the Envoy container: `docker rm -f envoy`, then run step 5 again.
+3. Send a request through Envoy.
+4. Open `http://127.0.0.1:16686` and pick the service `envoy-proxy`.
+
+A traced request looks like this:
+
+```text
+envoy-proxy  ingress
+envoy-proxy    async envoy.service.ext_proc.v3.ExternalProcessor.Process egress
+llm-d-epp        request
+llm-d-epp          ... scheduling spans
+envoy-proxy    router original_destination_cluster egress
+vllm-0           llm_request    (only when vLLM exports spans, see below)
+```
+
+To add vLLM's own span, turn on vLLM tracing as in Step 2 of the
+[tracing guide](../../docs/operations/observability/tracing.md), with
+`--otlp-traces-endpoint=http://127.0.0.1:4317`. The `docker run` in
+[step 2](#2-start-the-vllm-workers) of this guide publishes vLLM's port with
+`-p 8000:8000`. Inside that container, `127.0.0.1` is the container itself, so vLLM
+cannot reach a collector on the host. Run vLLM with `--network host` instead of
+`-p 8000:8000`.
+
 ## Cleanup
 
 ```bash
 docker rm -f envoy epp vllm-0     # add other vllm-N containers if any
+docker rm -f jaeger               # if you started it for tracing
 sudo rm -rf /etc/epp /etc/envoy   # if you no longer need the configs
 ```
 
