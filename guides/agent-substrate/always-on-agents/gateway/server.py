@@ -51,6 +51,9 @@ _K8S_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 _HEADER_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MAX_MESSAGE_CHARS = 131072
 _MAX_TITLE_CHARS = 200
+_MAX_TURN_TRACE_BYTES = 65536
+_MAX_TOOL_EVENTS = 64
+_MAX_TOOL_EVENTS_JSON_BYTES = 16384
 
 ACTOR_STATE_SUSPENDED = "ACTOR_STATE_SUSPENDED"
 ACTOR_STATE_RESUMING = "ACTOR_STATE_RESUMING"
@@ -410,7 +413,12 @@ def parse_kubectl_ate_actors_json(raw_json: str) -> dict[str, ActorInfo]:
     if isinstance(data, list):
         items = data
     elif isinstance(data, dict):
-        items = data.get("actors") or data.get("items") or []
+        if "actors" in data or "items" in data:
+            items = data.get("actors") or data.get("items") or []
+        elif "metadata" in data or "status" in data:
+            items = [data]
+        else:
+            items = []
     else:
         return {}
 
@@ -538,12 +546,17 @@ def _coerce_optional_str(val: Any, *, max_len: int = 256) -> str | None:
     return cleaned[:max_len]
 
 
-def parse_turn_trace_header(raw_header: str | None) -> dict[str, Any] | None:
-    """Parse and validate `X-Hermes-Turn-Trace` JSON header; returns None if absent/invalid."""
+def parse_turn_trace_header(
+    raw_header: str | None, *, max_bytes: int = _MAX_TURN_TRACE_BYTES
+) -> dict[str, Any] | None:
+    """Parse and validate `X-Hermes-Turn-Trace` JSON header or SSE payload; returns None if absent/invalid."""
     if raw_header is None:
         return None
     stripped = raw_header.strip()
     if not stripped:
+        return None
+    if len(stripped.encode("utf-8")) > max_bytes:
+        LOGGER.warning("Ignoring oversized turn trace payload (> %d bytes)", max_bytes)
         return None
     try:
         parsed = json.loads(stripped)
@@ -619,6 +632,135 @@ def _sum_optional_ints(values: list[int | None]) -> int | None:
     if not present:
         return None
     return sum(present)
+
+
+def sanitize_tool_event(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize an upstream tool-progress payload at the boundary."""
+    if not isinstance(raw, dict):
+        return None
+    tool = _coerce_optional_str(raw.get("tool"), max_len=64)
+    if not tool:
+        return None
+    label = _coerce_optional_str(raw.get("label"), max_len=256)
+    tool_call_id = _coerce_optional_str(
+        raw.get("toolCallId") if raw.get("toolCallId") is not None else raw.get("tool_call_id"),
+        max_len=128,
+    )
+    raw_status = str(raw.get("status") or "").strip().lower()
+    if raw_status in ("completed", "done", "success"):
+        status = "completed"
+    elif raw_status in ("error", "failed"):
+        status = "error"
+    else:
+        status = "running"
+    duration_ms = _coerce_non_neg_float(raw.get("duration_ms"))
+    is_error = bool(raw.get("is_error")) or status == "error"
+    if is_error and status == "completed":
+        status = "error"
+    return {
+        "tool": tool,
+        "label": label,
+        "toolCallId": tool_call_id,
+        "status": status,
+        "duration_ms": duration_ms,
+        "is_error": is_error,
+    }
+
+
+def serialize_tool_events(events: list[dict[str, Any]] | None) -> str | None:
+    """Serialize sanitized tool events bounded to 64 entries and 16 KiB."""
+    if not events:
+        return None
+    cleaned: list[dict[str, Any]] = []
+    for item in events[:_MAX_TOOL_EVENTS]:
+        ev = sanitize_tool_event(item)
+        if ev is not None:
+            cleaned.append(ev)
+    if not cleaned:
+        return None
+    while cleaned:
+        encoded = json.dumps(cleaned, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) <= _MAX_TOOL_EVENTS_JSON_BYTES:
+            return encoded
+        cleaned.pop()
+    return None
+
+
+def deserialize_tool_events(raw_json: str | None) -> list[dict[str, Any]]:
+    """Deserialize persisted tool events JSON safely; returns [] if absent/corrupt."""
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in parsed[:_MAX_TOOL_EVENTS]:
+        ev = sanitize_tool_event(item)
+        if ev is not None:
+            out.append(ev)
+    return out
+
+
+class _SSEFrameParser:
+    """Incremental SSE parser yielding `(event_name, data_str)` for each complete frame."""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+
+    def _find_separator(self) -> tuple[int, int]:
+        lf_idx = self._buf.find(b"\n\n")
+        crlf_idx = self._buf.find(b"\r\n\r\n")
+        if lf_idx < 0 and crlf_idx < 0:
+            return -1, 0
+        if lf_idx >= 0 and (crlf_idx < 0 or lf_idx < crlf_idx):
+            return lf_idx, 2
+        return crlf_idx, 4
+
+    @staticmethod
+    def _parse_block(raw_block: bytes) -> tuple[str | None, str] | None:
+        text = raw_block.decode("utf-8", errors="replace")
+        event_name: str | None = None
+        data_lines: list[str] = []
+        for line in text.splitlines():
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event_name = line[6:].strip() or None
+            elif line.startswith("data:"):
+                val = line[5:]
+                if val.startswith(" "):
+                    val = val[1:]
+                data_lines.append(val)
+        if not data_lines:
+            return None
+        return (event_name, "\n".join(data_lines))
+
+    def feed(self, chunk: bytes) -> list[tuple[str | None, str]]:
+        if not chunk:
+            return []
+        self._buf.extend(chunk)
+        frames: list[tuple[str | None, str]] = []
+        while True:
+            sep_idx, sep_len = self._find_separator()
+            if sep_idx < 0:
+                break
+            raw_block = bytes(self._buf[:sep_idx])
+            del self._buf[: sep_idx + sep_len]
+            parsed = self._parse_block(raw_block)
+            if parsed is not None:
+                frames.append(parsed)
+        return frames
+
+    def flush(self) -> list[tuple[str | None, str]]:
+        if not self._buf:
+            return []
+        raw_block = bytes(self._buf)
+        self._buf.clear()
+        parsed = self._parse_block(raw_block)
+        return [parsed] if parsed is not None else []
 
 
 def extract_assistant_reply(raw_body: str) -> str:
@@ -722,6 +864,7 @@ class SessionStore:
                     prompt_tokens INTEGER,
                     completion_tokens INTEGER,
                     cached_tokens INTEGER,
+                    tool_events_json TEXT,
                     created_at REAL,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
@@ -760,6 +903,14 @@ class SessionStore:
                     ON llm_calls(trace_id, call_index);
                 """
             )
+            existing_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(turn_traces)").fetchall()
+            }
+            if "tool_events_json" not in existing_cols:
+                self._conn.execute(
+                    "ALTER TABLE turn_traces ADD COLUMN tool_events_json TEXT"
+                )
 
     def close(self) -> None:
         self._conn.close()
@@ -830,7 +981,8 @@ class SessionStore:
                    t.llm_call_count AS trace_llm_call_count,
                    t.prompt_tokens AS trace_prompt_tokens,
                    t.completion_tokens AS trace_completion_tokens,
-                   t.cached_tokens AS trace_cached_tokens
+                   t.cached_tokens AS trace_cached_tokens,
+                   t.tool_events_json AS trace_tool_events_json
             FROM messages m
             LEFT JOIN turn_traces t ON t.message_id = m.id
             WHERE m.session_id = ?
@@ -864,6 +1016,7 @@ class SessionStore:
                     "prompt_tokens": row["trace_prompt_tokens"],
                     "completion_tokens": row["trace_completion_tokens"],
                     "cached_tokens": row["trace_cached_tokens"],
+                    "tool_events": deserialize_tool_events(row["trace_tool_events_json"]),
                 }
             messages.append(msg)
         return messages
@@ -886,8 +1039,11 @@ class SessionStore:
         cached_tokens: int | None,
         created_at: float,
         calls: list[dict[str, Any]],
+        tool_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         woke_int = 1 if woke_actor else 0
+        tool_events_json = serialize_tool_events(tool_events)
+        persisted_tool_events = deserialize_tool_events(tool_events_json)
         persisted_calls: list[dict[str, Any]] = []
         with self._conn:
             cur = self._conn.execute(
@@ -896,9 +1052,10 @@ class SessionStore:
                     session_id, actor_name, message_id, woke_actor,
                     total_ms, actor_resume_ms, inference_ms, actor_exec_ms,
                     turn_server_ms, llm_call_count,
-                    prompt_tokens, completion_tokens, cached_tokens, created_at
+                    prompt_tokens, completion_tokens, cached_tokens,
+                    tool_events_json, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -914,6 +1071,7 @@ class SessionStore:
                     prompt_tokens,
                     completion_tokens,
                     cached_tokens,
+                    tool_events_json,
                     created_at,
                 ),
             )
@@ -992,6 +1150,7 @@ class SessionStore:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "cached_tokens": cached_tokens,
+            "tool_events": persisted_tool_events,
             "created_at": created_at,
             "calls": persisted_calls,
         }
@@ -1008,7 +1167,8 @@ class SessionStore:
                 SELECT id, session_id, actor_name, message_id, woke_actor,
                        total_ms, actor_resume_ms, inference_ms, actor_exec_ms,
                        turn_server_ms, llm_call_count,
-                       prompt_tokens, completion_tokens, cached_tokens, created_at
+                       prompt_tokens, completion_tokens, cached_tokens,
+                       tool_events_json, created_at
                 FROM turn_traces
                 WHERE session_id = ?
                 ORDER BY id DESC
@@ -1022,14 +1182,21 @@ class SessionStore:
                 SELECT id, session_id, actor_name, message_id, woke_actor,
                        total_ms, actor_resume_ms, inference_ms, actor_exec_ms,
                        turn_server_ms, llm_call_count,
-                       prompt_tokens, completion_tokens, cached_tokens, created_at
+                       prompt_tokens, completion_tokens, cached_tokens,
+                       tool_events_json, created_at
                 FROM turn_traces
                 ORDER BY id DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_tools = item.pop("tool_events_json", None)
+            item["tool_events"] = deserialize_tool_events(raw_tools)
+            results.append(item)
+        return results
 
     def list_llm_calls(
         self,
@@ -1219,6 +1386,11 @@ class SubstrateController(abc.ABC):
     async def list_actors(self) -> dict[str, ActorInfo]:
         """Read-only list of actors and their states (never wakes actors)."""
 
+    async def get_actor(self, actor_name: str) -> ActorInfo | None:
+        """Read-only status lookup for a single actor (never wakes actors)."""
+        actors = await self.list_actors()
+        return actors.get(actor_name)
+
 
 class KubectlAteController(SubstrateController):
     """Shell-free `kubectl ate` controller using explicit argv subprocess calls."""
@@ -1326,6 +1498,14 @@ class KubectlAteController(SubstrateController):
             ["get", "actors", "-a", self._config.atespace, "-o", "json"]
         )
         return parse_kubectl_ate_actors_json(out)
+
+    async def get_actor(self, actor_name: str) -> ActorInfo | None:
+        _validate_actor_name(actor_name)
+        out = await self._run(
+            ["get", "actor", actor_name, "-a", self._config.atespace, "-o", "json"]
+        )
+        parsed = parse_kubectl_ate_actors_json(out)
+        return parsed.get(actor_name)
 
 
 class RouterTLSProvider:
@@ -1624,6 +1804,8 @@ class SessionGateway:
         self._lifecycle_op: dict[str, str] = {}
         self._actor_cache: dict[str, ActorInfo] = {}
         self._http_client: aiohttp.ClientSession | None = None
+        self.wake_poll_interval_seconds: float = 1.5
+        self.sse_keepalive_seconds: float = 15.0
         self.idle_suspender = IdleSuspender(self)
         self._index_html_template = (_STATIC_DIR / "index.html").read_text(
             encoding="utf-8"
@@ -1743,6 +1925,7 @@ class SessionGateway:
         nonce = secrets.token_urlsafe(16)
         html = self._index_html_template.replace("__CSP_NONCE__", nonce)
         resp = web.Response(text=html, content_type="text/html", charset="utf-8")
+        resp.headers["Cache-Control"] = "no-store"
         resp.headers["Content-Security-Policy"] = (
             f"default-src 'self'; "
             f"script-src 'self' 'nonce-{nonce}'; "
@@ -1782,6 +1965,7 @@ class SessionGateway:
             {
                 "sessions": sessions,
                 "atespace": self.config.atespace,
+                "actor_template": self.config.actor_template,
                 "model_name": self.config.model_name,
                 "inference_objective": self.config.inference_objective,
                 "idle_timeout_seconds": self.config.idle_timeout_seconds,
@@ -1832,6 +2016,7 @@ class SessionGateway:
                 status=500,
             )
 
+        t_actor = time.monotonic()
         try:
             await self.controller.create_actor(actor_name)
         except Exception as exc:
@@ -1839,8 +2024,11 @@ class SessionGateway:
             return web.json_response(
                 {"error": f"Failed to create actor: {exc}"}, status=502
             )
+        create_actor_ms = round((time.monotonic() - t_actor) * 1000.0, 2)
 
+        apply_egress_policy_ms: float | None = None
         if self.config.egress_policy_path:
+            t_egress = time.monotonic()
             try:
                 await self.controller.apply_egress_policy(
                     actor_name, self.config.egress_policy_path
@@ -1858,6 +2046,7 @@ class SessionGateway:
                 return web.json_response(
                     {"error": f"Failed to apply egress policy: {exc}"}, status=502
                 )
+            apply_egress_policy_ms = round((time.monotonic() - t_egress) * 1000.0, 2)
 
         now = self.clock()
         session = self.store.create_session(
@@ -1870,6 +2059,12 @@ class SessionGateway:
         self.set_cached_actor_state(actor_name, ACTOR_STATE_SUSPENDED)
         enriched = self._enrich_session(session, self._actor_cache, now)
         enriched["message_count"] = 0
+        enriched["provisioning"] = {
+            "create_actor_ms": create_actor_ms,
+            "apply_egress_policy_ms": apply_egress_policy_ms,
+            "actor_template": self.config.actor_template,
+            "model_name": self.config.model_name,
+        }
         return web.json_response(enriched, status=201)
 
     async def handle_get_session(self, request: web.Request) -> web.Response:
@@ -2059,7 +2254,88 @@ class SessionGateway:
                 }
             )
 
-    async def handle_post_message(self, request: web.Request) -> web.Response:
+    @staticmethod
+    def _wants_sse_stream(request: web.Request, payload: dict[str, Any]) -> bool:
+        accept = (request.headers.get("Accept") or "").lower()
+        if "text/event-stream" in accept:
+            return True
+        stream_q = (request.query.get("stream") or "").strip().lower()
+        if stream_q in ("1", "true", "yes"):
+            return True
+        return payload.get("stream") is True
+
+    def _persist_completed_turn(
+        self,
+        *,
+        session_id: str,
+        actor_name: str,
+        reply_text: str,
+        latency_ms: float,
+        was_suspended: bool,
+        parsed_trace: dict[str, Any] | None,
+        tool_events: list[dict[str, Any]] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], float] | None:
+        if self.store.get_session(session_id) is None:
+            return None
+        done_at = self.clock()
+        assistant_msg = self.store.add_message(
+            session_id=session_id,
+            role="assistant",
+            content=reply_text,
+            latency_ms=latency_ms,
+            woke_actor=was_suspended,
+            created_at=done_at,
+        )
+
+        if parsed_trace is not None:
+            turn_server_ms = parsed_trace["turn_server_ms"]
+            actor_resume_ms = round(max(0.0, latency_ms - turn_server_ms), 2)
+            inference_ms = parsed_trace["inference_ms"]
+            actor_exec_ms = parsed_trace["actor_exec_ms"]
+            llm_call_count = parsed_trace["llm_call_count"]
+            trace_calls = parsed_trace["calls"]
+            prompt_tokens = _sum_optional_ints(
+                [c.get("prompt_tokens") for c in trace_calls]
+            )
+            completion_tokens = _sum_optional_ints(
+                [c.get("completion_tokens") for c in trace_calls]
+            )
+            cached_tokens = _sum_optional_ints(
+                [c.get("cached_tokens") for c in trace_calls]
+            )
+        else:
+            turn_server_ms = None
+            actor_resume_ms = None
+            inference_ms = None
+            actor_exec_ms = None
+            llm_call_count = None
+            trace_calls = []
+            prompt_tokens = None
+            completion_tokens = None
+            cached_tokens = None
+
+        trace_record = self.store.record_turn_trace(
+            session_id=session_id,
+            actor_name=actor_name,
+            message_id=assistant_msg["id"],
+            woke_actor=was_suspended,
+            total_ms=latency_ms,
+            actor_resume_ms=actor_resume_ms,
+            inference_ms=inference_ms,
+            actor_exec_ms=actor_exec_ms,
+            turn_server_ms=turn_server_ms,
+            llm_call_count=llm_call_count,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cached_tokens=cached_tokens,
+            created_at=done_at,
+            calls=trace_calls,
+            tool_events=tool_events,
+        )
+        assistant_msg["trace"] = trace_record
+        return assistant_msg, trace_record, done_at
+
+    async def handle_post_message(self, request: web.Request) -> web.StreamResponse:
         try:
             session_id = _validate_session_id(request.match_info["id"])
         except GatewayValidationError as exc:
@@ -2103,6 +2379,8 @@ class SessionGateway:
             api_key = self.config.resolve_hermes_api_key()
         except RuntimeError as exc:
             return web.json_response({"error": str(exc)}, status=500)
+
+        wants_stream = self._wants_sse_stream(request, payload)
 
         # Re-read session after awaiting request.json() and verify no lifecycle
         # transition (suspending/deleting) is active before admitting the turn.
@@ -2182,6 +2460,23 @@ class SessionGateway:
         self.set_cached_actor_state(actor_name, transient_state)
 
         t0 = time.monotonic()
+        if wants_stream:
+            return await self._handle_post_message_stream(
+                request=request,
+                session_id=session_id,
+                session=session,
+                actor_name=actor_name,
+                content=content,
+                objective=objective,
+                api_key=api_key,
+                user_msg=user_msg,
+                was_suspended=was_suspended,
+                prior_state=prior_state,
+                now=now,
+                t0=t0,
+                release_inflight=_release_inflight,
+            )
+
         try:
             router_url = f"{self.config.router_base_url}/v1/chat/completions"
             ssl_param = self._tls_provider.get_ssl_param(self.config.router_base_url)
@@ -2263,65 +2558,19 @@ class SessionGateway:
 
             reply_text = extract_assistant_reply(raw_reply)
             latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
-            if self.store.get_session(session_id) is None:
-                _release_inflight()
-                return web.json_response({"error": "Session not found"}, status=404)
-            done_at = self.clock()
-            assistant_msg = self.store.add_message(
-                session_id=session_id,
-                role="assistant",
-                content=reply_text,
-                latency_ms=latency_ms,
-                woke_actor=was_suspended,
-                created_at=done_at,
-            )
-
             parsed_trace = parse_turn_trace_header(raw_trace_header)
-            if parsed_trace is not None:
-                turn_server_ms = parsed_trace["turn_server_ms"]
-                actor_resume_ms = round(max(0.0, latency_ms - turn_server_ms), 2)
-                inference_ms = parsed_trace["inference_ms"]
-                actor_exec_ms = parsed_trace["actor_exec_ms"]
-                llm_call_count = parsed_trace["llm_call_count"]
-                trace_calls = parsed_trace["calls"]
-                prompt_tokens = _sum_optional_ints(
-                    [c.get("prompt_tokens") for c in trace_calls]
-                )
-                completion_tokens = _sum_optional_ints(
-                    [c.get("completion_tokens") for c in trace_calls]
-                )
-                cached_tokens = _sum_optional_ints(
-                    [c.get("cached_tokens") for c in trace_calls]
-                )
-            else:
-                turn_server_ms = None
-                actor_resume_ms = None
-                inference_ms = None
-                actor_exec_ms = None
-                llm_call_count = None
-                trace_calls = []
-                prompt_tokens = None
-                completion_tokens = None
-                cached_tokens = None
-
-            trace_record = self.store.record_turn_trace(
+            persisted = self._persist_completed_turn(
                 session_id=session_id,
                 actor_name=actor_name,
-                message_id=assistant_msg["id"],
-                woke_actor=was_suspended,
-                total_ms=latency_ms,
-                actor_resume_ms=actor_resume_ms,
-                inference_ms=inference_ms,
-                actor_exec_ms=actor_exec_ms,
-                turn_server_ms=turn_server_ms,
-                llm_call_count=llm_call_count,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cached_tokens=cached_tokens,
-                created_at=done_at,
-                calls=trace_calls,
+                reply_text=reply_text,
+                latency_ms=latency_ms,
+                was_suspended=was_suspended,
+                parsed_trace=parsed_trace,
             )
-            assistant_msg["trace"] = trace_record
+            if persisted is None:
+                _release_inflight()
+                return web.json_response({"error": "Session not found"}, status=404)
+            assistant_msg, trace_record, _ = persisted
             done_at = _release_inflight(ACTOR_STATE_RUNNING)
 
             updated = self.store.get_session(session_id)
@@ -2358,6 +2607,529 @@ class SessionGateway:
             )
         finally:
             _release_inflight()
+
+    async def _handle_post_message_stream(
+        self,
+        *,
+        request: web.Request,
+        session_id: str,
+        session: dict[str, Any],
+        actor_name: str,
+        content: str,
+        objective: str,
+        api_key: str,
+        user_msg: dict[str, Any],
+        was_suspended: bool,
+        prior_state: str,
+        now: float,
+        t0: float,
+        release_inflight,
+    ) -> web.StreamResponse:
+        stream_resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+            },
+        )
+        _apply_security_headers(stream_resp, no_store=True)
+
+        write_lock = asyncio.Lock()
+        wake_poller_task: asyncio.Task[None] | None = None
+        keepalive_task: asyncio.Task[None] | None = None
+        upstream_connected = False
+        client_disconnected = False
+        handler_task = asyncio.current_task()
+
+        async def _emit_sse(
+            event: str | None,
+            data: Any | None = None,
+            *,
+            comment: str | None = None,
+        ) -> None:
+            if comment is not None:
+                raw = f": {comment}\n\n".encode("utf-8")
+            else:
+                encoded = json.dumps(data, separators=(",", ":"))
+                raw = f"event: {event}\ndata: {encoded}\n\n".encode("utf-8")
+            async with write_lock:
+                await stream_resp.write(raw)
+
+        def _signal_disconnect() -> None:
+            nonlocal client_disconnected
+            if not client_disconnected:
+                client_disconnected = True
+                if handler_task is not None and not handler_task.done():
+                    handler_task.cancel()
+
+        async def _emit_error_best_effort(payload_dict: dict[str, Any]) -> None:
+            try:
+                await _emit_sse("turn.error", payload_dict)
+                await stream_resp.write_eof()
+            except Exception:
+                pass
+
+        async def _stop_task(task: asyncio.Task[None] | None) -> None:
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+        try:
+            await stream_resp.prepare(request)
+
+            current_sess = self.store.get_session(session_id) or session
+            await _emit_sse(
+                "turn.started",
+                {
+                    "user_message": user_msg,
+                    "woke_actor": was_suspended,
+                    "actor_name": actor_name,
+                    "session": self._enrich_session(
+                        current_sess, self._actor_cache, now
+                    ),
+                },
+            )
+            await _emit_sse(
+                "turn.status",
+                {
+                    "phase": "waking" if was_suspended else "running",
+                    "message": (
+                        f"Waking {actor_name} from MEMORY snapshot..."
+                        if was_suspended
+                        else f"Connecting to {actor_name}..."
+                    ),
+                    "actor_name": actor_name,
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                },
+            )
+
+            async def _poll_wake_status() -> None:
+                announced_running = False
+                while not announced_running:
+                    await asyncio.sleep(self.wake_poll_interval_seconds)
+                    try:
+                        info = await self.controller.get_actor(actor_name)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        continue
+                    if info is None:
+                        continue
+                    if info.state == ACTOR_STATE_RUNNING:
+                        self._actor_cache[actor_name] = info
+                        announced_running = True
+                        loc = info.worker_pod or info.worker or ""
+                        node_part = f" ({info.node})" if info.node else ""
+                        msg = (
+                            f"Actor running on {loc}{node_part}"
+                            if loc
+                            else f"Actor {actor_name} is RUNNING; calling model..."
+                        )
+                        try:
+                            await _emit_sse(
+                                "turn.status",
+                                {
+                                    "phase": "running",
+                                    "message": msg,
+                                    "actor_name": actor_name,
+                                    "worker_pod": loc,
+                                    "node": info.node,
+                                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                                },
+                            )
+                        except (ConnectionResetError, aiohttp.ClientConnectionResetError):
+                            _signal_disconnect()
+                            return
+
+            async def _keepalive_loop() -> None:
+                while True:
+                    await asyncio.sleep(self.sse_keepalive_seconds)
+                    try:
+                        await _emit_sse(None, comment="keepalive")
+                    except (ConnectionResetError, aiohttp.ClientConnectionResetError):
+                        _signal_disconnect()
+                        return
+
+            wake_poller_task = asyncio.create_task(
+                _poll_wake_status(), name=f"wake-poll-{actor_name}"
+            )
+            keepalive_task = asyncio.create_task(
+                _keepalive_loop(), name=f"sse-keepalive-{actor_name}"
+            )
+
+            router_url = f"{self.config.router_base_url}/v1/chat/completions"
+            ssl_param = self._tls_provider.get_ssl_param(self.config.router_base_url)
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "Authorization": f"Bearer {api_key}",
+                "ate-target-actor": f"{self.config.atespace}/{actor_name}",
+                "X-Hermes-Session-Id": session_id,
+                "x-llm-d-inference-objective": objective,
+            }
+            req_body = {
+                "model": self.config.model_name,
+                "messages": [{"role": "user", "content": content}],
+                "stream": True,
+            }
+            max_attempts = (
+                self.config.wake_retry_attempts if was_suspended else 1
+            )
+            deadline = t0 + self.config.router_timeout_seconds
+
+            reply_parts: list[str] = []
+            parsed_trace: dict[str, Any] | None = None
+            tool_events_by_id: dict[str, dict[str, Any]] = {}
+            tool_events_order: list[str] = []
+            tool_start_mono: dict[str, float] = {}
+            active_tool_ids: set[str] = set()
+            current_phase = "waking" if was_suspended else "running"
+
+            async def _handle_sse_frame(
+                evt_name: str | None, data_str: str
+            ) -> bool:
+                nonlocal parsed_trace, current_phase
+                if data_str.strip() == "[DONE]":
+                    return True
+                if evt_name == "hermes.turn.trace":
+                    parsed_trace = parse_turn_trace_header(
+                        data_str, max_bytes=_MAX_TURN_TRACE_BYTES
+                    )
+                    return False
+                if evt_name == "hermes.tool.progress":
+                    try:
+                        raw_ev = json.loads(data_str)
+                    except ValueError:
+                        return False
+                    ev = sanitize_tool_event(raw_ev)
+                    if ev is None:
+                        return False
+                    call_id = ev["toolCallId"] or f"tool-{len(tool_events_order) + 1}"
+                    ev["toolCallId"] = call_id
+                    if ev["status"] == "running":
+                        tool_start_mono.setdefault(call_id, time.monotonic())
+                        active_tool_ids.add(call_id)
+                        if call_id not in tool_events_by_id:
+                            if len(tool_events_order) < _MAX_TOOL_EVENTS:
+                                tool_events_order.append(call_id)
+                            tool_events_by_id[call_id] = dict(ev)
+                        else:
+                            if ev["label"]:
+                                tool_events_by_id[call_id]["label"] = ev["label"]
+                            tool_events_by_id[call_id]["status"] = "running"
+                        out_ev = dict(tool_events_by_id[call_id])
+                        await _emit_sse("tool.progress", out_ev)
+                        current_phase = "tool_running"
+                        label_part = f" ({out_ev['label']})" if out_ev.get("label") else ""
+                        await _emit_sse(
+                            "turn.status",
+                            {
+                                "phase": "tool_running",
+                                "message": f"Running tool: {out_ev['tool']}{label_part}",
+                                "actor_name": actor_name,
+                                "tool": out_ev["tool"],
+                                "label": out_ev.get("label"),
+                                "toolCallId": call_id,
+                                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                            },
+                        )
+                    else:
+                        active_tool_ids.discard(call_id)
+                        if ev["duration_ms"] is None and call_id in tool_start_mono:
+                            ev["duration_ms"] = round(
+                                (time.monotonic() - tool_start_mono[call_id]) * 1000.0, 1
+                            )
+                        if call_id not in tool_events_by_id:
+                            if len(tool_events_order) < _MAX_TOOL_EVENTS:
+                                tool_events_order.append(call_id)
+                            tool_events_by_id[call_id] = dict(ev)
+                        else:
+                            existing = tool_events_by_id[call_id]
+                            if ev["label"] is not None:
+                                existing["label"] = ev["label"]
+                            existing["status"] = ev["status"]
+                            existing["is_error"] = ev["is_error"]
+                            if ev["duration_ms"] is not None:
+                                existing["duration_ms"] = ev["duration_ms"]
+                        out_ev = dict(tool_events_by_id[call_id])
+                        await _emit_sse("tool.progress", out_ev)
+                        if not active_tool_ids:
+                            current_phase = "thinking"
+                            await _emit_sse(
+                                "turn.status",
+                                {
+                                    "phase": "thinking",
+                                    "message": "Tool finished; awaiting model response...",
+                                    "actor_name": actor_name,
+                                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                                },
+                            )
+                    return False
+
+                # Standard OpenAI chat.completion.chunk
+                try:
+                    chunk_obj = json.loads(data_str)
+                except ValueError:
+                    return False
+                if not isinstance(chunk_obj, dict):
+                    return False
+                choices = chunk_obj.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    return False
+                first = choices[0]
+                if not isinstance(first, dict):
+                    return False
+                delta = first.get("delta")
+                token: str | None = None
+                if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                    token = delta["content"]
+                elif isinstance(first.get("message"), dict) and isinstance(
+                    first["message"].get("content"), str
+                ):
+                    token = first["message"]["content"]
+                if token:
+                    reply_parts.append(token)
+                    if current_phase != "streaming":
+                        current_phase = "streaming"
+                        await _emit_sse(
+                            "turn.status",
+                            {
+                                "phase": "streaming",
+                                "message": "Streaming response...",
+                                "actor_name": actor_name,
+                                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                            },
+                        )
+                    await _emit_sse("assistant.delta", {"delta": token})
+                return False
+
+            for attempt in range(1, max_attempts + 1):
+                remaining_timeout = deadline - time.monotonic()
+                if remaining_timeout <= 0:
+                    raise asyncio.TimeoutError()
+                timeout = aiohttp.ClientTimeout(
+                    total=remaining_timeout, sock_read=remaining_timeout
+                )
+                async with self.http_client.post(
+                    router_url,
+                    json=req_body,
+                    headers=headers,
+                    ssl=ssl_param,
+                    timeout=timeout,
+                ) as resp:
+                    if resp.status == 504:
+                        raw_err = await resp.text()
+                        if not raw_err.strip() and attempt < max_attempts:
+                            LOGGER.warning(
+                                "atenet-router cold-wake 504 for %s/%s (attempt %d/%d); retrying",
+                                self.config.atespace,
+                                actor_name,
+                                attempt,
+                                max_attempts,
+                            )
+                            await _emit_sse(
+                                "turn.status",
+                                {
+                                    "phase": "wake_retry",
+                                    "message": (
+                                        f"Actor cold wake still in progress "
+                                        f"(attempt {attempt}/{max_attempts}); retrying..."
+                                    ),
+                                    "actor_name": actor_name,
+                                    "attempt": attempt,
+                                    "max_attempts": max_attempts,
+                                    "elapsed_ms": round(
+                                        (time.monotonic() - t0) * 1000.0, 1
+                                    ),
+                                },
+                            )
+                            delay = min(
+                                self.config.wake_retry_delay_seconds,
+                                max(0.0, deadline - time.monotonic()),
+                            )
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            continue
+                        LOGGER.error(
+                            "atenet-router error for %s/%s: HTTP 504",
+                            self.config.atespace,
+                            actor_name,
+                        )
+                        release_inflight(prior_state)
+                        await _emit_error_best_effort(
+                            {
+                                "error": "Router returned HTTP 504",
+                                "detail": raw_err[:500],
+                                "user_message": user_msg,
+                            }
+                        )
+                        return stream_resp
+
+                    if resp.status != 200:
+                        raw_err = await resp.text()
+                        LOGGER.error(
+                            "atenet-router error for %s/%s: HTTP %d",
+                            self.config.atespace,
+                            actor_name,
+                            resp.status,
+                        )
+                        release_inflight(prior_state)
+                        await _emit_error_best_effort(
+                            {
+                                "error": f"Router returned HTTP {resp.status}",
+                                "detail": raw_err[:500],
+                                "user_message": user_msg,
+                            }
+                        )
+                        return stream_resp
+
+                    upstream_connected = True
+                    await _stop_task(wake_poller_task)
+                    wake_poller_task = None
+
+                    content_type = (resp.headers.get("Content-Type") or "").lower()
+                    if "text/event-stream" not in content_type:
+                        raw_reply = await resp.text()
+                        reply_text_fallback = extract_assistant_reply(raw_reply)
+                        parsed_trace = parse_turn_trace_header(
+                            resp.headers.get("X-Hermes-Turn-Trace")
+                        )
+                        if reply_text_fallback:
+                            reply_parts.append(reply_text_fallback)
+                            await _emit_sse(
+                                "turn.status",
+                                {
+                                    "phase": "streaming",
+                                    "message": "Streaming response...",
+                                    "actor_name": actor_name,
+                                    "elapsed_ms": round(
+                                        (time.monotonic() - t0) * 1000.0, 1
+                                    ),
+                                },
+                            )
+                            await _emit_sse(
+                                "assistant.delta", {"delta": reply_text_fallback}
+                            )
+                    else:
+                        current_phase = "thinking"
+                        await _emit_sse(
+                            "turn.status",
+                            {
+                                "phase": "thinking",
+                                "message": "Calling llm-d...",
+                                "actor_name": actor_name,
+                                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                            },
+                        )
+                        sse_parser = _SSEFrameParser()
+                        done_seen = False
+                        async for chunk in resp.content.iter_any():
+                            if time.monotonic() > deadline:
+                                raise asyncio.TimeoutError()
+                            for evt_name, data_str in sse_parser.feed(chunk):
+                                if await _handle_sse_frame(evt_name, data_str):
+                                    done_seen = True
+                                    break
+                            if done_seen:
+                                break
+                        if not done_seen:
+                            for evt_name, data_str in sse_parser.flush():
+                                if await _handle_sse_frame(evt_name, data_str):
+                                    break
+                        if parsed_trace is None:
+                            parsed_trace = parse_turn_trace_header(
+                                resp.headers.get("X-Hermes-Turn-Trace")
+                            )
+                break
+
+            await _stop_task(keepalive_task)
+            keepalive_task = None
+
+            reply_text = "".join(reply_parts)
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            ordered_tool_events = [
+                tool_events_by_id[cid]
+                for cid in tool_events_order
+                if cid in tool_events_by_id
+            ]
+            persisted = self._persist_completed_turn(
+                session_id=session_id,
+                actor_name=actor_name,
+                reply_text=reply_text,
+                latency_ms=latency_ms,
+                was_suspended=was_suspended,
+                parsed_trace=parsed_trace,
+                tool_events=ordered_tool_events,
+            )
+            if persisted is None:
+                release_inflight()
+                await _emit_error_best_effort(
+                    {"error": "Session not found", "user_message": user_msg}
+                )
+                return stream_resp
+
+            assistant_msg, trace_record, _ = persisted
+            done_at = release_inflight(ACTOR_STATE_RUNNING)
+            updated = self.store.get_session(session_id)
+            enriched_session = (
+                self._enrich_session(updated, self._actor_cache, done_at)
+                if updated is not None
+                else None
+            )
+            await _emit_sse(
+                "turn.done",
+                {
+                    "user_message": user_msg,
+                    "assistant_message": assistant_msg,
+                    "trace": trace_record,
+                    "latency_ms": latency_ms,
+                    "woke_actor": was_suspended,
+                    "session": enriched_session,
+                },
+            )
+            await stream_resp.write_eof()
+            return stream_resp
+
+        except asyncio.TimeoutError:
+            LOGGER.error("Router streaming turn timed out for %s", actor_name)
+            release_inflight(ACTOR_STATE_UNKNOWN)
+            await _emit_error_best_effort(
+                {
+                    "error": f"Actor turn timed out after {self.config.router_timeout_seconds:.0f}s",
+                    "user_message": user_msg,
+                }
+            )
+            return stream_resp
+        except (ConnectionResetError, aiohttp.ClientConnectionResetError):
+            LOGGER.info("Client disconnected during streaming turn for %s", actor_name)
+            release_inflight(
+                ACTOR_STATE_UNKNOWN if upstream_connected else prior_state
+            )
+            return stream_resp
+        except asyncio.CancelledError:
+            release_inflight(
+                ACTOR_STATE_UNKNOWN if upstream_connected else prior_state
+            )
+            if client_disconnected:
+                return stream_resp
+            raise
+        except Exception as exc:
+            LOGGER.error("Router streaming call failed for %s: %s", actor_name, exc)
+            release_inflight(
+                ACTOR_STATE_UNKNOWN if upstream_connected else prior_state
+            )
+            await _emit_error_best_effort(
+                {"error": f"Router request failed: {exc}", "user_message": user_msg}
+            )
+            return stream_resp
+        finally:
+            await _stop_task(wake_poller_task)
+            await _stop_task(keepalive_task)
+            release_inflight()
 
     async def handle_get_traces(self, request: web.Request) -> web.Response:
         """Zero-wake turn latency & per-LLM-call trace read strictly from SQLite."""
@@ -2414,6 +3186,8 @@ class SessionGateway:
             {
                 "timestamp": now,
                 "atespace": self.config.atespace,
+                "actor_template": self.config.actor_template,
+                "model_name": self.config.model_name,
                 "idle_timeout_seconds": self.config.idle_timeout_seconds,
                 "actors": {name: info.to_dict() for name, info in live_actors.items()},
                 "actor_counts": actor_counts,
@@ -2434,19 +3208,26 @@ class SessionGateway:
         self.store.close()
 
 
-@web.middleware
-async def security_headers_middleware(
-    request: web.Request, handler
-) -> web.StreamResponse:
-    resp = await handler(request)
+def _apply_security_headers(
+    resp: web.StreamResponse, *, no_store: bool = False
+) -> None:
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault(
         "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
     )
-    if request.path.startswith("/api/"):
+    if no_store:
         resp.headers["Cache-Control"] = "no-store"
+
+
+@web.middleware
+async def security_headers_middleware(
+    request: web.Request, handler
+) -> web.StreamResponse:
+    resp = await handler(request)
+    if not getattr(resp, "prepared", False):
+        _apply_security_headers(resp, no_store=request.path.startswith("/api/"))
     return resp
 
 
