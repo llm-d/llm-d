@@ -1,7 +1,7 @@
 # Always-On Sandboxed Agents
 
 > [!NOTE]
-> **Parent Guide:** [Always-On Sandboxed Agents (`llm-d` + Agent Substrate)](../README.md) · **Requires:** Agent Substrate `v1.0.0+` and the shared `agent-substrate` stack deployed in `${NAMESPACE}` via the [1,000+ Agent Fleet Benchmark](../fleet-benchmark/README.md).
+> **Parent Guide:** [Always-On Sandboxed Agents on `llm-d` + Agent Substrate](../README.md) · **Requires:** The shared `llm-d` + Agent Substrate stack deployed in `${NAMESPACE}` from the [parent guide](../README.md).
 
 ## Overview
 
@@ -63,19 +63,12 @@ Four architectural properties work together across every session:
 
 ## Prerequisites
 
-Deploy the shared inference and Agent Substrate foundation from the [1,000+ Agent Fleet Benchmark](../fleet-benchmark/README.md) first so these resources exist in your cluster:
+Complete the shared `llm-d` + Agent Substrate setup in the [parent guide](../README.md) first so the `llm-d` Router (`agent-substrate-epp`), `vLLM` model servers, `InferenceObjective` priority tiers, `hermes-api-key` Secret, Agent Substrate control plane, sandbox nodes (`pool=hermes`), and base environment variables (`REPO_ROOT`, `GUIDE_NAME`, `NAMESPACE`, `MODEL_NAME`, `LLMD_HOST`, `SUBSTRATE_WORKER_IMAGE`) are ready.
 
-- `llm-d` Router (`agent-substrate-epp`), `vLLM` decode replicas with Host-DRAM KV offloading, `InferenceObjective` resources (`premium-traffic`), and the `hermes-api-key` Secret in `NAMESPACE=llm-d-agent-substrate`.
-- Agent Substrate `v1.0.0` or later, `kubectl-ate`, and sandbox nodes labeled `pool=hermes` and tainted `ate.dev/sandboxClass=hermes:NoSchedule`.
+Verify the two `session-gateway` access prerequisites covered in [Prerequisites](../README.md#prerequisites):
 
-Configure two additional Agent Substrate access prerequisites for `session-gateway`:
-
-1. **Allow `session-gateway` through `atenet-router`**: Add `spiffe://cluster.local/ns/${NAMESPACE}/sa/session-gateway` to the Agent Substrate router's `--ingress-allowed-spiffe-ids` (`ATE_INGRESS_ALLOWED_SPIFFE_IDS`) list alongside `hermes-fleet-driver`. Each `ate-setup` deploy replaces the list, so keep existing IDs when updating it.
-2. **Allow `session-gateway` to reach `ate-api-server`**: Label `${NAMESPACE}` with `ate.dev/api-access=true` so the `ate-system` NetworkPolicy permits pods in `${NAMESPACE}` to dial `api.ate-system.svc:443`:
-
-```bash
-kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
-```
+1. `spiffe://cluster.local/ns/${NAMESPACE}/sa/session-gateway` is included in `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist.
+2. `${NAMESPACE}` carries the `ate.dev/api-access=true` label so `session-gateway` can dial `api.ate-system.svc:443`.
 
 ## Build and Deploy
 
@@ -121,8 +114,7 @@ docker push "${INTERACTIVE_ACTOR_IMAGE}"
 export INTERACTIVE_ACTOR_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${INTERACTIVE_ACTOR_IMAGE}")"
 ```
 
-> [!NOTE]
-> On GKE clusters with Workload Identity enabled, `atelet` pulls `INTERACTIVE_ACTOR_IMAGE` as the `ate-system/atelet` Kubernetes ServiceAccount rather than the node's GCE ServiceAccount. If your container registry is private (for example, Google Artifact Registry), grant `roles/artifactregistry.reader` on the repository to `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/ate-system/sa/atelet`.
+If pushing to a private GKE Artifact Registry repository, verify `ate-system/atelet` has `roles/artifactregistry.reader` per [Prerequisites](../README.md#prerequisites).
 
 ### 2. Build and Push the Session Gateway Image
 
@@ -299,4 +291,4 @@ kubectl delete namespace ${INTERACTIVE_ATESPACE} --ignore-not-found=true
 kubectl label namespace ${NAMESPACE} ate.dev/api-access-
 ```
 
-If no other workloads in `${NAMESPACE}` use `session-gateway` ingress, also remove `spiffe://cluster.local/ns/${NAMESPACE}/sa/session-gateway` from `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist.
+If no other workloads in `${NAMESPACE}` use `session-gateway` ingress, also remove `spiffe://cluster.local/ns/${NAMESPACE}/sa/session-gateway` from `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist. To tear down the shared `llm-d` stack afterwards, follow [Cleanup in the parent guide](../README.md#cleanup).
