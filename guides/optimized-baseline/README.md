@@ -81,13 +81,23 @@ host `enflame` driver must be the matching 1.9.2401 build.
 
 * Have the [proper client tools installed on your local system](../../helpers/client-setup/README.md) to use this guide.
 
-* Ensure your cluster has enough accelerators for your configuration (default NVIDIA GPU configuration: 2 replicas with tensor parallelism 2, 4 GPUs in total). If your cluster has fewer resources, adjust `replicas` and `--tensor-parallel-size` in the model server patch for your environment (e.g., [patch for vLLM on GPU](./modelserver/gpu/vllm/base/patch-vllm.yaml)).
+* Ensure your cluster has enough accelerators for your configuration. To use fewer NVIDIA GPUs with vLLM, follow the [deployment sizing steps](#size-the-nvidia-vllm-deployment).
 
 * For DRA-based overlays (Intel XPU, Rebellions NPU), install the accelerator's resource driver and verify its DeviceClass before deployment. These manifests use the `resource.k8s.io/v1` DRA APIs, which require **Kubernetes 1.34+**; on 1.32/1.33 the driver may install but these overlays will still fail to apply.
 
 * Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell.
 
 * (Optional) Set up the [monitoring stack](../../docs/operations/observability/setup.md) if you plan to enable Prometheus monitoring.
+
+### Size the NVIDIA vLLM deployment
+
+To fit a smaller NVIDIA deployment to your cluster, edit the [model server patch](./modelserver/gpu/vllm/base/patch-vllm.yaml) before deploying:
+
+1. Set `spec.replicas` to the number of model server pods you can place.
+2. In the `modelserver` container, set `--tensor-parallel-size` to the number of GPUs per pod. Set `nvidia.com/gpu` to that same number under both `resources.requests` and `resources.limits`. All GPUs for a pod must be available on the same node.
+3. Choose a model that fits in the available GPU memory at that tensor parallel size. To use a different model, change the first entry in the container's `args` and set `MODEL` in the [guide environment](#configure-the-environment) to the served name. Use the model ID unless you set `--served-model-name` in the patch.
+
+For a single GPU, set the replica count, tensor parallel size, GPU request, and GPU limit to `1`.
 
 ### Get the guide
 

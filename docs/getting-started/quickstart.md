@@ -14,7 +14,7 @@ For this quickstart, we will use the **Standalone Mode** deployment, which is th
   kubectl get nodes -o custom-columns='NAME:.metadata.name,GPUs:.status.allocatable.nvidia\.com/gpu'
   ```
 
-  If your cluster has fewer resources, lower `replicas` and `--tensor-parallel-size` in [`patch-vllm.yaml`](../../guides/optimized-baseline/modelserver/gpu/vllm/base/patch-vllm.yaml) before deploying. For non-NVIDIA hardware, see [Supported Accelerators and Model Servers](../../guides/optimized-baseline/README.md#supported-accelerators-and-model-servers) and the [accelerator support list](./accelerators.md) — some of those configurations serve a different model.
+  To run a smaller NVIDIA deployment, [size the NVIDIA vLLM deployment](../../guides/optimized-baseline/README.md#size-the-nvidia-vllm-deployment) before deploying. Reduce the replica count and, if you reduce tensor parallelism, update the pod's GPU request and limit to match. For non-NVIDIA hardware, see [Supported Accelerators and Model Servers](../../guides/optimized-baseline/README.md#supported-accelerators-and-model-servers) and the [accelerator support list](./accelerators.md).
 
 - Checkout llm-d repo:
 
@@ -90,8 +90,7 @@ bash ${REPO_ROOT}/guides/scripts/wait-for-pods-ready.sh -l llm-d.ai/guide=optimi
 > [!NOTE]
 > Model server pods may take several minutes to start as they need to download the model weights.
 
-> [!TIP]
-> If the pods stay in `Pending`, the cluster could not schedule them. Run `kubectl describe pod -l llm-d.ai/guide=optimized-baseline -n ${NAMESPACE}` and look at the events: `Insufficient nvidia.com/gpu` means the cluster has fewer GPUs than the default 4-GPU configuration needs. See the accelerator prerequisite above.
+If a model server pod stays in `Pending`, run `kubectl describe pod -l llm-d.ai/guide=optimized-baseline -n ${NAMESPACE}` and check the events. `Insufficient nvidia.com/gpu` means the pod's GPU request exceeds the available GPUs on its eligible nodes.
 
 ## Verification
 
@@ -115,7 +114,7 @@ kubectl run curl-debug --rm -it \
     -- /bin/bash
 ```
 
-Inside the shell, send a completion request:
+Inside the shell, send a completion request. Set `model` to the name served by your deployment. The example uses the default NVIDIA model.
 
 ```bash
 curl -X POST http://${IP}/v1/completions \
