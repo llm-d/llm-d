@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Kustomize's image transformer does not visit initContainers in a DisaggregatedSet.
+# Patch the coordinator's three roles by name instead.
+patches:
+  - target:
+      group: disaggregatedset.x-k8s.io
+      version: v1
+      kind: DisaggregatedSet
+    patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: pd-disagg
+      spec:
+        roles:
+          - name: encode
+            spec: &image
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    initContainers:
+                      - name: preprocess
+                        image: ghcr.io/llm-d/llm-d-benchmark:v1.0.0
+          - name: prefill
+            spec: *image
+          - name: decode
+            spec: *image

@@ -165,7 +165,7 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 
 | Backend           | Directory               | Notes                                                            |
 | ----------------- | ----------------------- | ---------------------------------------------------------------- |
-| NVIDIA GPU (vLLM) | `modelserver/gpu/vllm/` | Default configuration (`base`, `coreweave`, and `gke` providers) |
+| NVIDIA GPU (vLLM) | `modelserver/gpu/vllm/` | Default configuration (`base`, `coreweave`, `gke`, and `ocp` providers) |
 
 > [!NOTE]
 > Encoder-cache transfer between instances (the P2P NIXL mode of `--ec-transfer-config`,
@@ -245,6 +245,34 @@ They measure the Coordinator's worst case, not its shipped configuration. See
     --from-literal="HF_TOKEN=${HF_TOKEN}" \
     --namespace "${NAMESPACE}" \
     --dry-run=client -o yaml | kubectl apply -f -
+  ```
+<!-- llm-d-cicd:skip end -->
+
+* For the `ocp` model-server overlay, provide eight Multus SR-IOV
+  `NetworkAttachmentDefinition`s named `compute-p1v0` through `compute-p8v0` in
+  `default`, with matching `openshift.io/p1_sriov_nodepolicy` through
+  `openshift.io/p8_sriov_nodepolicy` resources on the nodes and a device plugin
+  exposing `rdma/roce_gdr`. In `${NAMESPACE}`, provide the
+  `llm-d-benchmark-preprocesses` ConfigMap with
+  `set_llmdbench_environment.py` from llm-d-benchmark. The pod's security context
+  must permit `IPC_LOCK`, `SYS_RAWIO`, `NET_ADMIN`, and `NET_RAW`. These names and
+  resources match the [P/D OpenShift overlay](../pd-disaggregation/modelserver/gpu/vllm/ocp/kustomization.yaml);
+  adapt them if your cluster uses different names.
+
+  The [llm-d-benchmark `v1.0.0` standup](https://github.com/llm-d/llm-d-benchmark/tree/v1.0.0)
+  creates this ConfigMap when its model-namespace preparation step runs. If you
+  deploy this guide without that step, create it from the same release's
+  preprocess directory before applying the `ocp` overlay:
+
+<!-- llm-d-cicd:skip start -->
+  ```bash
+  git clone --depth 1 --branch v1.0.0 \
+    https://github.com/llm-d/llm-d-benchmark.git "${REPO_ROOT}/../llm-d-benchmark"
+  kubectl create configmap llm-d-benchmark-preprocesses \
+    --from-file="${REPO_ROOT}/../llm-d-benchmark/llmdbenchmark/standup/preprocess" \
+    -n ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+  kubectl get configmap llm-d-benchmark-preprocesses -n ${NAMESPACE} -o json |
+    jq -e '.data | has("set_llmdbench_environment.py")'
   ```
 <!-- llm-d-cicd:skip end -->
 
@@ -465,9 +493,14 @@ prefill: 4 replicas, decode: 4 replicas, per slice), each role's pods labeled wi
 for scaling and rollouts:
 
 ```bash
-export INFRA_PROVIDER=base # base | coreweave | gke
+export INFRA_PROVIDER=base # base | coreweave | gke | ocp
 kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/
 ```
+
+The `ocp` overlay keeps the base model download behavior. Its `preprocess` init
+container discovers the RDMA adapters behind each pod's Multus interfaces and
+writes `UCX_NET_DEVICES` to a shared environment file. Each model server sources
+that file before starting vLLM with its base role arguments.
 
 Then deploy the render Service. The Coordinator's `render` step (step 3) sends its
 requests to this Service. The Service owns no pods: it fronts the prefill model
@@ -678,6 +711,36 @@ curl -X POST http://${IP}:${PORT}/v1/chat/completions \
         "max_tokens": 128
     }' | jq
 ```
+
+### 3. Check OpenShift RDMA transfers
+
+For `INFRA_PROVIDER=ocp`, confirm each model server pod has Multus `net1` through
+`net8` interfaces and a nonempty `UCX_NET_DEVICES` value in
+`/shared-config/llmdbench_env.sh`. Check the UCX data lane as described in
+[Verify the Selected UCX Transport](../../docs/infrastructure/rdma/README.md#verify-the-selected-ucx-transport):
+the KV payload should use an RDMA lane such as `rc_mlx5`, not a TCP lane.
+
+Send a request that actually runs prefill and decode. Test with those pods on
+different racks as well as within one rack. With [model-server monitoring](#5-optional-enable-monitoring)
+enabled, use the decode pod's `vllm:nixl_bytes_transferred` and
+`vllm:nixl_xfer_time_seconds` histograms to estimate transfer bandwidth. Use a
+quiet, one-minute window with one prefill/decode pair and check that each
+histogram's `_count` increases by one observation. Then divide the byte increase
+by the transfer-time increase:
+
+```promql
+sum(increase(vllm:nixl_bytes_transferred_sum{pod="<decode-pod>"}[1m]))
+/
+sum(increase(vllm:nixl_xfer_time_seconds_sum{pod="<decode-pod>"}[1m]))
+/ 1000000000
+```
+
+The result is GB/s for one transfer only when both counts show one observation
+in the window; otherwise it is an average across transfers. Histogram metrics
+cannot pair the bytes and time of separate individual transfers. Compare the
+cross-rack result with the same-rack result, and inspect transfer-time tail
+latency alongside bandwidth. See the [NIXL PromQL examples](../../docs/operations/observability/promql.md)
+for the underlying metrics.
 
 ## Operating the DisaggregatedSet
 
