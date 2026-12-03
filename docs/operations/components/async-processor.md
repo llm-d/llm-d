@@ -15,7 +15,7 @@ Understanding how the processor scales is a prerequisite to sizing it.
 
 - **Workers are the unit of in-flight concurrency.** Each worker pulls one request, dispatches it, and blocks until the Router returns a result (or the deadline expires). The total number of requests the processor can have in flight at once is the sum of its worker counts.
 - **The bottleneck is downstream, not the processor.** Dispatch rate is ultimately limited by inference-server capacity and the [dispatch gates](../../architecture/batch/async-processor.md#dispatch-gates), not by the processor's CPU. Adding workers beyond what the inference pool can absorb only grows queue backlog and memory, not throughput.
-- **Scaling is horizontal and stateless.** The processor is a pull-based consumer. Running N replicas against the same queue multiplies effective concurrency: `total in-flight = replicas × workers-per-replica`. Queue backends distribute messages across all consumers, so no leader election or coordination is required.
+- **Replica capacity is additive for supported transports.** With Redis Sorted Set, running N replicas against the same queue gives `total worker capacity = replicas × workers-per-replica`. This is a concurrency ceiling, not a promise of linear throughput: the inference pool, Router, queue, and dispatch gates can become the bottleneck first. Transport and gate support differs; use the [multi-replica support matrix](https://github.com/llm-d/llm-d-async/blob/main/docs/guides/multi-replica.md) before scaling out.
 
 ### Concurrency Configuration
 
@@ -65,13 +65,13 @@ Takeaways:
 - **The `64` default reaches ~60% of peak throughput.** At `concurrency: 64` this H100 sustains ~24 req/s (KV 5%) — a solid start, but still short of the ~40 req/s at the knee. The old default of `8` managed only ~4 req/s (KV <1%), roughly **10× below** the knee.
 - **The knee for this backend is ~128–192 — about 2–3× the `64` default.** Beyond it, latency rises faster than throughput (256→512 doubled latency for ~40% more throughput).
 - **Little's Law held exactly.** In-flight requests (`throughput × latency`) matched the worker count at every stable point — workers are never idle in the closed loop, so concurrency directly sets the load on the backend.
-- **A single replica destabilized past ~256.** At very high concurrency a lone processor overwhelmed the gateway/EPP connection path (stalls and errors recurred). This is a reason to **scale out** rather than push one replica arbitrarily high (see [§4](#4-horizontal-scaling)).
+- **A single replica destabilized past ~256.** At very high concurrency a lone processor overwhelmed the gateway/EPP connection path (stalls and errors recurred). Keep each replica below the measured instability point and validate the complete multi-replica path before assuming that additional replicas increase throughput (see [§4](#4-horizontal-scaling)).
 
 ### Applying it
 
 1. Estimate (or measure) your workload's average end-to-end request latency `W` at the Router.
 2. Set `concurrency ≈ ceil(target_throughput × W × 1.3)` (the 1.3 is headroom).
-3. Cap per-replica concurrency at a level your gateway/EPP handles cleanly (≈128–256 in the test above) and add replicas beyond that.
+3. Cap per-replica concurrency at a level your gateway/EPP handles cleanly (≈128–256 in the test above). For supported multi-replica configurations, divide the required worker capacity across replicas and validate aggregate throughput and gate behavior under load.
 4. **With a saturation/budget gate, you can set concurrency above this number and let the gate throttle dispatch** — but remember a gated worker still holds its pulled message in memory, so don't set it absurdly high.
 
 Quick anchor (derived from the sweep, ~256-token outputs):
@@ -80,7 +80,7 @@ Quick anchor (derived from the sweep, ~256-token outputs):
 | :--- | :--- | :--- | :--- | :--- |
 | Single small GPU (dev) | ~30 req/s | ~3–5 s | **128** | 1 replica |
 | Saturate 1× H100 (8B) | ~40 req/s | ~5 s | **~192** | 1 replica |
-| Larger fleet | scale linearly | per workload | `tput × W × 1.3` | N replicas × ≤256 |
+| Larger fleet | measure aggregate | per workload | `tput × W × 1.3` total | N supported replicas × ≤256 each |
 
 > [!NOTE]
 > For long-output workloads, `W` grows proportionally (a 5k-token completion is ~10–20× a 256-token one), so the required concurrency grows with it — long-output pipelines often need concurrency in the high hundreds to low thousands, split across replicas.
@@ -146,12 +146,28 @@ Set the **memory limit close to the request** (the footprint is bounded by `conc
 
 ## 4. Horizontal Scaling
 
-Prefer horizontal scaling over a single large worker pool once a replica is comfortably sized — it improves availability and spreads queue-read and gate-polling load.
+Use horizontal scaling only with a transport and gate combination listed in the [multi-replica support matrix](https://github.com/llm-d/llm-d-async/blob/main/docs/guides/multi-replica.md).
 
-- **Increase replicas to raise total in-flight capacity** up to what the inference pool can absorb: `total in-flight = replicas × concurrency`. Beyond the inference pool's capacity, gates will hold requests closed and extra workers sit idle.
-- **No coordination required.** Replicas independently pull from the shared queue. Redis Sorted Set and GCP Pub/Sub both distribute messages across consumers; the deprecated Redis Pub/Sub transport fans out (each replica sees all messages), so use Sorted Set or GCP Pub/Sub when load should be *shared* rather than duplicated.
-- **Gates remain effective across replicas.** Prometheus-based gates observe global inference-server saturation, so independent replicas converge on the same dispatch decisions without sharing state.
-- **Graceful shutdown.** The processor drains in-flight work on termination (`drainTimeout`, default `2m`). Ensure your pod `terminationGracePeriodSeconds` is at least `drainTimeout` so rolling updates and scale-down do not abandon in-flight requests.
+- **Redis Sorted Set with Redis 8 or Valkey 8 is supported.** Multiple processors atomically claim shared work. Scale-up, scale-down, claim-owner loss, same-build rolling replacement, and voluntary node drain are covered by multi-replica E2E tests.
+- **GCP Pub/Sub and SQL are experimental in multi-replica mode.** Pub/Sub validation uses the emulator rather than production GCP. The SQL transport and its multi-replica lifecycle remain experimental.
+- **Deprecated Redis Pub/Sub is unsupported.** It broadcasts each request to every subscriber instead of sharing work between replicas.
+- **Worker capacity is local.** `total worker capacity = replicas × concurrency`. Additional workers raise throughput only until the inference pool, Router, queue, or gates saturate.
+- **Gate scope matters.** `redis-leased-rate` and `redis-quota` share deployment-wide state in Redis. The plain `redis` budget and `local-max-concurrency` apply per replica. Metric gates cache their observations independently, so stale-open admission opportunities and metric-source load grow with replica count and cache TTL. Validate the TTL against the deployment's peak gate-evaluation rate.
+- **Ordering and fairness are not global.** Redis Sorted Set claims earlier-deadline work first, but concurrent replicas can complete requests out of order. Random-robin and tier-priority scheduling state is local to each replica.
+- **Metrics need ownership-aware aggregation.** Sum process-local capacity, in-flight, queue, counter, and histogram series. Deduplicate replicated observations of shared broker state, such as backlog, rather than summing them. The support matrix links the complete aggregation contract and PromQL examples.
+- **Graceful shutdown has a bound.** The processor drains in-flight work on termination (`drainTimeout`, default `2m`). Keep `terminationGracePeriodSeconds` at least as large as `drainTimeout`; abandoned Redis Sorted Set claims become available after lease expiry.
+
+The Async Processor chart defaults to one replica. A supported multi-replica deployment can set the replica count, preserve capacity during rolling updates, spread pods across nodes, and optionally protect voluntary disruptions:
+
+```yaml
+ap:
+  replicaCount: 3
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 2
+```
+
+The default topology spread is a soft preference. Use strict topology spread or anti-affinity when replicas must occupy separate failure domains. A PDB limits voluntary eviction but does not protect against node failure, and an overly strict PDB can block maintenance when replacement capacity is unavailable.
 
 ### Helm Resource Override Example
 
