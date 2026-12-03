@@ -15,6 +15,7 @@ import http.server
 import json
 import os
 import socket
+import ssl
 import struct
 import sys
 import threading
@@ -198,6 +199,7 @@ def verify_webhook_mode(base_url: str, model: str) -> None:
                     "type": "function",
                     "name": "emit_deployment_webhook",
                     "description": "Deliver a deployment status webhook event to the configured webhook endpoint.",
+                    "strict": False,
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -217,17 +219,17 @@ def verify_webhook_mode(base_url: str, model: str) -> None:
 
         func_calls = [item for item in body1.get("output", []) if item.get("type") == "function_call"]
         # The most common cause of an empty function_call list is not agentic-api but
-        # the model server: tool calling is off unless vLLM was started
-        # with --enable-auto-tool-choice and a --tool-call-parser for this model.
+        # the model server: tool calling is off unless vLLM was started with
+        # --enable-auto-tool-choice and a --tool-call-parser (or SGLang with
+        # --tool-call-parser) for this model.
         # Say so, rather than dumping the output and leaving the reader guessing.
         assert func_calls, (
             f"Model {model!r} returned no function_call item, so the stateful tool loop "
             f"cannot be verified.\n"
-            f"  Most likely the model server is missing the tool-calling "
-            f"flags. Check that its vLLM args include:\n"
-            f"      --enable-auto-tool-choice\n"
-            f"      --tool-call-parser <parser for this model>\n"
-            f"      --reasoning-parser <parser for this model>\n"
+            f"  Most likely the model server is missing the tool-calling flags. Check that\n"
+            f"  its args include:\n"
+            f"      vLLM:   --enable-auto-tool-choice --tool-call-parser <parser> --reasoning-parser <parser>\n"
+            f"      SGLang: --tool-call-parser <parser> --reasoning-parser <parser>\n"
             f"  See \"Add agentic-api to Another Guide\" in guides/agentic-api/README.md.\n"
             f"  Raw output was: {body1.get('output')}"
         )
@@ -355,6 +357,9 @@ def verify_websocket_responses(base_url: str, model: str) -> None:
 
     sock = socket.create_connection((host, port), timeout=120)
     try:
+        if parsed.scheme == "https":
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
         handshake = (
             f"GET /v1/responses HTTP/1.1\r\n"
@@ -373,11 +378,11 @@ def verify_websocket_responses(base_url: str, model: str) -> None:
             resp_header += chunk
         status_line = resp_header.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
         assert "101" in status_line, (
-            f"WebSocket upgrade to ws://{host}:{port}/v1/responses failed with '{status_line}' "
+            f"WebSocket upgrade to {ws_scheme}://{host}:{port}/v1/responses failed with '{status_line}' "
             f"(pass --skip-websocket if your proxy/Gateway does not support WebSocket upgrades)"
         )
 
-        print(f"  OK  Connected to ws://{host}:{port}/v1/responses ({status_line})")
+        print(f"  OK  Connected to {ws_scheme}://{host}:{port}/v1/responses ({status_line})")
         frame1 = {
             "type": "response.create",
             "stream_id": "ws-verify-1",

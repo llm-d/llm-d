@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# No EPP configuration here: the pd-disaggregation guide's router values already
+# register approx-prefix-cache-producer, which publishes the prefill `offered`
+# trigger's metric, and llm_d_epp_request_total is always written.
+#
+# Two ScaledObjects, one per role: prefill and decode are separate
+# DisaggregatedSet roles bound by different resources, so they scale
+# independently.
+resources:
+  - prefill-scaledobject.yaml
+  - decode-scaledobject.yaml
+  - triggerauthentication.yaml

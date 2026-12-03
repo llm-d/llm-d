@@ -37,7 +37,7 @@ envsubst() { cat; }
         assert "apply -f -" in calls.read_text()
 
 
-@pytest.mark.parametrize("platform", ["ocp", "amd"])
+@pytest.mark.parametrize("platform", ["ocp", "amd", "gke"])
 def test_nightly_renders_scaledobject(tmp_path, platform):
     """Run the deploy script through real kustomize, without a cluster."""
     import shutil
@@ -45,6 +45,14 @@ def test_nightly_renders_scaledobject(tmp_path, platform):
     kubectl = shutil.which("kubectl")
     if not kubectl:
         pytest.skip("kubectl is required for the kustomize render regression")
+    has_gnu_realpath = shutil.which("grealpath") or (
+        shutil.which("realpath")
+        and subprocess.run(
+            ["realpath", "--version"], capture_output=True, text=True
+        ).returncode == 0
+    )
+    if not has_gnu_realpath:
+        pytest.skip("GNU realpath (or grealpath) is required for the nightly keda-epp deploy scripts")
     root = GUIDE.parents[3]
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -78,14 +86,29 @@ esac
     assert obj["metadata"]["name"] == "optimized-baseline-keda-epp"
     spec = obj["spec"]
     assert spec["advanced"]["horizontalPodAutoscalerConfig"]["name"] == "optimized-baseline-keda-epp-hpa"
-    assert spec["scaleTargetRef"]["name"] == ("optimized-baseline-nvidia-gpu-vllm-decode" if platform == "ocp" else "optimized-baseline-rocm-vllm-decode")
+    assert spec["scaleTargetRef"]["name"] == (
+        "optimized-baseline-rocm-vllm-decode"
+        if platform == "amd"
+        else "optimized-baseline-nvidia-gpu-vllm-decode"
+    )
     assert spec["maxReplicaCount"] == 2
     assert spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"] == 60
-    if platform == "amd":
+    if platform in ("amd", "gke"):
+        selector = 'service="test-epp"' if platform == "amd" else 'job="keda-epp-gke"'
         assert len(spec["triggers"]) == 2
-        for trigger, metric in zip(spec["triggers"], ["llm_d_epp_flow_control_queue_size", "llm_d_epp_request_running"]):
-            assert trigger["metadata"]["query"] == f'sum({metric}{{namespace="nightly-test",service="test-epp",model_name="test/model"}})'
+        for trigger, metric in zip(
+            spec["triggers"],
+            ["llm_d_epp_flow_control_queue_size", "llm_d_epp_request_running"],
+            strict=True,
+        ):
+            expected = (
+                f'sum({metric}{{namespace="nightly-test",'
+                f'{selector},model_name="test/model"}})'
+            )
+            assert trigger["metadata"]["query"] == expected
             assert "${" not in trigger["metadata"]["serverAddress"]
+            if platform == "gke":
+                assert "authenticationRef" not in trigger
         assert spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleUp"]["stabilizationWindowSeconds"] == 0
         return
     assert len(spec["triggers"]) == 1

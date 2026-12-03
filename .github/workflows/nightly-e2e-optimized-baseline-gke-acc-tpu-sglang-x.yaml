@@ -77,6 +77,31 @@ on:
         required: false
         default: '32/64Gi'
         type: 'string'
+      llmdv_version:
+        description: 'llmdv release without the v prefix; empty disables router smoke validation'
+        required: false
+        default: '0.1.4'
+        type: 'string'
+      llmdv_profile_repository:
+        description: 'Public GitHub repository holding the profile YAML and the overlay map'
+        required: false
+        default: 'llm-d-incubation/llm-d-validate'
+        type: 'string'
+      llmdv_profile_ref:
+        description: 'Profile branch, tag or commit; empty uses the llmdv runtime release tag'
+        required: false
+        default: 'v0.1.4'
+        type: 'string'
+      llmdv_profile:
+        description: 'Profile YAML path within the profile checkout; empty selects this lane from the overlay map'
+        required: false
+        default: ''
+        type: 'string'
+      llmdv_blocking:
+        description: 'Fail the lane on a recorded llmdv verification failure ("true", "false"); setup and delivery stay non-blocking'
+        required: false
+        default: 'false'
+        type: 'string'
 
 #  push:
 #    branches:
@@ -98,23 +123,23 @@ jobs:
     if: github.repository == 'llm-d/llm-d'
     uses: llm-d/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark.yaml@main
     with:
-      scenario_dir: ${{ inputs.scenario_dir || 'guides' }}
-      standup_method: ${{ inputs.standup_method || 'kustomize' }}
-      standup_scenario: ${{ inputs.standup_scenario || 'optimized-baseline' }}
+      scenario_dir: 'guides'
+      standup_method: 'kustomize'
+      standup_scenario: 'optimized-baseline'
       decode_pods: ${{ inputs.decode_pods || 'auto' }}
       prefill_pods: ${{ inputs.prefill_pods || 'auto' }}
       # TPU v6e is stocked out in us-east5 (on-demand, Spot and Flex-start), so
       # the nightly runs on TPU v5p Spot (2 x ct5p-hightpu-4t), which is obtainable.
-      accelerator_type: ${{ inputs.accelerator_type || 'tpu/v5p' }}
-      backend_type: ${{ inputs.backend_type || 'sglang' }}
-      infra_provider: ${{ inputs.infra_provider || '' }}
-      connector: ${{ inputs.connector || '' }}
-      cluster_namespace: ${{ inputs.cluster_namespace || 'llm-d-nightly-optimized-baseline-gke-tpu-sglang' }}
-      helm_release: ${{ inputs.helm_release || 'llmdbenchcicdr-gke-tpu-sglang' }}
-      workspace_dir: ${{ inputs.workspace_dir || '/tmp/llmdbenchcicdk-gke-tpu-sglang' }}
-      bucket_project: ${{ inputs.bucket_project || 'llm-d-scale' }}
-      bucket_provider: ${{ inputs.bucket_provider || 'gcs' }}
-      bucket_path: ${{ inputs.bucket_path || 'llm-d-benchmarks/regressions/optimized-baseline' }}
+      accelerator_type: 'tpu/v5p'
+      backend_type: 'sglang'
+      infra_provider: ''
+      connector: ''
+      cluster_namespace: 'llm-d-nightly-optimized-baseline-gke-tpu-sglang'
+      helm_release: 'llmdbenchcicdr-gke-tpu-sglang'
+      workspace_dir: '/tmp/llmdbenchcicdk-gke-tpu-sglang'
+      bucket_project: 'llm-d-scale'
+      bucket_provider: 'gcs'
+      bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
       dry_run: ${{ inputs.dry_run || 'false' }}
@@ -128,6 +153,11 @@ jobs:
       tpu_provisioning: ${{ inputs.tpu_provisioning || 'spot' }}
       matrix_type: ${{ inputs.matrix_type || 'nightly' }}
       harness_resources: ${{ inputs.harness_resources || '32/64Gi' }}
+      llmdv_version: ${{ inputs.llmdv_version || '0.1.4' }}
+      llmdv_profile_repository: ${{ inputs.llmdv_profile_repository || 'llm-d-incubation/llm-d-validate' }}
+      llmdv_profile_ref: ${{ inputs.llmdv_profile_ref || 'v0.1.4' }}
+      llmdv_profile: ${{ inputs.llmdv_profile || '' }}
+      llmdv_blocking: ${{ inputs.llmdv_blocking || 'false' }}
     secrets: inherit
 
   update-badge:

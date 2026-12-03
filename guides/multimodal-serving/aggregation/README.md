@@ -14,25 +14,26 @@ The multimodal-optimized-baseline routes with the same token-based stack as the 
 
 ## Default Configuration
 
-| Parameter          | Value                                                   |
-| ------------------ | ------------------------------------------------------- |
+| Parameter          | Value                                                                           |
+| ------------------ | ------------------------------------------------------------------------------- |
 | Default Model      | [Qwen/Qwen3-VL-32B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-32B-Instruct) |
-| Replicas           | 8                                                       |
-| Tensor Parallelism | 2                                                       |
-| GPUs per replica   | 2                                                       |
-| Total GPUs         | 16                                                      |
+| Replicas           | 8                                                                               |
+| Tensor Parallelism | 2                                                                               |
+| GPUs per replica   | 2                                                                               |
+| Total GPUs         | 16                                                                              |
 
 ### Supported Hardware Backends
 
 This guide includes configurations for the following accelerators and inference backends:
 
-| Backend            | Directory                  | Model                        | Notes                                      |
-| ------------------ | -------------------------- | ---------------------------- | ------------------------------------------ |
-| NVIDIA GPU         | `modelserver/gpu/vllm/${INFRA_PROVIDER}/`    | `Qwen/Qwen3-VL-32B-Instruct` | Default configuration (`INFRA_PROVIDER` options: `base`, `gke`)                      |
-| Intel XPU          | `modelserver/xpu/vllm/base/`    | `Qwen/Qwen3-VL-32B-Instruct` | Intel Arc Pro B60            |
-| Google TPU v7      | `modelserver/tpu/v7/vllm/qwen3-vl/` | `Qwen/Qwen3-VL-32B-Instruct` | GKE `tpu7x`, `2x2x1` slice, TP=4, 4 chips per replica, 8 replicas |
-| Google TPU v7      | `modelserver/tpu/v7/vllm/gemma4/`   | `google/gemma-4-31B-it`      | Same hardware (`TP=8`); <br/>needs the Gemma 4 token estimate in the [router values](#1-deploy-the-llm-d-router) |
-| Google TPU v7      | `modelserver/tpu/v7/vllm/qwen3-5-397b/` | `Qwen/Qwen3.5-397B-A17B-FP8` | Same hardware (`TP=8, EP=8`) |
+| Backend | Directory | Model | Notes |
+| --- | --- | --- | --- |
+| NVIDIA GPU | `modelserver/gpu/vllm/${INFRA_PROVIDER}/` | `Qwen/Qwen3-VL-32B-Instruct` | Default configuration (`ACCELERATOR=gpu`; `INFRA_PROVIDER` options: `base`, `gke`) |
+| AMD GPU | `modelserver/amd/vllm/base/` | `Qwen/Qwen3-VL-32B-Instruct` | Instinct MI355X, 8 replicas × TP=2 (`ACCELERATOR=amd`, `INFRA_PROVIDER=base`); router calibration in [`router/amd.aggregation.values.yaml`](router/amd.aggregation.values.yaml) |
+| Intel XPU | `modelserver/xpu/vllm/base/` | `Qwen/Qwen3-VL-32B-Instruct` | Intel Arc Pro B60 (`ACCELERATOR=xpu`, `INFRA_PROVIDER=base`) |
+| Google TPU v7 | `modelserver/tpu/v7/vllm/qwen3-vl/` | `Qwen/Qwen3-VL-32B-Instruct` | GKE `tpu7x`, `2x2x1` slice, TP=4, 4 chips per replica, 8 replicas (`ACCELERATOR=tpu/v7`, `INFRA_PROVIDER=qwen3-vl`) |
+| Google TPU v7 | `modelserver/tpu/v7/vllm/gemma4/` | `google/gemma-4-31B-it` | Same hardware (`TP=8`); <br/>needs the Gemma 4 token estimate in the [router values](#1-deploy-the-llm-d-router) |
+| Google TPU v7 | `modelserver/tpu/v7/vllm/qwen3-5-397b/` | `Qwen/Qwen3.5-397B-A17B-FP8` | Same hardware (`TP=8, EP=8`) |
 
 > [!NOTE]
 > Review replica count, tensor parallelism, and the `2x2x1` topology against your own slice before
@@ -58,6 +59,8 @@ This guide includes configurations for the following accelerators and inference 
    source ${REPO_ROOT}/guides/env.sh
    export GUIDE_NAME="aggregation"
    export NAMESPACE=llm-d-aggregation
+   export ACCELERATOR=gpu # options: gpu, amd, xpu, tpu/v7 (table above)
+   export INFRA_PROVIDER=base # per accelerator: gpu base | gke; amd base; xpu base; tpu/v7 qwen3-vl | gemma4 | qwen3-5-397b
    ```
 
 4. Install the Gateway API Inference Extension CRDs:
@@ -90,6 +93,16 @@ This guide includes configurations for the following accelerators and inference 
 
 ### 1. Deploy the llm-d Router
 
+**Prepare the paths to the `helm` values files** for the `llm-d` router (used in the deployment commands below). [`router/aggregation.values.yaml`](router/aggregation.values.yaml) carries the multimodal plugin configuration, calibrated on NVIDIA H200; the per-accelerator file layered on top overrides what differs on that hardware (`amd.aggregation.values.yaml` carries the AMD router calibration; the others are empty):
+
+```bash
+# Paths to values files
+export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
+export ROUTER_VALUES="${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
+# Per-accelerator override, layered last: router/${ACCELERATOR}.${GUIDE_NAME}.values.yaml
+export ROUTER_ACCELERATOR_VALUES="${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/router/${ACCELERATOR}.${GUIDE_NAME}.values.yaml"
+```
+
 #### Standalone Mode
 
 Deploy the llm-d Router in **Standalone Mode** overlaying router custom configurations:
@@ -98,8 +111,9 @@ Deploy the llm-d Router in **Standalone Mode** overlaying router custom configur
 # Run from the root of the llm-d repo
 helm install ${GUIDE_NAME} \
     ${ROUTER_STANDALONE_CHART} \
-    -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
-    -f ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml \
+    -f ${ROUTER_BASE_VALUES} \
+    -f ${ROUTER_VALUES} \
+    -f ${ROUTER_ACCELERATOR_VALUES} \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
 
@@ -109,10 +123,11 @@ helm install ${GUIDE_NAME} \
 > deploy `google/gemma-4-31B-it`, swap in the commented-out `estimate:` block in
 > [`router/aggregation.values.yaml`](router/aggregation.values.yaml) — Gemma 4 allocates a fixed token
 > budget per image, so the resolution-based estimator would mis-price every multimodal request and skew
-> routing with no error to signal it.
+> routing with no error to signal it. [`router/amd.aggregation.values.yaml`](router/amd.aggregation.values.yaml) repeats the
+> plugin block (Helm cannot override one field inside it), so apply the same swap there on AMD.
 
 <details>
-<summary><h4>Gateway Mode</h4></summary>
+<summary><b>Gateway Mode</b></summary>
 
 To use a Kubernetes Gateway managed proxy rather than the standalone version, follow these steps:
 
@@ -123,8 +138,9 @@ To use a Kubernetes Gateway managed proxy rather than the standalone version, fo
 export PROVIDER_NAME=gke # options: none, gke, agentgateway, istio
 helm install ${GUIDE_NAME} \
     ${ROUTER_GATEWAY_CHART}  \
-    -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
-    -f ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml \
+    -f ${ROUTER_BASE_VALUES} \
+    -f ${ROUTER_VALUES} \
+    -f ${ROUTER_ACCELERATOR_VALUES} \
     --set provider.name=${PROVIDER_NAME} \
     --set httpRoute.create=true \
     --set httpRoute.inferenceGatewayName=llm-d-inference-gateway \
@@ -135,34 +151,33 @@ helm install ${GUIDE_NAME} \
 
 ### 2. Deploy the Model Server
 
-Apply the Kustomize overlays for your specific backend (defaulting to NVIDIA GPU / vLLM):
+Apply the Kustomize overlay for the accelerator and provider chosen in the [environment variables](#prerequisites) (`ACCELERATOR` and `INFRA_PROVIDER`; the table above lists the valid pairs):
 
 ```bash
-export INFRA_PROVIDER=gke # base | gke
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/
+kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/${ACCELERATOR}/vllm/${INFRA_PROVIDER}/
 ```
 
 <details>
-<summary><h4>Other Accelerators</h4></summary>
+<summary><b>Other Accelerators</b></summary>
+
+The same command deploys every lane; only the two variables change:
 
 ```bash
+# AMD GPU
+export ACCELERATOR=amd INFRA_PROVIDER=base
+
 # Intel XPU
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/xpu/vllm/base/
+export ACCELERATOR=xpu INFRA_PROVIDER=base
 
-# Google TPU v7 — Qwen3-VL-32B-Instruct
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/tpu/v7/vllm/qwen3-vl/
-
-# Google TPU v7 — google/gemma-4-31B-it
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/tpu/v7/vllm/gemma4/
-
-# Google TPU v7 — Qwen/Qwen3.5-397B-A17B-FP8
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/tpu/v7/vllm/qwen3-5-397b/
+# Google TPU v7: INFRA_PROVIDER picks the model: qwen3-vl (Qwen3-VL-32B-Instruct), gemma4 (google/gemma-4-31B-it), qwen3-5-397b (Qwen/Qwen3.5-397B-A17B-FP8)
+export ACCELERATOR=tpu/v7 INFRA_PROVIDER=qwen3-vl
 ```
+
+Set them before the [router](#1-deploy-the-llm-d-router) step too: the router values overlay `router/${ACCELERATOR}.${GUIDE_NAME}.values.yaml` follows `ACCELERATOR`.
 
 > [!NOTE]
 > Intel XPU deployments use Kubernetes Dynamic Resource Allocation (DRA) with `resource.k8s.io/v1` `ResourceClaimTemplate` resources and per-container `resources.claims`. Ensure your cluster supports DRA, has the Intel device plugin/DRA components installed, and exposes the `gpu.intel.com` `DeviceClass` before applying this overlay.
-
-> [!NOTE]
+>
 > The TPU overlays schedule onto a GKE node pool with `cloud.google.com/gke-tpu-accelerator: tpu7x` and
 > `cloud.google.com/gke-tpu-topology: 2x2x1`, and request 4 `google.com/tpu` chips per replica. GKE Warden
 > requires a pod to request **all** the chips on the node for its topology (`2x2x1` on `tpu7x` is 4 chips),
@@ -214,7 +229,7 @@ Open a debug container within the cluster namespace:
 ```bash
 kubectl run curl-debug --rm -it \
     --namespace="$NAMESPACE" \
-    --image=cfmanteiga/alpine-bash-curl-jq \
+    --image=${CURL_TEST_IMAGE} \
     --env="IP=$IP" \
     -- /bin/bash
 ```
@@ -254,13 +269,7 @@ To tear down and clean up all deployed resources:
 
 ```bash
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
-kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/
-# For Intel XPU:
-# kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/xpu/vllm/base/
-# For Google TPU v7:
-# kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/tpu/v7/vllm/qwen3-vl/
-# kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/tpu/v7/vllm/gemma4/
-# kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/tpu/v7/vllm/qwen3-5-397b/
+kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/multimodal-serving/${GUIDE_NAME}/modelserver/${ACCELERATOR}/vllm/${INFRA_PROVIDER}/
 ```
 
 <!-- llm-d-cicd:skip start -->

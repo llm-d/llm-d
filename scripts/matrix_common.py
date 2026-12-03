@@ -116,6 +116,7 @@ GUIDES = [
     ("Multimodal Serving (E-Disaggregation)", "../guides/multimodal-serving/e-disaggregation/README.md", "multimodal-serving-e-disaggregation", None),
     ("Fast Model Actuation + KEDA Autoscaling", "../guides/fast-model-actuation/fast-model-actuation-keda/README.md", "fast-model-actuation-keda", None),
     ("Agentic API", "../guides/agentic-api/README.md", "agentic-api", None),
+    ("Pod Snapshots", "../guides/pod-snapshot/README.md", "pod-snapshot", None),
 ]
 
 # ---------------------------------------------------------------------------
@@ -254,6 +255,24 @@ def matrix_badge_labels() -> dict[str, str]:
                     labels[badge_name] = label
 
     return labels
+
+
+def format_table_row(cells: list[str]) -> str:
+    """Format a Markdown table row in markdownlint MD060 compact style.
+
+    Pad non-empty cells with one space on each side, and render empty cells as
+    a single space between pipes (``| |``) rather than two (``|  |``).
+    """
+    return "|" + "|".join(f" {cell} " if cell else " " for cell in cells) + "|"
+
+
+def table_header_lines() -> list[str]:
+    """Return the header and separator lines for the guide x provider matrix."""
+    headers = ["Guide", *(PROVIDER_LABELS[p] for p in PROVIDERS)]
+    return [
+        format_table_row(headers),
+        format_table_row(["---"] * len(headers)),
+    ]
 
 
 # ---------------------------------------------------------------------------
