@@ -10,3 +10,22 @@ permissions:
 jobs:
   prow:
     uses: llm-d/llm-d-infra/.github/workflows/reusable-prow-commands.yaml@main
+    with:
+      # Omit /hold here; pr-hold-comment.yml handles /hold and /hold cancel
+      # natively using the `hold` label so the two workflows do not race.
+      prow-commands: |
+        /assign
+        /unassign
+        /approve
+        /retitle
+        /area
+        /kind
+        /priority
+        /remove
+        /lgtm
+        /close
+        /reopen
+        /lock
+        /milestone
+        /cc
+        /uncc

@@ -1,0 +1,30 @@
+# Skip mailto: links in documentation and OWNERS/community files.
+exclude_mail = true
+
+# Ignore domains that block automated link checkers, require auth, or refer to
+# local/in-cluster example endpoints used in deployment guides.
+exclude = [
+  "^https://www\\.gnu\\.org/software/make(/.*)?$",
+  "^https://www\\.envoyproxy\\.io/",
+  "^https://llm-d\\.slack\\.com/",
+  "^https://meet\\.google\\.com/",
+  "^https://docs\\.google\\.com/",
+  "^https://drive\\.google\\.com/",
+  "^https://app\\.fossa\\.com/",
+  "linkedin\\.com",
+  "^https?://localhost(:[0-9]+)?(/.*)?$",
+  "^https?://127\\.0\\.0\\.1(:[0-9]+)?(/.*)?$",
+  "localtest\\.me",
+  "\\.svc\\.cluster\\.local",
+]
+
+# Per-request timeout in seconds, sized for slow upstream docs sites.
+timeout = 60
+
+# Retry timeouts and connection resets with exponential backoff.
+max_retries = 4
+retry_wait_time = 5
+
+# Accept 429 (rate limits) and 503 (transient server unavailability). Dead links
+# return 404 and still fail the check.
+accept = [200, 429, 503]
