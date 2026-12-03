@@ -148,7 +148,7 @@ Set the **memory limit close to the request** (the footprint is bounded by `conc
 
 Use horizontal scaling only with a transport and gate combination listed in the [multi-replica support matrix](https://github.com/llm-d/llm-d-async/blob/main/docs/guides/multi-replica.md).
 
-- **Redis Sorted Set with Redis 8 or Valkey 8 is supported.** Multiple processors atomically claim shared work. Scale-up, scale-down, claim-owner loss, same-build rolling replacement, and voluntary node drain are covered by multi-replica E2E tests.
+- **Redis Sorted Set with standalone Redis 8 or Valkey 8 is supported.** Multiple processors atomically claim shared work. Scale-up, scale-down, claim-owner loss, same-build rolling replacement, and voluntary node drain are covered by multi-replica E2E tests. Redis Cluster and Sentinel are not covered.
 - **GCP Pub/Sub and SQL are experimental in multi-replica mode.** Pub/Sub validation uses the emulator rather than production GCP. The SQL transport and its multi-replica lifecycle remain experimental.
 - **Deprecated Redis Pub/Sub is unsupported.** It broadcasts each request to every subscriber instead of sharing work between replicas.
 - **Worker capacity is local.** `total worker capacity = replicas × concurrency`. Additional workers raise throughput only until the inference pool, Router, queue, or gates saturate.
@@ -157,7 +157,7 @@ Use horizontal scaling only with a transport and gate combination listed in the 
 - **Metrics need ownership-aware aggregation.** Sum process-local capacity, in-flight, queue, counter, and histogram series. Deduplicate replicated observations of shared broker state, such as backlog, rather than summing them. The support matrix links the complete aggregation contract and PromQL examples.
 - **Graceful shutdown has a bound.** The processor drains in-flight work on termination (`drainTimeout`, default `2m`). Keep `terminationGracePeriodSeconds` at least as large as `drainTimeout`; abandoned Redis Sorted Set claims become available after lease expiry.
 
-The Async Processor chart defaults to one replica. A supported multi-replica deployment can set the replica count, preserve capacity during rolling updates, spread pods across nodes, and optionally protect voluntary disruptions:
+The Async Processor chart defaults to one replica. Use a chart version that exposes the multi-replica values below. A supported multi-replica deployment can set the replica count, preserve capacity during rolling updates, spread pods across nodes, and optionally protect voluntary disruptions:
 
 ```yaml
 ap:
