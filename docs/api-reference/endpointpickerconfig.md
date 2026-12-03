@@ -66,6 +66,7 @@ Configures admission control and queuing.
 | `bandSelectionPolicyPluginRef` | `string` <br/> Reference to a `BandSelectionPolicy` plugin that orders priority bands during dispatch. |
 | `saturationDetector` | [SaturationDetectorConfig](#saturationdetectorconfig) <br/> Specifies which saturation detector plugin to use. Defaults to `utilization-detector`. |
 | `enableEviction` | `bool` <br/> Enables eviction of in-flight negative-priority requests to reclaim capacity when higher-priority requests are blocked. Defaults to `false`. |
+| `crossReplica` | [CrossReplicaConfig](#crossreplicaconfig) <br/> Publishes this replica's queued request count and bytes per priority band to other EPP replicas. Independent of `dataLayer.crossReplica`. If `syncerPluginRef` is unset, nothing is published. |
 
 ## PriorityBandConfig
 

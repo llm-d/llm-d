@@ -279,6 +279,10 @@ flowControl:
 - `priorityBands`: A list of explicit configurations for specific priority levels.
 - `usageLimitPolicyPluginRef`: References a `UsageLimitPolicy` plugin instance in the `plugins` section, used for adaptive capacity management. If omitted, `static-usage-limit-policy` is used with a threshold of `1.0`, which applies no gating.
 - `bandSelectionPolicyPluginRef`: References a `BandSelectionPolicy` plugin instance in the `plugins` section that sets the order in which priority bands are offered a dispatch opportunity. If omitted, `strict-band-selection-policy` is used: bands are offered in order from highest to lowest priority, so a lower band dispatches only when no higher band can.
+- `crossReplica`: Publishes this replica's queued request count and bytes per priority band to other EPP replicas. It is independent of `dataLayer.crossReplica`.
+  - `syncerPluginRef`: References the cross-replica syncer plugin instance in the `plugins` section. If unset, nothing is published.
+  - `syncInterval`: Publish cadence. If omitted or not positive, it defaults to `200ms`.
+  - `publishTimeout`: Bound on one band publish, or on one batch chunk when the syncer supports batching. Must be positive.
 
 #### Priority Band Fields
 
