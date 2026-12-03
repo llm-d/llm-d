@@ -1,8 +1,9 @@
-"""Unit tests for guides/agent-substrate/actors/hermes/sitecustomize.py.
+"""Unit and real-library integration tests for guides/agent-substrate/actors/hermes/sitecustomize.py.
 
-The module patches `httpx` and `aiohttp` when it is imported. Neither library
-is installed in CI, so each test imports it against a small stand-in `httpx`
-that models only what the hook touches.
+The module patches `httpx` and `aiohttp` when imported. Most tests run against
+lightweight stand-ins so they execute in stdlib-only CI environments; the
+end-to-end integration test exercises the real `aiohttp` and `httpx` libraries
+when installed (skipping cleanly via `pytest.importorskip` when absent).
 """
 
 import asyncio
@@ -11,6 +12,7 @@ import json
 from pathlib import Path
 import sys
 import types
+import urllib.parse
 
 import pytest
 
@@ -23,7 +25,11 @@ LLMD = "http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local/v1"
 class _Url:
     def __init__(self, raw: str):
         self.raw = raw
-        self.path = "/" + raw.split("://", 1)[-1].split("/", 1)[-1]
+        parsed = urllib.parse.urlsplit(raw)
+        self.scheme = parsed.scheme
+        self.host = parsed.hostname or ""
+        self.port = parsed.port
+        self.path = parsed.path or "/"
 
 
 class _Request:
@@ -46,26 +52,49 @@ class _Request:
 
 
 class _Response:
-    def __init__(self, status_code, headers=None, json=None, content=None, request=None):
+    def __init__(
+        self,
+        status_code,
+        headers=None,
+        json=None,
+        content=None,
+        request=None,
+        is_closed=True,
+    ):
         self.status_code = status_code
-        self.headers = headers or {}
+        self.headers = {str(k).lower(): v for k, v in (headers or {}).items()}
         self.json_body = json
-        self.content = content
+        if content is not None:
+            self.content = content
+        elif json is not None:
+            self.content = json_dumps_bytes(json)
+        else:
+            self.content = b""
         self.request = request
+        self.is_closed = is_closed
 
 
-def _fake_httpx(sent: list) -> types.ModuleType:
+def json_dumps_bytes(obj) -> bytes:
+    return json.dumps(obj).encode("utf-8")
+
+
+def _fake_httpx(sent: list, response_factory=None) -> types.ModuleType:
     module = types.ModuleType("httpx")
+
+    def _make_resp(request):
+        if response_factory is not None:
+            return response_factory(request)
+        return _Response(200, json={"upstream": True}, request=request)
 
     class Client:
         def send(self, request, *args, **kwargs):
             sent.append(request)
-            return _Response(200, json={"upstream": True}, request=request)
+            return _make_resp(request)
 
     class AsyncClient:
         async def send(self, request, *args, **kwargs):
             sent.append(request)
-            return _Response(200, json={"upstream": True}, request=request)
+            return _make_resp(request)
 
     module.Client, module.AsyncClient = Client, AsyncClient
     module.Request, module.Response = _Request, _Response
@@ -78,6 +107,7 @@ def hook(monkeypatch, tmp_path):
     sent: list = []
     monkeypatch.setitem(sys.modules, "httpx", _fake_httpx(sent))
     monkeypatch.setitem(sys.modules, "aiohttp", None)  # import aiohttp.web -> ModuleNotFoundError
+    monkeypatch.setenv("MODEL_BASE_URL", LLMD)
     monkeypatch.setenv("WARMUP_DONE_FILE", str(tmp_path / "agent-warmup-done"))
     monkeypatch.setattr(asyncio.BaseEventLoop, "run_in_executor", asyncio.BaseEventLoop.run_in_executor)
     spec = importlib.util.spec_from_file_location("llmd_sitecustomize_under_test", SCRIPT)
@@ -427,12 +457,13 @@ def _fake_aiohttp():
     return aiohttp_mod, web_mod
 
 
-def _load_hook_with_aiohttp(monkeypatch, tmp_path):
+def _load_hook_with_aiohttp(monkeypatch, tmp_path, response_factory=None):
     sent: list = []
     aiohttp_mod, web_mod = _fake_aiohttp()
-    monkeypatch.setitem(sys.modules, "httpx", _fake_httpx(sent))
+    monkeypatch.setitem(sys.modules, "httpx", _fake_httpx(sent, response_factory=response_factory))
     monkeypatch.setitem(sys.modules, "aiohttp", aiohttp_mod)
     monkeypatch.setitem(sys.modules, "aiohttp.web", web_mod)
+    monkeypatch.setenv("MODEL_BASE_URL", LLMD)
     monkeypatch.setenv("WARMUP_DONE_FILE", str(tmp_path / "agent-warmup-done"))
     monkeypatch.setattr(asyncio.BaseEventLoop, "run_in_executor", asyncio.BaseEventLoop.run_in_executor)
     spec = importlib.util.spec_from_file_location("llmd_sitecustomize_aiohttp_test", SCRIPT)
@@ -615,3 +646,318 @@ def test_explicit_hermes_session_header_is_not_overwritten_by_generic_session_he
     (sent,) = mod.sent
     assert sent.headers["x-session-id"] == "sess-generic-42"
     assert sent.headers["x-hermes-session-id"] == "hermes-explicit-99"
+
+
+# --- host-scoping to MODEL_BASE_URL and router x-request-id preservation
+
+
+def test_requests_to_other_hosts_and_ports_are_not_modified_or_traced(hook, monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    calls: list = []
+    trace_token = hook._TURN_TRACE.set(calls)
+    turn_headers = {
+        "x-session-id": "sess-generic-42",
+        "x-hermes-session-id": "agent-0007-g1",
+        "x-llm-d-inference-objective": "premium-traffic",
+    }
+    raw_payload = json.dumps({"model": "m", "messages": []}).encode("utf-8")
+    try:
+        other_host = _Request(
+            "POST",
+            "https://api.github.com/chat/completions",
+            {"content-type": "application/json", "Accept-Encoding": "gzip"},
+            raw_payload,
+        )
+        other_port = _Request(
+            "POST",
+            "http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:8080/v1/chat/completions",
+            {"content-type": "application/json"},
+            raw_payload,
+            async_only=True,
+        )
+        _send(hook, other_host, turn_headers)
+        _asend(hook, other_port, turn_headers)
+    finally:
+        hook._TURN_TRACE.reset(trace_token)
+
+    assert hook.sent == [other_host, other_port]
+    for sent in hook.sent:
+        lower_keys = {k.lower() for k in sent.headers}
+        assert "x-session-id" not in lower_keys
+        assert "x-hermes-session-id" not in lower_keys
+        assert "x-llm-d-inference-objective" not in lower_keys
+        assert json.loads(sent._content) == {"model": "m", "messages": []}
+    assert other_host.headers["Accept-Encoding"] == "gzip"
+    assert calls == []
+
+
+@pytest.mark.parametrize("env_value", [None, "", "   ", "not-a-valid-url"])
+def test_unset_or_invalid_model_base_url_fails_closed(hook, monkeypatch, env_value) -> None:
+    if env_value is None:
+        monkeypatch.delenv("MODEL_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("MODEL_BASE_URL", env_value)
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    calls: list = []
+    trace_token = hook._TURN_TRACE.set(calls)
+    req = _chat({"model": "m", "messages": []})
+    try:
+        _send(hook, req, TURN)
+    finally:
+        hook._TURN_TRACE.reset(trace_token)
+
+    assert hook.sent == [req]
+    lower_keys = {k.lower() for k in req.headers}
+    assert "x-hermes-session-id" not in lower_keys
+    assert "x-llm-d-inference-objective" not in lower_keys
+    assert json.loads(req.read()) == {"model": "m", "messages": []}
+    assert calls == []
+
+
+def test_model_base_url_matches_case_insensitively_and_by_default_port(hook, monkeypatch) -> None:
+    monkeypatch.setenv(
+        "MODEL_BASE_URL",
+        "http://AGENT-SUBSTRATE-EPP.LLM-D-AGENT-SUBSTRATE.SVC.CLUSTER.LOCAL:80/v1",
+    )
+    _send(hook, _chat({"model": "m", "messages": []}), TURN)
+    (sent,) = hook.sent
+    assert sent.headers["x-hermes-session-id"] == "agent-0007-g1"
+    assert json.loads(sent.read())["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_trace_preserves_router_x_request_id_and_falls_back_to_body_id(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    responses = [
+        lambda req: _Response(
+            200,
+            headers={
+                "content-type": "application/json",
+                "x-request-id": "router-req-123",
+                "x-envoy-upstream-service-time": "14.5",
+            },
+            json={
+                "id": "chatcmpl-body-999",
+                "model": "Qwen/Qwen3-32B",
+                "choices": [{"finish_reason": "stop"}],
+            },
+            request=req,
+        ),
+        lambda req: _Response(
+            200,
+            headers={"content-type": "application/json"},
+            json={
+                "id": "chatcmpl-fallback-777",
+                "model": "Qwen/Qwen3-32B",
+                "choices": [{"finish_reason": "stop"}],
+            },
+            request=req,
+        ),
+    ]
+    mod, _ = _load_hook_with_aiohttp(
+        monkeypatch, tmp_path, response_factory=lambda req: responses.pop(0)(req)
+    )
+    calls: list = []
+    trace_token = mod._TURN_TRACE.set(calls)
+    try:
+        _send(mod, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), TURN)
+        _send(mod, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), TURN)
+    finally:
+        mod._TURN_TRACE.reset(trace_token)
+
+    assert len(calls) == 2
+    assert calls[0]["request_id"] == "router-req-123"
+    assert calls[0]["routed_endpoint"] is None
+    assert calls[0]["envoy_upstream_ms"] == 14.5
+    assert calls[1]["request_id"] == "chatcmpl-fallback-777"
+
+    # SSE tap must also preserve an existing x-request-id header.
+    sse_entry: dict = {"request_id": "router-sse-555", "duration_ms": 0.0}
+    tap = mod._SSETraceTap(sse_entry, 0.0, parse_sse=True)
+    tap.feed(b'data: {"id":"chatcmpl-sse-ignored","choices":[{"finish_reason":"stop"}]}\n\n')
+    tap.finish()
+    assert sse_entry["request_id"] == "router-sse-555"
+
+
+# --- real aiohttp + httpx end-to-end integration test
+
+
+def test_real_aiohttp_and_httpx_end_to_end_middleware_bridge_and_sse_trace(
+    monkeypatch, tmp_path
+) -> None:
+    aiohttp_web = pytest.importorskip("aiohttp.web")
+    aiohttp_test_utils = pytest.importorskip("aiohttp.test_utils")
+    httpx = pytest.importorskip("httpx")
+
+    # Restore real library methods cleanly after the test so global state never leaks.
+    monkeypatch.setattr(httpx.Client, "send", httpx.Client.send)
+    monkeypatch.setattr(httpx.AsyncClient, "send", httpx.AsyncClient.send)
+    monkeypatch.setattr(aiohttp_web.Application, "__init__", aiohttp_web.Application.__init__)
+    monkeypatch.setattr(aiohttp_web.StreamResponse, "write", aiohttp_web.StreamResponse.write)
+    monkeypatch.setattr(
+        asyncio.BaseEventLoop, "run_in_executor", asyncio.BaseEventLoop.run_in_executor
+    )
+    monkeypatch.setenv("MODEL_BASE_URL", LLMD)
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    monkeypatch.setenv("WARMUP_DONE_FILE", str(tmp_path / "agent-warmup-done"))
+    (tmp_path / "agent-warmup-done").write_text("", encoding="utf-8")
+
+    spec = importlib.util.spec_from_file_location("llmd_sitecustomize_real_libs", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    observed_upstream: list[tuple[str, dict[str, str], bytes]] = []
+    observed_handler_headers: list[dict[str, str]] = []
+
+    def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
+        observed_upstream.append(
+            (str(request.url), {k.lower(): v for k, v in request.headers.items()}, request.content)
+        )
+        if request.url.host == "api.github.com":
+            return httpx.Response(200, json={"ok": True}, request=request)
+        if request.headers.get("x-test-mode") == "sse-no-req-id":
+            chunks = [
+                b'data: {"id":"chatcmpl-sse-7","model":"Qwen/Qwen3-32B",',
+                b'"choices":[{"delta":{"content":"hi"}}]}\n\n',
+                b'data: {"choices":[{"delta":{},"finish_reason":"stop"}],'
+                b'"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15,'
+                b'"prompt_tokens_details":{"cached_tokens":9}}}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+
+            class _SSEStream(httpx.SyncByteStream):
+                def __iter__(self):
+                    yield from chunks
+
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_SSEStream(),
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            headers={
+                "content-type": "application/json",
+                "x-request-id": "router-req-42",
+                "x-envoy-upstream-service-time": "7.25",
+            },
+            json={
+                "id": "chatcmpl-body-1",
+                "model": "Qwen/Qwen3-32B",
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 2,
+                    "total_tokens": 12,
+                    "prompt_tokens_details": {"cached_tokens": 4},
+                },
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(_mock_transport_handler)
+
+    async def _run() -> None:
+        app = aiohttp_web.Application()
+
+        async def chat_handler(request: aiohttp_web.Request):
+            observed_handler_headers.append(dict(request.headers))
+            payload = await request.json()
+            if payload.get("stream"):
+                with httpx.Client(transport=transport) as client:
+                    # 1. Router call: must get session/tier headers, identity encoding, thinking disabled, and trace.
+                    client.post(
+                        f"{LLMD}/chat/completions",
+                        json={"model": "Qwen/Qwen3-32B", "messages": [{"role": "user", "content": "hi"}]},
+                    )
+                    # 2. Non-router call: must NOT get session/tier headers, body rewrite, or trace.
+                    client.post(
+                        "https://api.github.com/chat/completions",
+                        json={"model": "other", "messages": []},
+                    )
+                resp = aiohttp_web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+                await resp.prepare(request)
+                await resp.write(b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n')
+                await resp.write(b"data: [DONE]\n\n")
+                await resp.write_eof()
+                return resp
+
+            # Non-streaming outer turn calling a streaming upstream SSE without x-request-id.
+            with httpx.Client(transport=transport) as client:
+                with client.stream(
+                    "POST",
+                    f"{LLMD}/chat/completions",
+                    headers={"x-test-mode": "sse-no-req-id"},
+                    json={"model": "Qwen/Qwen3-32B", "stream": True, "messages": []},
+                ) as upstream_resp:
+                    for _ in upstream_resp.iter_bytes():
+                        pass
+            return aiohttp_web.json_response({"choices": [{"message": {"content": "done"}}]})
+
+        app.router.add_post("/v1/chat/completions", chat_handler)
+
+        async with aiohttp_test_utils.TestServer(app) as server:
+            async with aiohttp_test_utils.TestClient(server) as client:
+                # Streaming turn sending only X-Session-Id (must bridge to X-Hermes-Session-Id).
+                r1 = await client.post(
+                    "/v1/chat/completions",
+                    headers={
+                        "X-Session-Id": "sess-real-99",
+                        "x-llm-d-inference-objective": "premium-traffic",
+                    },
+                    json={"stream": True},
+                )
+                assert r1.status == 200
+                wire = await r1.text()
+                assert "X-Agent-Turn-Trace" not in r1.headers
+                assert wire.count("event: agent.turn.trace\n") == 1
+                trace_idx = wire.index("event: agent.turn.trace\n")
+                done_idx = wire.index("data: [DONE]\n\n")
+                assert trace_idx < done_idx
+                trace_line = wire[trace_idx:done_idx].strip().splitlines()[1]
+                sse_trace = json.loads(trace_line[6:])
+                assert sse_trace["llm_call_count"] == 1
+                assert len(sse_trace["calls"]) == 1
+                assert sse_trace["calls"][0]["request_id"] == "router-req-42"
+                assert sse_trace["calls"][0]["envoy_upstream_ms"] == 7.25
+                assert sse_trace["calls"][0]["usage"]["cached_tokens"] == 4
+
+                # Non-streaming turn with SSE upstream lacking x-request-id (falls back to body id).
+                r2 = await client.post(
+                    "/v1/chat/completions",
+                    headers={
+                        "X-Session-Id": "sess-real-100",
+                        "x-llm-d-inference-objective": "standard-traffic",
+                    },
+                    json={"stream": False},
+                )
+                assert r2.status == 200
+                assert "X-Agent-Turn-Trace" in r2.headers
+                hdr_trace = json.loads(r2.headers["X-Agent-Turn-Trace"])
+                assert hdr_trace["llm_call_count"] == 1
+                assert hdr_trace["calls"][0]["request_id"] == "chatcmpl-sse-7"
+                assert hdr_trace["calls"][0]["finish_reason"] == "stop"
+                assert hdr_trace["calls"][0]["usage"]["cached_tokens"] == 9
+
+    asyncio.run(_run())
+
+    # Verify X-Session-Id -> X-Hermes-Session-Id bridging happened inside real aiohttp request.clone().
+    assert observed_handler_headers[0]["X-Hermes-Session-Id"] == "sess-real-99"
+    assert observed_handler_headers[1]["X-Hermes-Session-Id"] == "sess-real-100"
+
+    # Verify outbound router call vs non-router call separation.
+    router_url, router_hdrs, router_body = observed_upstream[0]
+    github_url, github_hdrs, github_body = observed_upstream[1]
+    assert router_url == f"{LLMD}/chat/completions"
+    assert router_hdrs["x-session-id"] == "sess-real-99"
+    assert router_hdrs["x-llm-d-inference-objective"] == "premium-traffic"
+    assert router_hdrs["accept-encoding"] == "identity"
+    assert json.loads(router_body)["chat_template_kwargs"] == {"enable_thinking": False}
+
+    assert github_url == "https://api.github.com/chat/completions"
+    assert "x-session-id" not in github_hdrs
+    assert "x-hermes-session-id" not in github_hdrs
+    assert "x-llm-d-inference-objective" not in github_hdrs
+    assert json.loads(github_body) == {"model": "other", "messages": []}
