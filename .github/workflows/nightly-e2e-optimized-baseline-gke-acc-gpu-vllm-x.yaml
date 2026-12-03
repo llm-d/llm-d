@@ -80,10 +80,9 @@ concurrency:
 
 jobs:
   nightly:
-    if: github.repository == 'llm-d/llm-d'
+#    if: github.repository == 'llm-d/llm-d'
     uses: VincyZhang/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark-lens.yaml@feat/reusable-nightly-lens
     with:
-      test_only: true
       deployment_tool: 'lens'
       scenario_dir: 'guides'
       standup_method: 'kustomize'
