@@ -6,7 +6,7 @@
 # NOTE: `any-glob-to-all-files` is true only when a SINGLE glob matches every
 # changed file. Collapsing the allowed doc/asset paths into one brace-expanded
 # glob lets multi-file docs PRs match while excluding .github/workflows/*.md
-# agentic workflows, OWNERS, release/README.md nightly matrices, and executable
+# agentic workflows, CODEOWNERS, release/README.md nightly matrices, and executable
 # scripts or manifests.
 
 docs-only:
