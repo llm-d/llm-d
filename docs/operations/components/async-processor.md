@@ -157,7 +157,7 @@ Use horizontal scaling only with a transport and gate combination listed in the 
 - **Metrics need ownership-aware aggregation.** Sum process-local capacity, in-flight, queue, counter, and histogram series. Deduplicate replicated observations of shared broker state, such as backlog, rather than summing them. The support matrix links the complete aggregation contract and PromQL examples.
 - **Graceful shutdown has a bound.** The processor drains in-flight work on termination (`drainTimeout`, default `2m`). Keep `terminationGracePeriodSeconds` at least as large as `drainTimeout`; abandoned Redis Sorted Set claims become available after lease expiry.
 
-The Async Processor chart defaults to one replica. A supported multi-replica deployment can set the replica count, preserve capacity during rolling updates, spread pods across nodes, and optionally protect voluntary disruptions:
+The Async Processor chart defaults to one replica. Use a chart version that exposes the multi-replica values below. A supported multi-replica deployment can set the replica count, preserve capacity during rolling updates, spread pods across nodes, and optionally protect voluntary disruptions:
 
 ```yaml
 ap:
