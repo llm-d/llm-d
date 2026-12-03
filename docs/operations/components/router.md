@@ -65,7 +65,7 @@ router:
   | 4 | 3.5x |
 
 - **Flow Control Scope**: Flow control state (queues, fairness accounting, and saturation view) is per EPP replica and not shared, so priority, fairness, and per-band capacity limits apply within each EPP replica's share of traffic.
-- **Plugin Compatibility**: EPP replicas do not share routing state by default. Active-active mode works as is with stateless schedulers (`random-picker`), session affinity (`session-affinity-filter`), and plugins that read model server metrics (queue depth or KV-cache utilization scorers). Plugins that keep per-replica state, such as in-flight load and approximate prefix caching, need a cross-replica syncer. See [Check What the Scheduling Profile Holds](router-high-availability.md#check-what-the-scheduling-profile-holds).
+- **Plugin Compatibility**: EPP replicas do not share routing state by default. Active-active mode works as is with stateless schedulers (`random-picker`), session affinity that reads the endpoint from the request (`session-affinity-filter` with `encoded_endpoint_header`), and plugins that read model server metrics (queue depth or KV-cache utilization scorers). Plugins that keep per-replica state, such as in-flight load and approximate prefix caching, need a cross-replica syncer. See [Check What the Scheduling Profile Holds](router-high-availability.md#check-what-the-scheduling-profile-holds).
 
 #### Horizontal Pod Autoscaling (HPA)
 

@@ -19,14 +19,14 @@ The four modes differ in which EPP replicas serve:
 | --- | --- | --- | --- | --- |
 | Replicas that serve | All | The primaries; standbys when a primary fails | The preferred tier; the default tier on failure or over capacity | The lease holder |
 | When a serving replica fails | The other replicas keep serving | Standbys take over in under 1 s | The default tier takes over in about 3 s | A standby serves after 10 to 30 s; requests fail open meanwhile |
-| Routing throughput with more replicas | 2.0x at 2 replicas, 2.7x at 3, 3.5x at 4 | Unchanged | Unchanged | Unchanged |
+| Routing throughput with more replicas | 2.0x at 2 replicas, 2.7x at 3, 3.5x at 4 | Grows with `primaryReplicas`; standbys add none | Grows with `preferredReplicas`; standbys add none | Unchanged |
 | EPP workload | Deployment | StatefulSet | StatefulSet | Deployment |
 | Autoscaling the EPP | Yes | No | No | No |
 | Where it runs | Standalone or gateway mode | Standalone with `router.proxy.mode: service` | Gateway mode on GKE | Standalone or gateway mode |
 
 The failover times and throughput factors come from the router's [operations guide](https://github.com/llm-d/llm-d-router/blob/main/docs/operations.md#4-high-availability-ha).
 
-**All-active** has no failover step, and it is the only mode where more replicas add routing capacity. Use it when one EPP cannot carry the request rate, or when losing a replica must leave routing unchanged. Its replicas make the same decisions as one router only when they see the same state; see [Check What the Scheduling Profile Holds](#check-what-the-scheduling-profile-holds).
+**All-active** has no failover step, and every replica serves. Use it when one EPP cannot carry the request rate, or when losing a replica must leave routing unchanged. Its replicas make the same decisions as one router only when they see the same state; see [Check What the Scheduling Profile Holds](#check-what-the-scheduling-profile-holds).
 
 ```yaml
 router:
@@ -35,7 +35,9 @@ router:
     haMode: all-active
 ```
 
-**Priority routing** keeps one set of replicas serving and the rest warm. The proxies address each EPP pod by name and place it in an Envoy priority level, so a failed connection to a primary moves requests to the standbys. Use it when the profile holds state that replicas cannot share, such as flow-control queues, and one EPP can carry the request rate.
+**Priority routing** sends every request to the primaries. The standbys run and are Ready, and they receive requests only when a primary fails. The proxies address each EPP pod by name and place it in an Envoy priority level, so a failed connection to a primary moves requests to the standbys.
+
+A standby builds its own endpoint list, metrics and precise prefix index, and it holds none of the state that comes from the primaries' requests unless a syncer shares it; see [State After a Failover or Rollout](#state-after-a-failover-or-rollout). Use priority routing when the profile holds state that replicas cannot share, such as flow-control queues, and the primaries can carry the request rate.
 
 ```yaml
 router:
@@ -49,7 +51,7 @@ router:
 
 **GKE preferred backends** does the same in gateway mode on GKE; see [Preferred Backends](../../infrastructure/gateway/gke.md#option-b-high-availability-with-preferred-backends).
 
-**Leader election** is what the chart selects when `router.epp.replicas` is above 1 and no other mode is set. The replicas contend for a `coordination.k8s.io/Lease`, and only the holder passes readiness. A failover waits for the lease to expire (`--ha-lease-duration`, 15 s by default), for the standby to become Ready, and for the Service to pick it up, so use a warm-standby mode where one is available.
+**Leader election** is what the chart selects when `router.epp.replicas` is above 1 and no other mode is set. The replicas contend for a `coordination.k8s.io/Lease`, and only the holder passes readiness. A failover waits for the lease to expire (`--ha-lease-duration`, 15 s by default), for the standby to become Ready, and for the Service to pick it up, so use priority routing or GKE preferred backends where one is available.
 
 ## Check What the Scheduling Profile Holds
 
@@ -67,8 +69,6 @@ All-active replicas make the same decision for a request only when each one sees
 | Flow-control queues and fairness | [Flow control](../../architecture/router/flow-control.md) | Kept per replica. See [Flow Control with Several Replicas](#flow-control-with-several-replicas). |
 | Rollout revision of a request | `disaggregatedset-rollout-screener` | See [Request-level coordination](#request-level-coordination). |
 
-A new replica's precise prefix index starts with what the model servers' replay buffers hold, so prefix-cache hit rates dip after a router rollout or a scale-up. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery).
-
 ## Share State Between Replicas
 
 A producer plugin with `syncCrossReplicaState: true` (the default) hands its per-endpoint values to the syncer named in `dataLayer.crossReplica.syncerPluginRef`. Each replica publishes its values every `syncInterval` and adds its peers' latest values to its own when it reads them. With no syncer configured, the same plugins run on local state.
@@ -79,7 +79,7 @@ The router has two syncers:
 | --- | --- | --- |
 | Transport | One gRPC stream from each replica to each peer | A Redis 7.4+ server that you provision |
 | Needs | Peer discovery, and a peer port that only EPP pods can reach | A Redis address, and optionally a password Secret |
-| `syncInterval` | Short, such as 20 ms. Changed values go out every tick, unchanged ones at least every `refreshInterval` (100 ms by default) | 200 ms by default |
+| `syncInterval` | 200 ms by default, which is longer than `refreshInterval` (100 ms by default), so set a short one such as 20 ms. Changed values go out every tick, unchanged ones at least every `refreshInterval` | 200 ms by default |
 | A replica stops | Its values count for `stateTTL` (2 s by default) after its last message | Its values expire `stateTTL` (2 s by default) after its last write |
 | The transport is down | Each side drops the values of peers it cannot reach after `stateTTL` | Each replica keeps the last peer values it read |
 | Request-level coordination | No | Yes |
@@ -159,6 +159,28 @@ During a [safe rollout](../disaggregation/safe-rollouts.md), the `disaggregateds
 
 With the `p2p-syncer`, set `revisionGating.disableCoordination: true` on the screener. This is safe for sequential P/D, where prefill chooses the revision and the coordinator forwards it to decode in the `x-llm-d-disagg-revision` header. The EPP fails at startup when a configured plugin needs coordination and the syncer cannot provide it.
 
+## State After a Failover or Rollout
+
+A replica that starts serving has the state it built itself and the state a syncer delivered. This holds for a standby that takes over, a replica added by a scale-up, and each new replica of a rollout. A standby has routed no requests, so the state that comes from routing is empty on it unless a syncer is configured.
+
+| State | On a replica that starts serving |
+| --- | --- |
+| Model server endpoints and metrics | Complete. Every replica watches and scrapes on its own, and reports Ready only with the endpoint list loaded. |
+| Precise prefix index | A standby that has been running has its own copy. A new replica starts with what the model servers' replay buffers hold, so hit rates dip after a rollout or a scale-up. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery). |
+| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With a syncer, the replica also reads its peers' recent prefix hashes. |
+| In-flight load per endpoint | Counts the replica's own requests, plus its peers' with a syncer. The requests a stopped replica placed leave its peers' view `stateTTL` after its last publish, even when they still run on the model servers. |
+| Session bindings (`session_id`) | Not shared. A session that moves to another replica is bound again and can land on a different model server. |
+| Flow-control queues and fairness | Not shared. A draining replica answers its queued requests with a retryable `503`, a crashed replica's queued requests fail, and fairness accounting starts over on the replica that takes over. |
+
+What that means for each mode:
+
+- **All-active.** The remaining replicas keep their own state. What only the stopped replica held goes with it: its session bindings, its queued requests and, `stateTTL` after its last publish, the values it shared through a syncer.
+- **Priority routing and GKE preferred backends.** A standby takes over with the state in the table. Without a syncer, a failover resets in-flight load, the approximate prefix index and session bindings.
+- **Leader election.** The new lease holder takes over the same way as a standby, after the lease expires.
+- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With a syncer, each new replica reads its peers' values as soon as it starts, provided an old replica is still publishing; replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
+
+When the syncer's transport fails, the replicas keep serving on local state. The table in [Share State Between Replicas](#share-state-between-replicas) says what each keeps of its peers' values.
+
 ## Keep Unready Replicas Out of Rotation
 
 The EPP serves gRPC health on `router.epp.grpcHealthPort` (9003), and the Kubernetes readiness probe reads the same port. A new replica reports serving once it has loaded the InferencePool's endpoints and the initial state of its other watches, so it takes requests only with a complete endpoint list. It reports `NOT_SERVING` as soon as it starts draining.
@@ -172,13 +194,19 @@ In all-active service mode the proxies resolve the headless `<release>-epp-disco
 | `router.proxy.healthCheckUnhealthyThreshold` | `3` | Failed checks before a proxy stops using the pod. |
 | `router.proxy.healthCheckHealthyThreshold` | `1` | Passing checks before a proxy uses it again. |
 
-**A deleted replica** sleeps 5 s (`preStop`), then starts draining on `SIGTERM`. Its readiness fails, the proxies stop using it within 30 s, and it keeps answering `ext_proc` for `--drain-timeout`. The chart sets `--drain-timeout=45s` wherever the proxies health-check the EPP, so the drain outlasts the checks; raise both together. Requests the replica had queued in flow control get a retryable `503`. See [Graceful Shutdown & Draining](../lifecycle/graceful-shutdown.md).
+**A deleted replica** sleeps 5 s (`preStop`), then starts draining on `SIGTERM`: its readiness fails, and it keeps answering `ext_proc` for `--drain-timeout`. Requests the replica had queued in flow control get a retryable `503`. See [Graceful Shutdown & Draining](../lifecycle/graceful-shutdown.md).
+
+Where the proxies health-check port 9003 (sidecar mode, all-active service mode and priority routing), they stop using a draining replica within 30 s, and the chart sets `--drain-timeout=45s` so the drain outlasts the checks; raise both together. In service mode with a single EPP or leader election, the proxies reach the EPP through its ClusterIP Service and check the `ext_proc` port (9002), which does not report the drain. There `--drain-timeout` keeps the EPP default of 30 s, and a proxy's open connection stays on the replica until it exits.
+
+Keep `router.epp.terminationGracePeriodSeconds` (130 s by default) above the `preStop` sleep plus `--drain-timeout`. Otherwise the kubelet kills the EPP before its drain ends.
 
 **A crashed replica** stays in rotation until its health checks fail, up to 30 s with the defaults, and requests sent to it meanwhile can fail. Lower `healthCheckInterval` or `healthCheckUnhealthyThreshold` to shorten that window.
 
 ## Fail Open When No Replica Answers
 
 With `router.proxy.failOpen: true`, the chart default, Envoy sends a request straight to a model server pod once its health checks mark every EPP replica unhealthy. Until then, a request whose `ext_proc` stream fails after Envoy sent the body gets a `500`. In gateway mode the InferencePool's [`failureMode`](../../architecture/router/inferencepool.md) (`FailOpen` or `FailClose`) sets the same behavior.
+
+Failing open when the EPP pods are lost needs a proxy that outlives them: `router.proxy.mode: service`, or gateway mode. In the chart's default sidecar mode each EPP pod carries its own Envoy, so a lost EPP pod takes its proxy with it.
 
 A request that fails open gets no prefix-cache affinity, no load-aware placement and no flow control. With all-active replicas this happens only when every replica is gone. With leader election it also happens during every failover. Set `failOpen: false` when clients retry and an error costs less than an unscheduled request.
 
@@ -196,11 +224,12 @@ How much the replicas dispatch together depends on the saturation detector:
 
 ## Survive Disruptions and Rollouts
 
-Run the proxies in their own Deployment (`router.proxy.mode: service`) so that proxy and EPP pods scale, roll and fail independently. In the default sidecar mode each EPP pod carries its own Envoy, and one pod failure takes both.
+Run the proxies in their own Deployment (`router.proxy.mode: service`) so that proxy and EPP pods scale, roll and fail independently.
 
 ```yaml
 router:
   epp:
+    replicas: 2
     podDisruptionBudget:
       enabled: true
       minAvailable: 1
@@ -218,26 +247,15 @@ router:
 ```
 
 - **PodDisruptionBudgets** are off by default. With `minAvailable: 1`, a node drain evicts one pod of a tier and waits for its replacement. The chart rejects `minAvailable` with fewer than two replicas, since that would block every drain.
-- **Rollouts.** In all-active mode and under autoscaling, the chart rolls the EPP with `maxUnavailable: 0` and `maxSurge: 1`, so a new replica is Ready before an old one drains. A leader-elected Deployment defaults to `Recreate`. `router.epp.minReadySeconds` holds each new replica before the rollout moves on.
+- **Rollouts.** In all-active mode and under autoscaling, the chart rolls the EPP with `maxUnavailable: 0` and `maxSurge: 1`, so a new replica is Ready before an old one drains. Keep `maxUnavailable: 0` when you set `router.epp.deploymentStrategy`, or use `maxUnavailable: 1` where the cluster has no room to surge. Either replaces one replica at a time, which limits the routing capacity a rollout removes and leaves peers publishing to each new replica. A leader-elected Deployment defaults to `Recreate`. `router.epp.minReadySeconds` holds each new replica before the rollout moves on.
 - **Placement.** Set `topologySpreadConstraints` on both tiers so that a node or zone failure takes one replica of each.
 - **Proxy shutdown.** A deleted proxy pod leaves the Service's endpoints and keeps serving through its `preStop` sleep (5 s by default, `router.proxy.lifecycle`). Envoy cuts any request still running when it exits, so size the sleep and `terminationGracePeriodSeconds` to the longest request that should survive a rollout.
 
 ## Autoscale the Router
 
-The chart creates a HorizontalPodAutoscaler for the EPP only in all-active mode, and `router.epp.replicas` is then ignored. In service mode `router.proxy.autoscaling` scales the proxies the same way.
+The chart creates a HorizontalPodAutoscaler for the EPP only in all-active mode, and for the proxies in service mode. [Router Operations](router.md#horizontal-pod-autoscaling-hpa) has the configuration and target utilization for both.
 
-```yaml
-router:
-  epp:
-    haMode: all-active
-    autoscaling:
-      enabled: true
-      minReplicas: 2
-      maxReplicas: 6
-      targetCPUUtilizationPercentage: 80
-```
-
-Peers discover a new replica once it is Ready, and a removed replica drains like any deleted pod. Each replica keeps its own prefix index and a subscriber per model server pod, so index memory and event processing grow with the replica count. See [Router Operations](router.md) for target utilization and sizing.
+Peers discover a new replica once it is Ready, and a removed replica drains like any deleted pod. Each replica keeps its own prefix index and a subscriber per model server pod, so index memory and event processing grow with the replica count.
 
 ## Monitor State Sharing
 
