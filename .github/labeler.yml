@@ -83,7 +83,7 @@ area/ci:
           - "hooks/**"
           - "release/**"
           - "Makefile"
-          - "OWNERS"
+          - "CODEOWNERS"
           - ".editorconfig"
           - ".gitattributes"
           - ".gitignore"
