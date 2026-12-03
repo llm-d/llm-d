@@ -2,8 +2,9 @@
 """Validate tiered prefix caching for every model pod, on any accelerator.
 
 The runner discovers and monitors pods, then streams this script into each
-modelserver container. The internal pod probe uses localhost for requests and
-metrics. Checks follow the deployed engine and connector: native vLLM stores,
+modelserver container. It uses localhost for model requests and metrics, and
+the selected cache pod for MP configuration and metrics. Checks follow the
+deployed engine and connector: native vLLM stores,
 external connector lookups, SGLang HiCache stores, or LMCache stores/retrievals.
 """
 
@@ -21,6 +22,7 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 
@@ -70,11 +72,18 @@ def runtime_config(container, model_server, connector):
                      if tier.get("type") == "fs" and tier.get("root_dir")]
     if extra.get("raiden_storage_path"):
         storage_paths.append(extra["raiden_storage_path"])
-    return {
+    runtime = {
         "kv_connector": name,
         "chunk_size": max(int(option("--block-size", 64)), int(extra.get("block_size", 64))),
         "storage_paths": storage_paths,
     }
+    if connector == "lmcache-connector":
+        mp = name == "LMCacheMPConnector"
+        runtime["lmcache_mode"] = "mp" if mp else "in-process"
+        if mp:
+            runtime["mp_host"] = extra.get("lmcache.mp.host", "tcp://localhost")
+            runtime["mp_port"] = int(extra.get("lmcache.mp.port", 5555))
+    return runtime
 
 
 def verify_pod(model, invocation_id, deadline_arg, model_server, connector, variant, runtime_arg):
@@ -97,7 +106,9 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         signal.signal(signum, interrupted)
     signal.setitimer(signal.ITIMER_REAL, remaining())
 
-    if connector == "lmcache-connector":
+    lmcache = connector == "lmcache-connector"
+    mp = lmcache and runtime.get("lmcache_mode") == "mp"
+    if lmcache and not mp:
         # Only this adapter needs LMCache installed. Resolve its actual config,
         # including file/environment overrides, inside the model container.
         from lmcache.integration.vllm.utils import lmcache_get_or_create_config
@@ -129,7 +140,7 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
 
     def http(path, payload=None, timeout=10):
         request = Request(
-            "http://127.0.0.1:8000" + path,
+            path if path.startswith("http://") else "http://127.0.0.1:8000" + path,
             data=None if payload is None else json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
@@ -156,6 +167,24 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         require(isinstance(value, dict), f"{path}: expected a JSON object")
         require("error" not in value, f"{path}: application error: {value.get('error')}")
         return value
+
+    if mp:
+        cache_url = runtime["mp_cache"]["url"]
+        config = http_json(cache_url + "/config")
+        chunk_size = config.get("mp", {}).get("chunk_size")
+        storage = config.get("storage_manager", {})
+        capacity = storage.get("l1_manager_config", {}).get("memory_config", {}).get("size_in_bytes", 0)
+        require(isinstance(capacity, (int, float)) and capacity > 0,
+                "LMCache MP local CPU tier is disabled")
+        if variant == "fs":
+            adapters = storage.get("l2_adapter_config", {}).get("adapters", [])
+            require(any(isinstance(adapter, dict)
+                        and str(adapter.get("base_path", "")).startswith("/mnt/files-storage/")
+                        for adapter in adapters),
+                    "LMCache MP filesystem tier is disabled")
+        require(type(chunk_size) is int and chunk_size > 0
+                and chunk_size % runtime["chunk_size"] == 0,
+                f"Invalid effective LMCache MP chunk size: {chunk_size!r}")
 
     models = http_json("/v1/models").get("data")
     require(isinstance(models, list) and len(models) == 1
@@ -210,8 +239,16 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
     optional_names = set()
     gauge_names = set()
     if connector == "lmcache-connector":
+        if mp:
+            stored_name = "lmcache_mp_l1_write_chunks_total"
+            store_count_name = ("lmcache_mp_l2_store_completed_objects_chunks_total"
+                                if variant == "fs" else stored_name)
+            hit_name = "lmcache_mp_l1_read_chunks_total"
         metric_names = {stored_name, store_count_name, hit_name, resident_name, success_name}
-        check = "LMCache storage and retrieval"
+        if mp:
+            metric_names.add("vllm:external_prefix_cache_hits_total")
+            optional_names = {stored_name, store_count_name, hit_name}
+        check = "LMCache MP storage and retrieval" if mp else "LMCache storage and retrieval"
     elif model_server == "sglang":
         success_name = "sglang:num_requests_total"
         metric_names = {host_name, backup_name, success_name}
@@ -239,7 +276,10 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
 
     def metrics(require_store_count=False):
         series = {name: {} for name in metric_names}
-        for line in http("/metrics").splitlines():
+        text = http("/metrics")
+        if mp:
+            text += "\n" + http(cache_url + "/metrics")
+        for line in text.splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -279,6 +319,8 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
                 continue
             if name.startswith("lmcache:") and labels.get("role", "worker") != "worker":
                 continue
+            if name.startswith("lmcache_mp_") and labels.get("cache_salt") != invocation_id:
+                continue
             if name == legacy_store_name and labels.get("transfer_type") != "GPU_to_CPU":
                 continue
             if name == "vllm:request_success_total" and labels.get("finished_reason") not in ("stop", "length"):
@@ -303,7 +345,7 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         previous_series.update(series)
         return {name: sum(values.values()) for name, values in series.items()}
 
-    def completion(salt=None):
+    def completion(salt=None, warm=False):
         payload = {
             "model": model, "prompt": prompt, "max_tokens": max_tokens,
             "temperature": 0, "top_p": 1, "seed": 123, "n": 1,
@@ -311,6 +353,10 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         }
         if salt is not None:
             payload["cache_salt"] = salt
+        if mp and warm:
+            # vLLM skips its local prefix lookup for prompt-logprob requests.
+            # MP keys include the salt, so keep it identical across requests.
+            payload["prompt_logprobs"] = 0
         response = http_json("/v1/completions", payload, timeout=90)
         choices = response.get("choices")
         require(isinstance(choices, list) and len(choices) == 1
@@ -346,13 +392,15 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         require(native_metric is not None, "Missing native offload store counter")
     print(f"Checking {model_server}/{connector}/{variant}: {check}", flush=True)
     print(f"Cold inference: tokens={prompt_tokens}, chunk_size={chunk_size}", flush=True)
-    cold_text = completion(invocation_id + "-cold" if connector == "lmcache-connector" else None)
+    cold_salt = invocation_id if mp else invocation_id + "-cold" if lmcache else None
+    warm_salt = invocation_id if mp else invocation_id + "-warm" if lmcache else None
+    cold_text = completion(cold_salt)
 
     def stored_successfully(current):
         if current[success_name] <= baseline[success_name]:
             return False
         if connector == "lmcache-connector":
-            return (current[stored_name] - baseline[stored_name] >= chunk_size
+            return (current[stored_name] - baseline[stored_name] >= (1 if mp else chunk_size)
                     and current[store_count_name] > baseline[store_count_name])
         if model_server == "sglang":
             return (current[host_name] > 0
@@ -369,20 +417,21 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         require(stored[hit_name] == baseline[hit_name],
                 "Unique cold prompt unexpectedly retrieved existing LMCache tokens")
 
-    # A fresh baseline prevents the cold request's observations from
-    # satisfying warm assertions. Only LMCache uses different salts: its
-    # token-derived keys survive changes to vLLM's resident block hashes.
-    lmcache = connector == "lmcache-connector"
+    # A fresh baseline prevents cold-request observations satisfying the warm
+    # assertions. In-process keys are token-derived; MP keys also use the salt.
     retrieval_baseline = metrics(require_store_count=lmcache)
     print("Warm inference with identical tokens"
-          + (" and a distinct cache_salt" if lmcache else ""), flush=True)
-    warm_text = completion(invocation_id + "-warm" if lmcache else None)
+          + (" and local prefix-cache bypass" if mp
+             else " and a distinct cache_salt" if lmcache else ""), flush=True)
+    warm_text = completion(warm_salt, warm=True)
     require(cold_text == warm_text,
             f"Cold/warm output mismatch: cold={cold_text!r}, warm={warm_text!r}")
     retrieved = wait_for(
         "published warm request statistics" + (" and completed LMCache retrieval" if lmcache else ""),
         lambda current: current[success_name] > retrieval_baseline[success_name]
-            and (not lmcache or current[hit_name] > retrieval_baseline[hit_name]),
+            and (not lmcache or current[hit_name] > retrieval_baseline[hit_name])
+            and (not mp or current["vllm:external_prefix_cache_hits_total"]
+                 > retrieval_baseline["vllm:external_prefix_cache_hits_total"]),
         require_store_count=lmcache,
     )
     evidence = {
@@ -406,13 +455,19 @@ def verify_pod(model, invocation_id, deadline_arg, model_server, connector, vari
         require(resident_hits == 0,
                 f"Warm request reused {resident_hits} resident prefix-cache tokens")
         evidence.update({
-            "stored_token_delta": stored[stored_name] - baseline[stored_name],
+            "lmcache_mode": runtime.get("lmcache_mode", "in-process"),
+            "stored_chunk_delta" if mp else "stored_token_delta":
+                stored[stored_name] - baseline[stored_name],
             "completed_store_delta": stored[store_count_name] - baseline[store_count_name],
-            "completed_retrieval_token_delta": retrieved[hit_name] - retrieval_baseline[hit_name],
+            "completed_retrieval_chunk_delta" if mp else "completed_retrieval_token_delta":
+                retrieved[hit_name] - retrieval_baseline[hit_name],
             "warm_resident_prefix_hit_delta": resident_hits,
-            "cold_salt": invocation_id + "-cold",
-            "warm_salt": invocation_id + "-warm",
+            "cold_salt": cold_salt,
+            "warm_salt": warm_salt,
         })
+        if mp:
+            evidence["cache_server"] = runtime["mp_cache"]["pod"]
+            evidence["filesystem_retrieval_checked"] = False
     print("LLMD_TIERED_PREFIX_CACHE_EVIDENCE=" + json.dumps(evidence), flush=True)
 
 
@@ -436,7 +491,7 @@ def verify_pods(namespace, model, model_server, connector, variant):
         signal.signal(signum, interrupted)
     signal.setitimer(signal.ITIMER_REAL, remaining())
 
-    # Stream this verifier to each pod; only the LMCache probe imports LMCache.
+    # In-process probes import LMCache inside the selected model container.
     pod_program = Path(__file__).read_text(encoding="utf-8")
     checked_pvcs = set()
 
@@ -455,6 +510,87 @@ def verify_pods(namespace, model, model_server, connector, variant):
             )
         remaining()
         return result.stdout
+
+    def identity(pod, container):
+        name = pod["metadata"]["name"]
+        status = pod.get("status", {})
+        ready = any(condition["type"] == "Ready" and condition["status"] == "True"
+                    for condition in status.get("conditions", []))
+        container_status = next((item for item in status.get("containerStatuses", [])
+                                 if item["name"] == container["name"]), {})
+        running = container_status.get("state", {}).get("running", {})
+        if (pod["metadata"].get("deletionTimestamp") or status.get("phase") != "Running"
+                or not ready or not container_status.get("ready") or not running
+                or not container_status.get("containerID")
+                or type(container_status.get("restartCount")) is not int):
+            raise RuntimeError(f"{name}: pod is not healthy: {status!r}")
+        return (pod["metadata"]["uid"], container_status["containerID"],
+                container_status["restartCount"], running["startedAt"])
+
+    def filesystem_pvc(pod, container):
+        mount = next((item for item in container.get("volumeMounts", [])
+                      if item["mountPath"] == "/mnt/files-storage"), {})
+        volume = next((item for item in pod["spec"].get("volumes", [])
+                       if item["name"] == mount.get("name")), {})
+        claim = volume.get("persistentVolumeClaim", {}).get("claimName")
+        if not claim:
+            raise RuntimeError(
+                f"{pod['metadata']['name']}: filesystem tier has no PVC at /mnt/files-storage"
+            )
+        if claim not in checked_pvcs:
+            phase = kubectl("get", "pvc", claim, "-o", "jsonpath={.status.phase}").strip()
+            if phase != "Bound":
+                raise RuntimeError(f"Offload PVC {claim} is not Bound: {phase!r}")
+            checked_pvcs.add(claim)
+
+    def mp_cache(model_pod, runtime):
+        address = urlsplit(runtime["mp_host"])
+        parts = (address.hostname or "").split(".")
+        if (address.scheme != "tcp" or not parts[0]
+                or (len(parts) > 1 and parts[1] != namespace)):
+            raise RuntimeError("LMCache MP must use a cache Service in the model namespace")
+        service = json.loads(kubectl("get", "service", parts[0], "-o", "json"))["spec"]
+        selector = service.get("selector", {})
+        if not selector:
+            raise RuntimeError("LMCache MP cache Service has no pod selector")
+        servers = json.loads(kubectl(
+            "get", "pods", "-l", ",".join(f"{key}={value}" for key, value in sorted(selector.items())),
+            "-o", "json",
+        ))["items"]
+        if service.get("internalTrafficPolicy") == "Local":
+            node = model_pod["spec"].get("nodeName")
+            if not node:
+                raise RuntimeError("LMCache MP model pod has no assigned node")
+            servers = [pod for pod in servers if pod["spec"].get("nodeName") == node]
+        servers = [pod for pod in servers if not pod["metadata"].get("deletionTimestamp")
+                   and any(condition["type"] == "Ready" and condition["status"] == "True"
+                           for condition in pod.get("status", {}).get("conditions", []))]
+        if len(servers) != 1:
+            raise RuntimeError(f"LMCache MP Service must select one ready cache pod, found {len(servers)}")
+        cache_pod = servers[0]
+        rpc = next((port for port in service["ports"] if port["port"] == runtime["mp_port"]), None)
+        http_port = next((port for port in service["ports"] if port.get("name") == "http"), None)
+        if not rpc or not http_port:
+            raise RuntimeError("LMCache MP Service must expose its configured RPC and HTTP ports")
+        containers = []
+        for container in cache_pod["spec"]["containers"]:
+            ports = {port["name"]: port["containerPort"] for port in container.get("ports", [])}
+            targets = [port.get("targetPort", port["port"]) for port in (rpc, http_port)]
+            resolved = [ports.get(target) if isinstance(target, str) else target for target in targets]
+            if all(port in ports.values() for port in resolved):
+                containers.append((container, resolved[1]))
+        if len(containers) != 1:
+            raise RuntimeError("LMCache MP cache container is missing or ambiguous")
+        container, port = containers[0]
+        cache_identity = identity(cache_pod, container)
+        if variant == "fs":
+            filesystem_pvc(cache_pod, container)
+        ip = cache_pod.get("status", {}).get("podIP")
+        if not ip:
+            raise RuntimeError("LMCache MP cache pod has no IP")
+        host = f"[{ip}]" if ":" in ip else ip
+        return {"pod": cache_pod["metadata"]["name"], "identity": cache_identity,
+                "url": f"http://{host}:{port}"}
 
     def snapshot():
         response = json.loads(kubectl(
@@ -482,39 +618,16 @@ def verify_pods(namespace, model, model_server, connector, variant):
                 raise RuntimeError(f"{name}: model-server engine does not match {model_server}")
             if len(containers) != 1 or metadata.get("deletionTimestamp"):
                 raise RuntimeError(f"{name}: ambiguous or terminating model pod")
-            status = pod.get("status", {})
-            ready = any(condition["type"] == "Ready" and condition["status"] == "True"
-                        for condition in status.get("conditions", []))
-            container_status = next((
-                item for item in status.get("containerStatuses", [])
-                if item["name"] == containers[0]["name"]
-            ), {})
-            running = container_status.get("state", {}).get("running", {})
-            if (status.get("phase") != "Running" or not ready
-                    or not container_status.get("ready") or not running
-                    or not container_status.get("containerID")
-                    or type(container_status.get("restartCount")) is not int):
-                raise RuntimeError(f"{name}: model pod is not healthy: {status!r}")
             container = containers[0]
-            if variant == "fs" and connector != "mooncake-store":
-                mount = next((item for item in container.get("volumeMounts", [])
-                              if item["mountPath"] == "/mnt/files-storage"), {})
-                volume = next((item for item in pod["spec"].get("volumes", [])
-                               if item["name"] == mount.get("name")), {})
-                claim = volume.get("persistentVolumeClaim", {}).get("claimName")
-                if not claim:
-                    raise RuntimeError(f"{name}: filesystem tier has no PVC at /mnt/files-storage")
-                if claim not in checked_pvcs:
-                    phase = kubectl("get", "pvc", claim, "-o", "jsonpath={.status.phase}").strip()
-                    if phase != "Bound":
-                        raise RuntimeError(f"{name}: offload PVC {claim} is not Bound: {phase!r}")
-                    checked_pvcs.add(claim)
+            pod_identity = identity(pod, container)
+            runtime = runtime_config(container, model_server, connector)
+            if runtime.get("lmcache_mode") == "mp":
+                runtime["mp_cache"] = mp_cache(pod, runtime)
+            elif variant == "fs" and connector != "mooncake-store":
+                filesystem_pvc(pod, container)
             pods[name] = {
-                "identity": (
-                    metadata["uid"], container_status["containerID"],
-                    container_status["restartCount"], running["startedAt"],
-                ),
-                "runtime": runtime_config(container, model_server, connector),
+                "identity": pod_identity,
+                "runtime": runtime,
                 "container": container["name"],
             }
         if not pods:
@@ -527,7 +640,7 @@ def verify_pods(namespace, model, model_server, connector, variant):
         current = snapshot()
         if current != initial:
             raise RuntimeError(
-                f"Model pods were replaced, restarted or changed during validation: "
+                f"Model or cache pods were replaced, restarted or changed during validation: "
                 f"before={initial!r}, after={current!r}"
             )
 

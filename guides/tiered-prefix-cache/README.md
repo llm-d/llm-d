@@ -547,14 +547,15 @@ The checks use the selected `MODEL_SERVER`, `CONNECTOR`, and `VARIANT`, independ
 
 | Engine and connector | Required offload evidence from the controlled requests |
 | --- | --- |
-| vLLM, `lmcache-connector` | A full-chunk storage attempt, completed storage, and completed warm retrieval with zero resident prefix-cache hits |
+| vLLM, in-process LMCache | A full-chunk storage attempt, completed storage, and completed warm retrieval with zero resident prefix-cache hits |
+| vLLM, LMCache MP | Completed L1 writes and warm reads for the probe's cache salt, external prefix-cache hits, and zero resident prefix-cache hits; `fs` also requires completed L2 writes |
 | vLLM, native `OffloadingConnector` | An increase in stored bytes, using the current counter or the legacy `GPU_to_CPU` counter |
 | vLLM, native TPU connectors or `mooncake-store` | A configured connector and an increase in external prefix-cache lookups |
 | SGLang, `native` (HiCache) | An increase in host occupancy by at least one page, or a completed backup counter increase, with positive host occupancy |
 
-For LMCache, the probe reads the effective chunk size from the installed adapter's configuration loader. The other connectors check storage or lookups and output consistency; retrieval after accelerator-memory eviction is covered by the observations below.
+The probe detects the LMCache mode from the deployed connector. In-process LMCache uses the installed adapter's configuration loader; MP uses the live configuration and counters of the cache pod selected by its Service, honoring node-local routing. Both require completed retrieval and matching cold/warm output. The other connectors check storage or lookups and output consistency.
 
-For `VARIANT=fs`, native and LMCache deployments must mount a Bound offload PVC at `/mnt/files-storage`. The probe checks the connector's filesystem configuration: native's secondary storage path, LMCache's disk tier, SGLang's file backend, or MooncakeStore's standalone Client pool. MooncakeStore uses its external Client pool instead of a model-pod PVC.
+For `VARIANT=fs`, native and in-process LMCache deployments must mount a Bound offload PVC at `/mnt/files-storage` on the model pod; MP mounts it on the cache pod. The probe checks the connector's filesystem configuration: native's secondary storage path, LMCache's disk tier or MP filesystem adapter, SGLang's file backend, or MooncakeStore's standalone Client pool. MooncakeStore uses its external Client pool instead of a model-pod PVC.
 
 <!-- guide:verify.tests.offload_probe start -->
 <!-- llm-d-cicd:skip start -->
@@ -569,7 +570,9 @@ LLMD_TIERED_PREFIX_CACHE_VALIDATED=1
 <!-- llm-d-cicd:skip end -->
 <!-- guide:verify.tests.offload_probe end -->
 
-The shared-prefix burst usually keeps its prefix in HBM. Under cache pressure, an evicted prefix requested again produces offload-tier hits (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`). The LMCache probe above uses distinct salts to exercise retrieval without requiring eviction.
+The shared-prefix burst usually keeps its prefix in HBM. Under cache pressure, an evicted prefix requested again produces offload-tier hits (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`).
+
+The in-process LMCache probe uses distinct salts to exercise retrieval without requiring eviction. MP keeps one salt and requests prompt logprobs on the warm request to bypass vLLM's resident prefix lookup. Its `fs` check confirms L2 writes and L1 retrieval; persistence across cache-server restarts uses the [MP filesystem retrieval procedure](#intel-xpu-lmcache-mp-retrieval).
 
 For vLLM `native` with `VARIANT=fs` and at least two model server pods (Intel XPU runs one, so the check is skipped there), the shared tier makes a hit easy to provoke: **send a new prefix to one pod, then to a second pod** that has never seen it. The second pod loads the blocks the first one wrote to the filesystem, so its `vllm:external_prefix_cache_hits_total` is above zero:
 

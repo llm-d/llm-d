@@ -233,6 +233,113 @@ def test_connector_probes(monkeypatch, clock_and_signals, capsys, engine, connec
         assert all("cache_salt" not in request for request in server.requests)
 
 
+def mp_container(host="tcp://shared-cache.test-ns.svc"):
+    container = container_for()
+    transfer = {"kv_connector": "LMCacheMPConnector", "kv_role": "kv_both",
+                "kv_connector_extra_config": {"lmcache.mp.host": host, "lmcache.mp.port": 5555}}
+    container["args"][-1] = json.dumps(transfer)
+    return container
+
+
+class MPServer(ModelServer):
+    def __init__(self, scenario="pass", tier="cpu"):
+        super().__init__("vllm", "lmcache-connector", "", scenario)
+        self.tier = tier
+
+    def open(self, request, timeout):
+        address = urlsplit(request.full_url)
+        if address.hostname == "cache":
+            if self.scenario == "unavailable_cache":
+                raise verify.HTTPError(request.full_url, 503, "unavailable", {},
+                                       io.BytesIO(b"cache unavailable"))
+            if address.path == "/config":
+                body = {"mp": {"chunk_size": 256}, "storage_manager": {
+                    "l1_manager_config": {"memory_config": {
+                        "size_in_bytes": 0 if self.scenario == "disabled_cpu" else 20 * 1024**3,
+                    }},
+                    "l2_adapter_config": {"adapters": [
+                        {"base_path": "/mnt/files-storage/kv-cache/mp"}
+                    ] if self.tier == "fs" and self.scenario != "disabled_fs" else []},
+                }}
+            else:
+                assert address.path == "/metrics"
+                stage = len(self.requests)
+                write = 0 if self.scenario == "no_store" else [0, 4, 4][stage]
+                store = 0 if self.scenario == "no_fs_store" else [0, 4, 4][stage]
+                read = 4 if (stage == 2 and self.scenario != "no_retrieval"
+                             and self.requests[0]["cache_salt"] == self.requests[1]["cache_salt"]) else 0
+                body = "\n".join(
+                    f'{name}{{cache_salt="invocation"}} {value}'
+                    for name, value in {
+                        "lmcache_mp_l1_write_chunks_total": write,
+                        "lmcache_mp_l1_read_chunks_total": read,
+                        "lmcache_mp_l2_store_completed_objects_chunks_total": store,
+                    }.items() if value
+                )
+                # Other tenants' writes and reads must never satisfy this probe.
+                body += (
+                    f'\nlmcache_mp_l1_write_chunks_total{{cache_salt="other"}} {1000 + stage * 100}\n'
+                    f'lmcache_mp_l1_read_chunks_total{{cache_salt="other"}} {1000 + stage * 100}\n'
+                )
+                if self.scenario == "rollback" and stage == 2:
+                    body = body.replace('cache_salt="invocation"} 4', 'cache_salt="invocation"} 1')
+            response = io.BytesIO((body if isinstance(body, str) else json.dumps(body)).encode())
+            response.status = 200
+            return response
+        return super().open(request, timeout)
+
+    def metrics(self):
+        stage = len(self.requests)
+        resident = 200 + (1024 if self.scenario == "resident_hit" and stage == 2 else 0)
+        external = 1024 if stage == 2 and self.scenario != "no_external_hit" else 0
+        return (
+            f'vllm:request_success_total{{model_name="example/model",finished_reason="stop"}} {100 + stage}\n'
+            f'vllm:prefix_cache_hits_total{{model_name="example/model"}} {resident}\n'
+            f'vllm:external_prefix_cache_hits_total{{model_name="example/model"}} {external}'
+        )
+
+
+@pytest.mark.parametrize("tier", ["cpu", "fs"])
+def test_mp_probe_uses_server_metrics_and_preserves_salt(monkeypatch, clock_and_signals, capsys, tier):
+    server = MPServer(tier=tier)
+    monkeypatch.setattr(verify, "build_opener", lambda *args: server)
+    # MP must not load the in-process adapter configuration.
+    monkeypatch.setitem(sys.modules, "lmcache.integration.vllm.utils", None)
+    runtime = verify.runtime_config(mp_container(), "vllm", "lmcache-connector")
+    runtime["mp_cache"] = {"pod": "cache-pod", "url": "http://cache:8080"}
+    verify.verify_pod("example/model", "invocation", "1100", "vllm", "lmcache-connector",
+                      tier, json.dumps(runtime))
+    report = next(json.loads(line.partition("=")[2])
+                  for line in capsys.readouterr().out.splitlines()
+                  if line.startswith("LLMD_TIERED_PREFIX_CACHE_EVIDENCE="))
+    assert report["lmcache_mode"] == "mp"
+    assert report["cache_server"] == "cache-pod"
+    assert report["chunk_size"] == 256
+    assert report["stored_chunk_delta"] == report["completed_retrieval_chunk_delta"] == 4
+    assert report["warm_resident_prefix_hit_delta"] == 0
+    assert report["retrieval_checked"] is True
+    assert report["filesystem_retrieval_checked"] is False
+    assert server.requests[0]["cache_salt"] == server.requests[1]["cache_salt"] == "invocation"
+    assert "prompt_logprobs" not in server.requests[0]
+    assert server.requests[1]["prompt_logprobs"] == 0
+    assert server.requests[0]["prompt"] == server.requests[1]["prompt"]
+
+
+@pytest.mark.parametrize("scenario", [
+    "no_store", "no_retrieval", "no_external_hit", "resident_hit",
+    "no_fs_store", "disabled_fs", "disabled_cpu", "unavailable_cache", "mismatch", "rollback",
+])
+def test_mp_probe_rejects_missing_or_invalid_evidence(monkeypatch, clock_and_signals, scenario):
+    tier = "fs" if scenario in ("no_fs_store", "disabled_fs") else "cpu"
+    server = MPServer(scenario, tier)
+    monkeypatch.setattr(verify, "build_opener", lambda *args: server)
+    runtime = verify.runtime_config(mp_container(), "vllm", "lmcache-connector")
+    runtime["mp_cache"] = {"pod": "cache-pod", "url": "http://cache:8080"}
+    with pytest.raises(RuntimeError):
+        verify.verify_pod("example/model", "invocation", "1100", "vllm", "lmcache-connector",
+                          tier, json.dumps(runtime))
+
+
 @pytest.mark.parametrize("scenario", [
     "no_completed_store", "no_retrieval", "cold_hit", "resident_hit",
     "rollback", "missing_hits", "malformed", "wrong_model", "short_context",
@@ -329,6 +436,10 @@ def test_deployed_options_from_real_overlays(path, accelerator, engine, connecto
     for container in containers:
         runtime = verify.runtime_config(container, engine, connector)
         assert runtime["chunk_size"] > 0
+        if connector == "lmcache-connector":
+            assert runtime["lmcache_mode"] == (
+                "mp" if runtime["kv_connector"] == "LMCacheMPConnector" else "in-process"
+            )
         if engine == "sglang" and tier == "fs":
             assert runtime["storage_backend"] == "file"
         if engine == "vllm" and connector == "native" and tier == "fs":
@@ -406,6 +517,82 @@ def test_all_pods_and_filesystem_guards(monkeypatch, clock_and_signals, scenario
     else:
         with pytest.raises(RuntimeError):
             verify.verify_pods("test-ns", "example/model", "vllm", "native", tier)
+
+
+@pytest.mark.parametrize("scenario", [
+    "pass", "remote_single", "filesystem", "pending_pvc", "missing_pvc",
+    "cache_restart", "cache_replaced", "no_local_cache", "ambiguous_cache",
+])
+def test_mp_runner_selects_and_monitors_the_deployed_cache(monkeypatch, clock_and_signals, scenario):
+    model = healthy_pod("model", mp_container())
+    model["spec"]["nodeName"] = "node-a"
+    cache_container = {"name": "cache-server", "ports": [
+        {"name": "rpc", "containerPort": 5555}, {"name": "http", "containerPort": 18080},
+    ]}
+    cache = healthy_pod("cache", cache_container)
+    cache["spec"]["nodeName"] = "node-a"
+    cache["status"]["podIP"] = "10.0.0.2"
+    other = healthy_pod("cache-other-node", cache_container)
+    other["spec"]["nodeName"] = "node-b"
+    other["status"]["podIP"] = "10.0.0.3"
+    servers = [cache, other]
+    if scenario == "remote_single":
+        servers = [other]
+    if scenario == "no_local_cache":
+        servers = [other]
+    if scenario == "ambiguous_cache":
+        other["spec"]["nodeName"] = "node-a"
+    tier = "fs" if scenario in ("filesystem", "pending_pvc", "missing_pvc") else "cpu"
+    if tier == "fs" and scenario != "missing_pvc":
+        cache_container["volumeMounts"] = [{"name": "files", "mountPath": "/mnt/files-storage"}]
+        cache["spec"]["volumes"] = [
+            {"name": "files", "persistentVolumeClaim": {"claimName": "mp-files"}}]
+    snapshots = 0
+    executions = []
+    pvc_reads = []
+
+    def kubectl(arguments, **kwargs):
+        nonlocal snapshots
+        if "exec" in arguments:
+            executions.append(arguments)
+            runtime = json.loads(arguments[-1])
+            expected = other if scenario == "remote_single" else cache
+            assert runtime["mp_cache"]["pod"] == expected["metadata"]["name"]
+            assert runtime["mp_cache"]["url"] == f"http://{expected['status']['podIP']}:18080"
+            index = arguments.index("--pod-probe")
+            output = "LLMD_TIERED_PREFIX_CACHE_EVIDENCE=" + json.dumps({
+                "validated": True, "invocation_id": arguments[index + 2],
+            })
+        elif "service" in arguments:
+            assert arguments[arguments.index("service") + 1] == "shared-cache"
+            output = json.dumps({"spec": {
+                "selector": {"app": "shared-cache"},
+                "internalTrafficPolicy": "Cluster" if scenario == "remote_single" else "Local",
+                "ports": [{"name": "rpc", "port": 5555, "targetPort": "rpc"},
+                          {"name": "http", "port": 8080, "targetPort": "http"}],
+            }})
+        elif "pvc" in arguments:
+            pvc_reads.append(arguments)
+            output = "Pending" if scenario == "pending_pvc" else "Bound"
+        elif "app=shared-cache" in arguments:
+            if snapshots >= 3 and scenario == "cache_restart":
+                cache["status"]["containerStatuses"][0]["restartCount"] += 1
+            if snapshots >= 3 and scenario == "cache_replaced":
+                cache["metadata"]["uid"] = "replacement"
+            output = json.dumps({"items": servers})
+        else:
+            snapshots += 1
+            output = json.dumps({"items": [model]})
+        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr(verify.subprocess, "run", kubectl)
+    if scenario in ("pass", "remote_single", "filesystem"):
+        verify.verify_pods("test-ns", "example/model", "vllm", "lmcache-connector", tier)
+        assert len(executions) == 1
+        assert len(pvc_reads) == (1 if tier == "fs" else 0)
+    else:
+        with pytest.raises(RuntimeError):
+            verify.verify_pods("test-ns", "example/model", "vllm", "lmcache-connector", tier)
 
 
 @pytest.fixture
