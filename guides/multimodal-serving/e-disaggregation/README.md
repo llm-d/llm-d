@@ -7,6 +7,9 @@
 
 This experimental guide deploys encode-disaggregated multimodal inference workloads. Encode disaggregation offloads the multimodal encoding stage (converting raw images, video, or audio into embeddings) to dedicated workers. The resulting embeddings are consumed by prefill/decode workers alongside text tokens. When a request contains multiple multimodal entries, different Encode workers can process them concurrently.
 
+> [!WARNING]
+> Encode disaggregation is under active development in vLLM, SGLang, and the llm-d Router.
+
 The logical worker roles are common across serving engines, but orchestration and embedding transfer are engine-specific:
 
 * **vLLM** - the llm-d Router selects Encode and downstream workers, and the routing sidecar coordinates EC Connector transfers.
@@ -22,9 +25,6 @@ llm-d supports two encode-disaggregated topologies:
 > [!NOTE]
 > The Encode (E) stage is only relevant for requests with multimodal content (images, video, or audio). For text-only requests, the encode stage is skipped regardless of the configured topology.
 
-> [!WARNING]
-> Encode disaggregation is under active development in vLLM, SGLang, and the llm-d Router.
-
 ### vLLM E/PD Reference Configuration
 
 In E/PD, dedicated encode workers handle multimodal processing while a single worker type handles both prefill and decode. Multiple encode workers enable parallel processing of multimodal entries within a single request:
@@ -39,6 +39,8 @@ E/P/D extends P/D disaggregation by adding a dedicated encode stage. This provid
 * 2 TP=2 Encode Workers (multimodal encoding, parallelized across entries)
 * 4 TP=2 Prefill Workers
 * 4 TP=2 Decode Workers
+
+On AMD Instinct MI355X the E/P/D profile runs 2 Encode + 6 Prefill + 2 Decode instead.
 
 ### Best Practices
 
@@ -62,6 +64,8 @@ Choose between topologies:
 | --- | --- | --- | --- | --- | --- |
 | vLLM | E/PD | NVIDIA GPU | `modelserver/gpu/vllm/e-pd/` | `router/vllm/e-pd-disaggregation.values.yaml` | Default vLLM profile |
 | vLLM | E/P/D | NVIDIA GPU | `modelserver/gpu/vllm/e-p-d/` | `router/vllm/e-p-d-disaggregation.values.yaml` | Default vLLM profile |
+| vLLM | E/PD | AMD GPU | `modelserver/amd/vllm/e-pd/moriio/` | `router/vllm/e-pd-disaggregation.values.yaml` + `amd.e-pd-disaggregation.values.yaml` | MoRI-IO for the embeddings: [AMD E/PD and E/P/D over MoRI-IO](#amd-epd-and-epd-over-mori-io) |
+| vLLM | E/P/D | AMD GPU | `modelserver/amd/vllm/e-p-d/moriio/` | `router/vllm/e-p-d-disaggregation.values.yaml` + `amd.e-p-d-disaggregation.values.yaml` | MoRI-IO for the embeddings and the KV cache: [AMD E/PD and E/P/D over MoRI-IO](#amd-epd-and-epd-over-mori-io) |
 | SGLang | E/PD | Intel XPU Encode + GPU PD | `modelserver/hetero/sglang/e-pd/xpu-encode-gpu-pd/` | `router/sglang/e-pd-disaggregation.values.yaml` | [SGLang XPU Encode + GPU PD profile](./profiles/sglang-xpu-encode-gpu-pd.md) |
 
 ## Prerequisites
@@ -80,6 +84,7 @@ git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${branc
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 source "${REPO_ROOT}/guides/env.sh"
 export GUIDE_PATH="multimodal-serving/e-disaggregation"
+export ACCELERATOR=gpu # gpu | amd (see AMD E/PD and E/P/D over MoRI-IO): selects the router values and model server overlays
 ```
 
 ### Select a Deployment Profile
@@ -91,9 +96,9 @@ export RELEASE_NAME="e-disaggregation"
 export TOPOLOGY="e-pd"
 export NAMESPACE="llm-d-e-pd-disaggregation"
 export MODEL_NAME="Qwen/Qwen3-VL-32B-Instruct"
-export INFRA_PROVIDER="gke" # base | coreweave | gke
+export INFRA_PROVIDER="gke" # gpu: base | coreweave | gke; amd: moriio/base
 export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_PATH}/router/vllm/${TOPOLOGY}-disaggregation.values.yaml"
-export MODEL_SERVER_PATH="${REPO_ROOT}/guides/${GUIDE_PATH}/modelserver/gpu/vllm/${TOPOLOGY}/${INFRA_PROVIDER}"
+export MODEL_SERVER_PATH="${REPO_ROOT}/guides/${GUIDE_PATH}/modelserver/${ACCELERATOR}/vllm/${TOPOLOGY}/${INFRA_PROVIDER}"
 export MONITORING_COMPONENT="monitoring-epd"
 export ROUTER_INFERENCE_POOL_CREATE="true"
 ```
@@ -105,9 +110,9 @@ export RELEASE_NAME="e-disaggregation"
 export TOPOLOGY="e-p-d"
 export NAMESPACE="llm-d-e-p-d-disaggregation"
 export MODEL_NAME="Qwen/Qwen3-VL-32B-Instruct"
-export INFRA_PROVIDER="gke" # base | coreweave | gke
+export INFRA_PROVIDER="gke" # gpu: base | coreweave | gke; amd: moriio/base
 export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_PATH}/router/vllm/${TOPOLOGY}-disaggregation.values.yaml"
-export MODEL_SERVER_PATH="${REPO_ROOT}/guides/${GUIDE_PATH}/modelserver/gpu/vllm/${TOPOLOGY}/${INFRA_PROVIDER}"
+export MODEL_SERVER_PATH="${REPO_ROOT}/guides/${GUIDE_PATH}/modelserver/${ACCELERATOR}/vllm/${TOPOLOGY}/${INFRA_PROVIDER}"
 export MONITORING_COMPONENT="monitoring-epd"
 export ROUTER_INFERENCE_POOL_CREATE="true"
 ```
@@ -155,12 +160,13 @@ helm install ${RELEASE_NAME} \
     ${ROUTER_STANDALONE_CHART} \
     -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
     -f ${ROUTER_VALUES} \
+    -f ${REPO_ROOT}/guides/${GUIDE_PATH}/router/vllm/${ACCELERATOR}.${TOPOLOGY}-disaggregation.values.yaml \
     --set router.inferencePool.create="${ROUTER_INFERENCE_POOL_CREATE:-true}" \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
 
 <details>
-<summary><h4>Gateway Mode</h4></summary>
+<summary><b>Gateway Mode</b></summary>
 
 To employ a Kubernetes Gateway managed proxy instead of the standalone one, then instead of applying the standalone helm chart above, do the following:
 
@@ -174,6 +180,7 @@ helm install ${RELEASE_NAME} \
     -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
     -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
     -f ${ROUTER_VALUES} \
+    -f ${REPO_ROOT}/guides/${GUIDE_PATH}/router/vllm/${ACCELERATOR}.${TOPOLOGY}-disaggregation.values.yaml \
     --set provider.name=${PROVIDER_NAME} \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
@@ -185,8 +192,9 @@ helm install ${RELEASE_NAME} \
 Apply the Kustomize overlays for your chosen topology:
 
 Choose the overlay matching your infrastructure provider:
-- **GKE**: Deploys on GKE. The overlay does not configure RDMA yet, so KV-cache and encoder-cache transfers use TCP. For the DRA and DRANet (RoCE) setup that the P/D guide uses, see [P/D platform prerequisites](../../pd-disaggregation/README.md#prerequisites) and the [`gke-rdma` component](../../recipes/modelserver/components/gke-rdma/kustomization.yaml).
-- **CoreWeave**: Deploys on CoreWeave.
+
+* **GKE**: Deploys on GKE. The overlay does not configure RDMA yet, so KV-cache and encoder-cache transfers use TCP. For the DRA and DRANet (RoCE) setup that the P/D guide uses, see [P/D platform prerequisites](../../pd-disaggregation/README.md#prerequisites) and the [`gke-rdma` component](../../recipes/modelserver/components/gke-rdma/kustomization.yaml).
+* **CoreWeave**: Deploys on CoreWeave.
 
 ```bash
 kubectl apply -n ${NAMESPACE} -k ${MODEL_SERVER_PATH}
@@ -207,7 +215,7 @@ kubectl apply -n ${NAMESPACE} \
 
 ### 1. Get the IP of the Proxy
 
-**Standalone Mode**
+**Standalone Mode:**
 
 ```bash
 export IP=$(kubectl get service ${RELEASE_NAME}-epp -n ${NAMESPACE} -o jsonpath='{.spec.clusterIP}')
@@ -341,7 +349,7 @@ The vLLM E/PD and E/P/D profiles use the upstream vLLM `v0.30.0` image (`docker.
 
 ### E/PD Request Flow
 
-```
+```text
 Client -> Envoy -> EPP -> Decode Worker Sidecar
                               |
                               +-> Encode Worker (multimodal content)
@@ -367,7 +375,7 @@ By sharing these cached outputs across CPU memory-mapped regions, it enables con
 
 ### E/P/D Request Flow
 
-```
+```text
 Client -> Envoy -> EPP -> Decode Worker Sidecar
                               |
                               +-> Encode Worker (multimodal content)
@@ -392,6 +400,34 @@ Client -> Envoy -> EPP -> Decode Worker Sidecar
 5. Sidecar sends prefill request (with embedding metadata) to Prefill Worker
 6. Prefill Worker reads embeddings via EC_Connector, runs prefill, returns KV parameters
 7. Decode Worker reads KV cache from Prefill Worker and runs decode
+
+### AMD E/PD and E/P/D over MoRI-IO
+
+On AMD Instinct MI355X (`ACCELERATOR=amd`), the `moriio/base` overlays use MoRI-IO RDMA instead of NIXL. For E/PD that is the embeddings hop (Encode to PD pod), configured with `"ec_transport": "moriio"` in the ECCPU Connector. For E/P/D it is both transfers: the embeddings hop (Encode to Prefill) the same way, and the KV hop (Prefill to Decode) with the `MoRIIOConnector` in WRITE mode and the routing sidecar in serial dispatch (`--moriio-write-mode`, no `--moriio-parallel-dispatch`). The AMD aggregation overlay is described in the main guide README.
+
+| Topology | Layout | Notes |
+| --- | --- | --- |
+| E/PD | 2 Encode + 8 PD (TP=2, 20 GPUs) | |
+| E/P/D | 2 Encode + 6 Prefill + 2 Decode (TP=2, 20 GPUs) | KV cache capped at 100 GB per pod |
+
+On AMD, set `ACCELERATOR=amd` in the common environment and `INFRA_PROVIDER=moriio/base` in the profile block. The helm commands above then layer `router/vllm/amd.${TOPOLOGY}-disaggregation.values.yaml` (the router calibration measured on MI355X) over the shared values, and `MODEL_SERVER_PATH` points at `modelserver/amd/vllm/${TOPOLOGY}/moriio/base`. The `gpu` router files are empty.
+
+Requirements:
+
+* **vLLM image.** Both `moriio/base` overlays use the `amd-vllm/beta` image component, a vLLM ROCm nightly that includes the embeddings transport (`ec_transport=moriio`, [vllm-project/vllm#63674](https://github.com/vllm-project/vllm/pull/63674)) and a MoRI build that registers the KV cache as a single region. An image without `ec_transport=moriio` ignores the setting and moves the embeddings over NIXL.
+* **A 40 GiB host buffer in huge pages.** Each Encode, PD and Prefill pod keeps its embeddings in a 40 GiB host-memory buffer (`ec_cpu_bytes`) in the host's `/dev/shm`, mounted into the pod with `hostPath`. The buffer must be backed by 2 MiB huge pages so that it can be registered for RDMA in one piece, so every node that runs these pods must mount `/dev/shm` with `huge=within_size`:
+
+  ```bash
+  # /etc/fstab on each GPU node (apply without a reboot: mount -o remount,huge=within_size /dev/shm)
+  tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,size=50%,mode=1777,huge=within_size  0  0
+  ```
+
+  The buffer counts toward the pod's memory limit, which the overlays size for it. A pod killed without a clean shutdown leaves its `vllm_ec_*.mmap` file in the host's `/dev/shm`; remove such files by hand.
+* **RDMA NICs.** The overlays do not attach RDMA NICs, because the resource and network attachment names depend on the cluster. Give every pod one RDMA NIC per GPU, the `IPC_LOCK` capability (RDMA pins memory) and `hostIPC: true`, and set the MoRI-IO variables your fabric needs, such as `MORI_IB_GID_INDEX` (the RoCE GID index) and `MORI_ENABLE_DMABUF_REG`.
+* **Prefill concurrency (E/P/D).** The Prefill pods cap concurrent sequences with `--max-num-seqs=32`.
+* **Serial dispatch (E/P/D).** The sidecar's KV-wait timer starts at dispatch, so with parallel dispatch time queued at Prefill counts against it; the overlay uses serial dispatch.
+
+[Confirm the EC Transfer](#3-confirm-the-ec-transfer-vllm-profiles) works on this profile as written (`EC_CONSUMER_ROLE=prefill`): the `EC consumer: NIXL xfer complete` line it greps for comes from the connector's shared scheduler code, so it also appears when MoRI-IO moves the data.
 
 ## References
 
