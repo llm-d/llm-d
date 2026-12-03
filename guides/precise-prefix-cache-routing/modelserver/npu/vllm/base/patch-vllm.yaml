@@ -23,7 +23,9 @@ spec:
           command: ["vllm", "serve"]
           args:
             - "MiniMaxAI/MiniMax-M2.7"
-            # Serves /v1/*/render on the inference port for the router's token-producer.
+            # Serves /v1/*/render on the model server, for the token-producer's
+            # `vllm.endpointDiscovery` option. The default renders on the tokenizer pool
+            # (../tokenizer/).
             - "--enable-scale-out"
             - "--disable-access-log-for-endpoints=/health,/metrics,/v1/models,/v1/completions/render,/v1/chat/completions/render"
             - "--port=8200"
