@@ -57,7 +57,7 @@ Configures admission control and queuing.
 | --- | --- |
 | `maxBytes` | `resource.Quantity` <br/> Global maximum aggregate byte size of all active requests. |
 | `maxRequests` | `resource.Quantity` <br/> Global maximum number of concurrent requests. |
-| `defaultRequestTTL` | `duration` <br/> Fallback timeout for queued requests. |
+| `defaultRequestTTL` | `duration` <br/> Queue-wait timeout while the candidate pool has endpoints. Defaults to `60s`; `"0s"` disables it. |
 | `noEndpointRequestTTL` | `duration` <br/> Queue-wait timeout while the candidate pool has no endpoints. If omitted, follows `defaultRequestTTL`. |
 | `defaultPriorityBand` | [PriorityBandConfig](#prioritybandconfig) <br/> Template for priority levels not explicitly configured. |
 | `defaultNegativePriorityBand` | [PriorityBandConfig](#prioritybandconfig) <br/> Template for priority levels below zero. If omitted, negative priorities use `defaultPriorityBand`. |
