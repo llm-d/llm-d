@@ -105,7 +105,7 @@ concurrency:
 
 jobs:
   nightly:
-    uses: VincyZhang/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark.yaml@feature/reusable-ci-nightly-lens
+    uses: VincyZhang/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark-lens.yaml@feat/reusable-nightly-lens
     with:
       deployment_tool: 'lens'
       scenario_dir: 'guides'
@@ -120,9 +120,9 @@ jobs:
       cluster_namespace: 'llm-d-nightly-optimized-baseline-intel-xpu'
       helm_release: 'llmdbenchcicdr-xpu'
       workspace_dir: '/tmp/llmdbenchcicdk-xpu'
-    #      bucket_project: 'llm-d-scale'
-    #      bucket_provider: 'gcs'
-    #      bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
+      bucket_project: 'llm-d-scale'
+      bucket_provider: 'gcs'
+      bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
       dry_run: ${{ inputs.dry_run || 'false' }}
