@@ -6,6 +6,9 @@
 #   - WORKER_CPU_LIMIT=1, WORKER_MEM_LIMIT=1536Mi
 #   (`1536Mi` covers ~180 MiB Hermes RSS, gVisor sentry, and ~150 MiB checkpoint
 #   page cache during suspend; `880Mi` spreads ~60 workers per 64 GiB node.)
+# Note: `envsubst` does not evaluate shell defaults, so every variable listed
+# above (plus ATESPACE and SUBSTRATE_WORKER_IMAGE) must be exported before
+# rendering this template.
 #
 # Interactive coding pools can override with larger per-worker budgets
 # (for example WORKLOAD_LABEL=hermes-interactive, HERMES_WORKER_REPLICAS=4,

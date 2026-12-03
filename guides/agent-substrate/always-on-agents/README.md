@@ -67,10 +67,10 @@ flowchart LR
   ATEAPI["ate-api-server<br/>(ate-system)"]
   Router["atenet-router<br/>(SPIFFE mTLS)"]
   Actor["Pluggable Substrate Actor<br/>Hermes dev or OpenCode · gVisor 2 vCPU, 4 GiB<br/>SNAPSHOT_FIDELITY_MEMORY"]
-  Egress["atenet-egress<br/>Read-only EgressPolicy"]
+  Egress["atenet-egress<br/>Allowlist EgressPolicy"]
   LLMD["llm-d-router (EPP)<br/>x-session-id · session-affinity<br/>prefix-cache"]
   VLLM["vLLM Replicas<br/>HBM + Host-DRAM KV Offload"]
-  Public["Public GitHub &amp; Go Proxy<br/>(Read-only HTTPS :443)"]
+  Public["Public GitHub &amp; Go Proxy<br/>(Unauthenticated HTTPS :443)"]
 
   Browser <-->|"SSE token &amp; tool stream<br/>+ zero-wake GET"| GW
   GW -->|"create, suspend, delete,<br/>list actor-templates"| ATEAPI
@@ -93,9 +93,14 @@ Four architectural properties work together across every session:
    memory, `/workspace`, `/data` session state, and the Go build cache.
 2. **Generic zero-credential sandbox**: Neither harness image includes pre-cloned repositories or embedded
    secrets. Agent Substrate blocks all actor egress by default, and
-   [`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl) opens only
-   cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus read-only HTTPS TLS
-   passthrough on port `443` to public GitHub and Go module mirrors.
+   [`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl) opens only
+   cleartext HTTP on port `80` to the in-cluster `llm-d` Router (`${LLMD_HOST}`) plus unauthenticated HTTPS TLS
+   passthrough on port `443` to public GitHub, Go module mirrors, and `storage.googleapis.com` (TLS passthrough
+   cannot restrict HTTP verbs and `storage.googleapis.com` covers all public GCS buckets; swap in
+   [`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl) for strictly
+   air-gapped router-only sandboxes). Dev sandboxes run model-issued `terminal` commands as `root` with
+   `approvals: off` inside gVisor, relying on gVisor kernel isolation, `EgressPolicy`, and zero embedded
+   credentials.
 3. **Dual-plane latency breakdown**: Each completed turn decomposes end-to-end latency into three parts:
    `total_ms = actor_resume_ms + inference_ms + actor_exec_ms`. The actor reports `inference_ms`,
    `actor_exec_ms`, and per-call outbound `llm-d` metadata in `X-Agent-Turn-Trace` (or `event: agent.turn.trace`
@@ -270,15 +275,16 @@ echo "Golden snapshot: ${GOLDEN}"
 
 ### 4. Deploy the Egress Policy ConfigMap and Session Gateway
 
-Render the shared
-[`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl) into ConfigMap
-`interactive-egress-policy` (mounted at `/etc/session-gateway/egress-policy.yaml`), then deploy
-[`manifests/session-gateway.yaml`](./manifests/session-gateway.yaml):
+Render the developer sandbox policy
+[`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl) into ConfigMap
+`interactive-egress-policy` (mounted at `/etc/session-gateway/egress-policy.yaml`; substitute
+`../manifests/hermes-egress-policy.yaml.tmpl` if you want strictly air-gapped router-only sandboxes), then
+deploy [`manifests/session-gateway.yaml`](./manifests/session-gateway.yaml):
 
 ```bash
 INTERACTIVE_EGRESS_FILE=$(mktemp)
 envsubst '${LLMD_HOST}' \
-  < guides/agent-substrate/manifests/hermes-egress-policy.yaml.tmpl \
+  < guides/agent-substrate/manifests/egress-policy-dev.yaml.tmpl \
   > "${INTERACTIVE_EGRESS_FILE}"
 kubectl create configmap interactive-egress-policy \
   --from-file=egress-policy.yaml="${INTERACTIVE_EGRESS_FILE}" \
@@ -343,7 +349,7 @@ Run through the full create, suspend, zero-wake reload, warm resume, and delete 
    llm-d-router** (or send a prompt asking the agent to clone `https://github.com/llm-d/llm-d-router.git` into
    `/workspace` and run `go test -bench`). `session-gateway` creates a new actor from `${ACTOR_TEMPLATE}`,
    attaches `interactive-egress-policy`, and routes the turn through `atenet-router`. The sandbox clones the
-   repository over read-only TLS passthrough, runs the Go benchmarks inside gVisor, and reports the results
+   repository over unauthenticated TLS passthrough, runs the Go benchmarks inside gVisor, and reports the results
    with the inline 3-way latency breakdown pill.
 2. **Auto-suspend or suspend manually**: Leave the session idle for 60 seconds, or click **Suspend Actor Now** (or **Suspend** in the Dashboard fleet table). `session-gateway` suspends the actor with `SNAPSHOT_FIDELITY_MEMORY`, checkpointing memory, `/workspace/llm-d-router`, the Go build cache, and `/data` session state (`/data/.hermes` for Hermes or `/data/.local/share` and `/data/opencode-sessions.json` for OpenCode). Verify that the actor switches to `ACTOR_STATE_SUSPENDED` and holds no worker pod:
 

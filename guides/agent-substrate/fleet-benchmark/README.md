@@ -214,11 +214,11 @@ seq -f "agent-%04g" 1 ${HERMES_AGENTS} \
 echo "actors: $(kubectl ate get actors -a ${ATESPACE} 2>/dev/null | grep -c 'agent-') / ${HERMES_AGENTS}"
 ```
 
-Apply the shared default-deny `EgressPolicy`
+Apply the strictly router-only `EgressPolicy`
 ([`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl)) to every agent
-so each sandbox can reach the `llm-d` Router host (`LLMD_HOST`, the host in `MODEL_BASE_URL`) and the
-allowlisted read-only public HTTPS hosts (drop the `tlsPassthrough` block if you want a strictly air-gapped
-router-only policy):
+so each sandbox can reach only the `llm-d` Router host (`LLMD_HOST`, the host in `MODEL_BASE_URL`) on port 80
+and nothing else (interactive developer sandboxes that need public GitHub and Go module access use
+[`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl) separately):
 
 ```bash
 HERMES_EGRESS_POLICY=$(mktemp)

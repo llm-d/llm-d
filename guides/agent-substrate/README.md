@@ -35,10 +35,16 @@ Two planes work together across both interactive sessions and large-scale fleets
    - **Pre-warmed golden snapshots and `SNAPSHOT_FIDELITY_MEMORY`**: Each `ActorTemplate` boots one seed sandbox, runs warm-up before `:8081/ready` returns `200`, and saves a golden snapshot so new actors restore warm (`~110 ms` first-turn setup). When an actor suspends, `SNAPSHOT_FIDELITY_MEMORY` checkpoints both process memory and root filesystem writes (including SQLite session state under `/data`) and releases its worker pod to zero CPU.
    - **SPIFFE mTLS ingress (`atenet-router`)**: Callers reach actors over TLS through `atenet-router`, which enforces an explicit SPIFFE ID allowlist and automatically wakes suspended actors on incoming requests.
    - **Default-deny egress (`atenet-egress`)**: Agent Substrate blocks all actor outbound traffic and DNS by
-     default. Both sub-guides share one explicit `EgressPolicy`
-     ([`manifests/hermes-egress-policy.yaml.tmpl`](./manifests/hermes-egress-policy.yaml.tmpl)) that allows the
-     in-cluster `llm-d` Router host (`:80`) and read-only public HTTPS (`:443`) to GitHub and Go module mirrors
-     with zero credentials (drop the `tlsPassthrough` block if you want a strictly air-gapped router-only policy).
+     default. [`manifests/hermes-egress-policy.yaml.tmpl`](./manifests/hermes-egress-policy.yaml.tmpl) is strictly
+     router-only (cleartext HTTP `:80` to `${LLMD_HOST}` and nothing else) and is used by `fleet-benchmark/`.
+     [`manifests/egress-policy-dev.yaml.tmpl`](./manifests/egress-policy-dev.yaml.tmpl) adds unauthenticated HTTPS
+     TLS passthrough (`:443`) to GitHub, Go module mirrors, and `storage.googleapis.com` for developer sandboxes;
+     TLS passthrough cannot restrict HTTP verbs and `storage.googleapis.com` covers all public GCS buckets (no
+     credentials are embedded, and operators wanting air-gapped sandboxes can swap in
+     `hermes-egress-policy.yaml.tmpl`).
+   - **Dev sandbox execution posture (`--target dev`)**: Interactive `--target dev` sandboxes run model-issued
+     `terminal` commands as `root` with `approvals: off` inside gVisor, relying on gVisor kernel isolation,
+     `EgressPolicy`, and zero embedded credentials.
 2. **Inference plane (`llm-d`)**:
    - **End-to-end session identity (`X-Session-Id` / `X-Hermes-Session-Id`)**: Callers send `X-Session-Id` (or `X-Hermes-Session-Id` for Hermes-native clients) and `x-llm-d-inference-objective` to each sandbox. Inside the Hermes sandbox, [`actors/hermes/sitecustomize.py`](./actors/hermes/sitecustomize.py) propagates both session headers and the tier header onto outbound `/v1/chat/completions` calls to the `llm-d` Router (and short-circuits `agent-warmup` turns in-process during golden-snapshot creation so zero TCP sockets freeze into the gVisor checkpoint).
    - **Session affinity and Host-DRAM KV tiering (`agent-identity` + `session-affinity-scorer`)**:
@@ -73,7 +79,7 @@ Both sub-guides consume these shared directories and manifests under `guides/age
 | [`objectives.yaml`](./objectives.yaml) | Inference (`llm-d`) | Three `InferenceObjective` priority tiers: `premium-traffic` (`100`), `standard-traffic` (`0`), and `best-effort-traffic` (`-10`). |
 | [`actors/hermes/`](./actors/hermes/) | Sandbox (Substrate) | Two-stage Hermes Agent `Dockerfile` (`base` for lean fleet density; `dev` adding `git`, `curl`, `ripgrep`, and Go `1.27.4` in `/workspace`), parameterized `config.yaml.tmpl` and `entrypoint.sh`, golden-snapshot `warmup.py`, and `sitecustomize.py` header propagation with opt-in `X-Agent-Turn-Trace` / `agent.turn.trace` capture. |
 | [`actors/opencode/`](./actors/opencode/) | Sandbox (Substrate) | Pluggable OpenCode `v1.19.6` sandbox image implementing the same 2-port actor contract (`:80` `/v1/chat/completions`, `:8081` `/ready`) via `opencode serve`, an in-container adapter, and a loopback tracing proxy (`127.0.0.1:8082`) emitting `X-Session-Id`, `X-Agent-Turn-Trace`, `agent.turn.trace`, and `agent.tool.progress`. |
-| [`manifests/`](./manifests/) | Sandbox (Substrate) | Parameterized `WorkerPool` ([`hermes-workerpool.yaml.tmpl`](./manifests/hermes-workerpool.yaml.tmpl)), `ActorTemplate` ([`hermes-template.yaml.tmpl`](./manifests/hermes-template.yaml.tmpl)), and shared `EgressPolicy` ([`hermes-egress-policy.yaml.tmpl`](./manifests/hermes-egress-policy.yaml.tmpl)). |
+| [`manifests/`](./manifests/) | Sandbox (Substrate) | Parameterized `WorkerPool` ([`hermes-workerpool.yaml.tmpl`](./manifests/hermes-workerpool.yaml.tmpl)), `ActorTemplate` ([`hermes-template.yaml.tmpl`](./manifests/hermes-template.yaml.tmpl)), strictly router-only `EgressPolicy` ([`hermes-egress-policy.yaml.tmpl`](./manifests/hermes-egress-policy.yaml.tmpl)), and dev-sandbox `EgressPolicy` ([`egress-policy-dev.yaml.tmpl`](./manifests/egress-policy-dev.yaml.tmpl)). |
 
 ---
 

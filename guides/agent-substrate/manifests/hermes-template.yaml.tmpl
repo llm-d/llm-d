@@ -8,6 +8,9 @@
 #   - MAX_TOKENS=64, CONTEXT_LENGTH=65536
 #   - HERMES_TOOLSETS=[], HERMES_CWD=/data, AGENT_TURN_TRACE=0
 #   - ACTOR_CPU_MILLICORES=1000, ACTOR_MEM_BYTES=1073741824 (1Gi)
+# Note: `envsubst` does not evaluate shell defaults, so every variable listed
+# above (plus ATESPACE, HERMES_IMAGE, HERMES_API_KEY, LLMD_BASE_URL, and
+# MODEL_NAME) must be exported before rendering this template.
 #
 # Interactive coding templates can override with HERMES_TOOLSETS="[terminal, file]",
 # HERMES_CWD=/workspace, AGENT_TURN_TRACE=1, MAX_TOKENS=4096,
