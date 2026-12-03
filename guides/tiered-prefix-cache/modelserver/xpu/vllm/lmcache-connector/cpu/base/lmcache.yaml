@@ -28,8 +28,9 @@ spec:
         - name: lmcache
           image: REPLACE_MODEL_SERVER_IMAGE
           imagePullPolicy: IfNotPresent
-          command: ["/bin/bash", "-c"]
-          args:
+          command:
+            - /bin/bash
+            - -c
             - |
               set -euo pipefail
               l2_args=()
