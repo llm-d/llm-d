@@ -301,23 +301,63 @@ the troubleshooting section of the [blog post][blog-troubleshooting].
 
 ## Monitoring
 
-Point your existing Prometheus at the EPP's
-`--metrics-port` (`9090` in the command above) and at each vLLM worker's
-`/metrics` endpoint:
+Point your existing Prometheus at the EPP's `--metrics-port`, at each vLLM
+worker's `/metrics` endpoint, and at Envoy's admin port:
 
 ```yaml
 scrape_configs:
   - job_name: 'llm-d-epp'
     static_configs:
       - targets: ['localhost:9090']
+        labels:
+          namespace: 'llm-d'
+          pod: 'epp-0'
 
   - job_name: 'vllm-workers'
-    static_configs:
-      - targets:
-        - '10.0.0.10:8000'  # vllm-0
-        - '10.0.0.11:8000'  # vllm-1
     metrics_path: '/metrics'
+    static_configs:
+      - targets: ['10.0.0.10:8000']
+        labels:
+          namespace: 'llm-d'
+          pod: 'vllm-0'
+      - targets: ['10.0.0.11:8000']
+        labels:
+          namespace: 'llm-d'
+          pod: 'vllm-1'
+
+  - job_name: 'envoy'
+    metrics_path: '/stats/prometheus'
+    static_configs:
+      - targets: ['localhost:19000']
+        labels:
+          namespace: 'llm-d'
+          pod: 'envoy-0'
 ```
+
+### Dashboard labels
+
+Every static target carries `namespace` and `pod` labels. The dashboards in
+[guides/recipes/observability/grafana/dashboards](../recipes/observability/grafana/dashboards)
+fill a `namespace` variable from `label_values(<metric>, namespace)`, and
+`llm-d-kv-cache-index.json` scopes a second `pod` variable by the selected
+namespace.
+
+Without those labels the `namespace` variable resolves to an empty list, every
+panel that selects on it renders blank, and neither Prometheus nor Grafana
+reports an error.
+
+Under Kubernetes a ServiceMonitor derives `namespace` and `pod` from the pod it
+scrapes; a static target has none, so the scrape config supplies them. See
+[Grafana dashboards](../../docs/operations/observability/dashboards.md).
+
+The job name is load-bearing: the Scheduler Health panel of
+`llm-d-failure-saturation-dashboard.json` evaluates
+`up{job=~"${epp_job:raw}"}`, and its `epp_job` textbox defaults to
+`(.+[-_/])?epp([-_/].+)?`, which `llm-d-epp` satisfies.
+
+`install-prometheus-grafana.sh` and `load-llm-d-dashboards.sh` require `helm`
+and `kubectl` and load each dashboard as a ConfigMap, so provision the dashboard
+JSON from files.
 
 For prefill/decode disaggregation outside Kubernetes, follow the
 [pd-disaggregation guide](../pd-disaggregation/README.md) for the EPP plugin
