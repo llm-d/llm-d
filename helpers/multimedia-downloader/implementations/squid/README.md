@@ -103,6 +103,8 @@ export PLATFORM=k8s   # or: openshift
 
 ### Standard HTTP Proxy
 
+The deployment runs the `ubuntu/squid:6.6-24.04_beta` image. The `_beta` suffix is the Canonical release channel of the image, not a Squid pre-release, and the `6.6-24.04` track publishes no `_stable` or `_candidate` channel.
+
 **Step 1: deploy**
 
 ```bash
@@ -140,6 +142,8 @@ To generate the secrets in the current context's namespace run:
 ```bash
 ./helpers/multimedia-downloader/implementations/squid/test/generate-ssl-certs.sh
 ```
+
+The script writes the CA certificate and private key to `squid-ssl-certs/` in the working directory, which `.gitignore` excludes. `--out-dir <dir>` selects a different directory; `.gitignore` does not cover a custom directory, so keep its contents out of commits.
 
 **Step 2: deploy**
 
