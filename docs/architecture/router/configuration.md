@@ -275,7 +275,10 @@ flowControl:
 - `noEndpointRequestTTL`: Queue-wait budget while the candidate pool has no endpoints (for example, scaled to zero or still starting), replacing `defaultRequestTTL` for as long as the pool is empty. A request that exhausts it is rejected with HTTP 503 (`rejected-no-endpoints`). If omitted, it follows `defaultRequestTTL`, and defaults to `60s` when neither is set. An explicit `"0s"` disables this bound while the pool is empty.
 - `enableEviction`: When `true`, already-dispatched **negative-priority** (`priority < 0`) requests can be evicted to reclaim capacity when higher-priority requests are blocked by pool saturation. Pacing and sizing self-configure from the selected saturation detector. Disabled by default. See [In-Flight Eviction](flow-control.md#in-flight-eviction) for the lifecycle and response mapping.
 - `defaultPriorityBand`: A template used to dynamically provision priority bands that are not explicitly configured in `priorityBands`.
+- `defaultNegativePriorityBand`: A template used instead of `defaultPriorityBand` for negative priority levels (`priority < 0`) that are not explicitly configured in `priorityBands`. If omitted, negative priorities use `defaultPriorityBand`. As in any band, a `maxBytes` or `maxRequests` of `0` is treated as unset and receives the default, not zero capacity.
 - `priorityBands`: A list of explicit configurations for specific priority levels.
+- `usageLimitPolicyPluginRef`: References a `UsageLimitPolicy` plugin instance in the `plugins` section, used for adaptive capacity management. If omitted, `static-usage-limit-policy` is used with a threshold of `1.0`, which applies no gating.
+- `bandSelectionPolicyPluginRef`: References a `BandSelectionPolicy` plugin instance in the `plugins` section that sets the order in which priority bands are offered a dispatch opportunity. If omitted, `strict-band-selection-policy` is used: bands are offered in order from highest to lowest priority, so a lower band dispatches only when no higher band can.
 
 #### Priority Band Fields
 
