@@ -16,10 +16,12 @@ sandboxes talk directly to the llm-d Router (`MODEL_BASE_URL`) with no proxy:
      (including worker-thread handoffs via `run_in_executor`), bridges
      `X-Session-Id` onto `X-Hermes-Session-Id` for Hermes's local session
      store when `X-Hermes-Session-Id` is absent, and attaches the captured
-     headers to outbound `httpx` requests to llm-d.
+     headers only to outbound `httpx` requests matching `MODEL_BASE_URL`'s
+     host and port (failing closed when `MODEL_BASE_URL` is unset).
   3. Defaults `chat_template_kwargs.enable_thinking = False` on outbound
-     `/chat/completions` payloads so reasoning-default models (`Qwen/Qwen3-32B`)
-     emit concise visible replies within per-turn `max_tokens` budgets.
+     `/chat/completions` payloads targeting `MODEL_BASE_URL` so reasoning-
+     default models (`Qwen/Qwen3-32B`) emit concise visible replies within
+     per-turn `max_tokens` budgets.
   4. When `AGENT_TURN_TRACE=1` (off by default), records empirically measured
      wall-clock latency, routing headers, finish reasons, and token usage for
      every non-warmup outbound LLM call in a turn (streaming SSE or JSON),
@@ -42,6 +44,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from typing import Any
 
 _WARMUP_MARKER = "agent-warmup"
@@ -133,6 +136,62 @@ def _format_target_host(url) -> str:
     return host
 
 
+def _normalize_host_port(
+    scheme: str, host: str | None, port: int | None
+) -> tuple[str, int | None] | None:
+    if not host:
+        return None
+    scheme_l = (scheme or "").lower()
+    if port is None:
+        if scheme_l == "http":
+            port = 80
+        elif scheme_l == "https":
+            port = 443
+    return (host.lower(), port)
+
+
+def _model_base_target() -> tuple[str, int | None] | None:
+    raw = (os.environ.get("MODEL_BASE_URL") or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    return _normalize_host_port(parsed.scheme, parsed.hostname, port)
+
+
+def _request_target(url) -> tuple[str, int | None] | None:
+    host = getattr(url, "host", None)
+    scheme = getattr(url, "scheme", None)
+    port = getattr(url, "port", None)
+    if host:
+        return _normalize_host_port(str(scheme or ""), str(host), port)
+    raw = str(getattr(url, "raw", url) or "")
+    if not raw:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        p_port = parsed.port
+    except ValueError:
+        return None
+    return _normalize_host_port(parsed.scheme, parsed.hostname, p_port)
+
+
+def _is_model_target(request) -> bool:
+    """Return True only when `request.url` matches `MODEL_BASE_URL`'s host and port.
+
+    Fails closed (returns False) when `MODEL_BASE_URL` is unset or unparseable so
+    session/tier headers, body rewrites, and tracing never leak to other hosts.
+    """
+    target = _model_base_target()
+    if target is None:
+        return False
+    req_target = _request_target(getattr(request, "url", None))
+    return req_target is not None and req_target == target
+
+
 def _extract_request_model(raw_body: bytes) -> str | None:
     if not raw_body:
         return None
@@ -177,7 +236,9 @@ def _extract_routed_endpoint(headers) -> str | None:
 
 
 def _apply_completion_payload(entry: dict[str, Any], parsed: dict[str, Any]) -> None:
-    if parsed.get("id"):
+    # Preserve the router's `x-request-id` response header when present; only
+    # fall back to the completion `id` from the JSON/SSE body when absent.
+    if not entry.get("request_id") and parsed.get("id"):
         entry["request_id"] = str(parsed["id"])
     if parsed.get("model"):
         entry["model"] = str(parsed["model"])
@@ -285,7 +346,11 @@ def _attach_trace_entry(
             "path": str(request.url.path),
             "model": req_model,
             "request_id": (headers.get("x-request-id") or "").strip() or None,
+            # `routed_endpoint` stays None unless the router emits an endpoint
+            # header (the guide's default router does not emit one).
             "routed_endpoint": _extract_routed_endpoint(headers),
+            # `x-envoy-upstream-service-time` may reflect Agent Substrate's
+            # egress proxy rather than only the llm-d Router.
             "envoy_upstream_ms": _parse_envoy_upstream_ms(headers),
             "finish_reason": None,
             "usage": None,
@@ -308,6 +373,14 @@ def _attach_trace_entry(
                         _apply_completion_payload(entry, parsed)
             except Exception:
                 pass
+        elif (
+            is_closed
+            and "text/event-stream" in content_type
+            and content_encoding in ("", "identity")
+        ):
+            tap = _SSETraceTap(entry, t0, parse_sse=True)
+            tap.feed(getattr(response, "content", b"") or b"")
+            tap.finish()
         elif not is_closed:
             parse_sse = (
                 "text/event-stream" in content_type
@@ -407,7 +480,11 @@ def _inject_sse_turn_trace(
     data: Any,
     state: _TurnTraceState | None,
 ) -> bytes | None:
-    """Return rewritten SSE bytes with `event: agent.turn.trace` before `[DONE]`, or None."""
+    """Return rewritten SSE bytes with `event: agent.turn.trace` before `[DONE]`, or None.
+
+    Assumes `data: [DONE]\\n\\n` (or `\\r\\n\\r\\n`) arrives intact in a single
+    `response.write(...)` call, as emitted by pinned Hermes `5ffbea8`.
+    """
     if state is None or state.sse_emitted:
         return None
     if not isinstance(data, (bytes, bytearray, memoryview)):
@@ -658,6 +735,9 @@ def _make_warmup_response(httpx_mod, request, raw_body: bytes = b""):
 def _prepare_or_short_circuit(httpx_mod, request, raw_body: bytes):
     """`raw_body` is the request body the caller already read: `request.read()`
     on the sync path, `await request.aread()` on the async path."""
+    if not _is_model_target(request):
+        return request, None
+
     turn_headers = _TURN_HEADERS.get()
     existing_headers = {str(hk).lower() for hk in request.headers}
     for k, v in turn_headers.items():
@@ -705,6 +785,9 @@ def _install_httpx_hook() -> None:
 
     @functools.wraps(orig_send)
     def _wrapped_send(self, request, *args, **kwargs):
+        if not _is_model_target(request):
+            return orig_send(self, request, *args, **kwargs)
+
         raw_body = request.read() if request.method == "POST" else b""
         request, warmup_resp = _prepare_or_short_circuit(httpx, request, raw_body)
         if warmup_resp is not None:
@@ -738,6 +821,9 @@ def _install_httpx_hook() -> None:
 
     @functools.wraps(orig_async_send)
     async def _wrapped_async_send(self, request, *args, **kwargs):
+        if not _is_model_target(request):
+            return await orig_async_send(self, request, *args, **kwargs)
+
         # An async caller may pass an AsyncByteStream, which the synchronous
         # request.read() refuses to read.
         raw_body = await request.aread() if request.method == "POST" else b""
