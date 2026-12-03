@@ -51,7 +51,8 @@ for dashboard_file in "${DASHBOARDS_DIR}"/*.json; do
 
     log_info "Loading dashboard: ${dashboard_name}"
 
-    # Create ConfigMap with dashboard JSON
+    # Create ConfigMap with dashboard JSON. Server-side apply keeps the dashboard
+    # out of the last-applied-configuration annotation, which is limited to 256 KiB.
     kubectl create configmap "${configmap_name}" \
         --from-file="${dashboard_name}.json=${dashboard_file}" \
         --namespace="${NAMESPACE}" \
@@ -59,7 +60,7 @@ for dashboard_file in "${DASHBOARDS_DIR}"/*.json; do
     kubectl label -f - \
         grafana_dashboard=1 \
         --local --dry-run=client -o yaml | \
-    kubectl apply -f -
+    kubectl apply --server-side --force-conflicts -f -
 
     if [ $? -eq 0 ]; then
         log_success "Dashboard ${dashboard_name} loaded"
