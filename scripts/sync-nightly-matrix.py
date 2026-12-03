@@ -30,9 +30,7 @@ def badge(accelerator: str, filename: str, badge_name: str, engine: str, connect
 
 
 def generate_table(workflows: dict) -> str:
-    header = "| Guide | " + " | ".join(mc.PROVIDER_LABELS[p] for p in mc.PROVIDERS) + " |"
-    separator = "|-------|" + "|".join("-----" for _ in mc.PROVIDERS) + "|"
-    lines = [header, separator]
+    lines = mc.table_header_lines()
 
     for display_name, guide_path, guide_slugs, connector_filter in mc.GUIDES:
         cells = [f"[{display_name}]({guide_path})"]
@@ -46,7 +44,7 @@ def generate_table(workflows: dict) -> str:
             ]
             cells.append(" ".join(badges))
 
-        lines.append("| " + " | ".join(cells) + " |")
+        lines.append(mc.format_table_row(cells))
 
     return "\n".join(lines)
 

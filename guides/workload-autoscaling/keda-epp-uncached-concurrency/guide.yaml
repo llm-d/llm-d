@@ -1,0 +1,93 @@
+name: keda-epp-uncached-concurrency
+
+env:
+  static:
+    BRANCH: main
+    REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
+
+    # Namespace of the pd-disaggregation deployment this guide autoscales.
+    NAMESPACE: llm-d-pd-disaggregation
+    MONITORING_NAMESPACE: llm-d-monitoring
+
+    # Target platform. `existing` = generic Kubernetes with the bundled
+    # kube-prometheus-stack (the `k8s` overlay). `ocp` = OpenShift with Thanos
+    # Querier (the `ocp` overlay, which reuses recipes/autoscaling/metrics-reader).
+    # Rendered as an annotation only — it does not gate execution.
+    ENV: {default: existing, values: [existing, ocp]}
+
+    OVERLAY_ROOT: ${REPO_ROOT}/guides/workload-autoscaling/keda-epp-uncached-concurrency/pd-disaggregation
+
+  source: ["${REPO_ROOT}/guides/env.sh"]
+
+deploy:
+  # Hand both DisaggregatedSet roles' replica counts to KEDA. External scaling
+  # requires a single slice; the ScaledObjects then target the auto-created
+  # pd-disagg-vllm-prefill and pd-disagg-vllm-decode DisaggregatedSetRoleScalers.
+  external_scaling:
+    - run: |
+        kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
+          | jq '.spec.slices = 1 | .spec.roles |= map(.scaling = {"mode": "External"})' \
+          | kubectl replace -f -
+
+  # Generic Kubernetes only: KEDA needs a bearer token + CA to reach the bundled
+  # kube-prometheus-stack over HTTPS. Extract them from the Prometheus
+  # ServiceAccount's token Secret and create the prometheus-token Secret in the
+  # workload namespace. On OpenShift the ocp overlay provisions its own SA token,
+  # so this step is skipped.
+  prometheus_auth:
+    - when: {ENV: [existing]}
+      run: |
+        SERVICEACCOUNT_SECRET=$(kubectl get serviceaccount prometheus -n ${MONITORING_NAMESPACE} -o jsonpath='{.secrets[0].name}')
+        TOKEN=$(kubectl get secret ${SERVICEACCOUNT_SECRET} -n ${MONITORING_NAMESPACE} -o jsonpath='{.data.token}' | base64 -d)
+        CA_CRT=$(kubectl get secret ${SERVICEACCOUNT_SECRET} -n ${MONITORING_NAMESPACE} -o jsonpath='{.data.ca\.crt}' | base64 -d)
+        kubectl create secret generic prometheus-token \
+          --from-literal=token="${TOKEN}" \
+          --from-literal=ca.crt="${CA_CRT}" \
+          --dry-run=client -o yaml | kubectl apply -f - -n ${NAMESPACE}
+
+  # Apply the two ScaledObjects and the TriggerAuthentication for the platform.
+  # Generic Kubernetes (bundled kube-prometheus-stack):
+  apply_k8s:
+    - when: {ENV: [existing]}
+      run: kubectl apply -k ${OVERLAY_ROOT}/k8s -n ${NAMESPACE}
+  # OpenShift (Thanos Querier + the shared recipes/autoscaling/metrics-reader auth):
+  apply_ocp:
+    - when: {ENV: [ocp]}
+      run: kubectl apply -k ${OVERLAY_ROOT}/ocp -n ${NAMESPACE}
+
+verify:
+  tests:
+    # ScaledObject Ready=True confirms the scaler config is valid; KEDA then creates
+    # its own HPA, one per role. Do not apply a separate hpa.yaml.
+    scaledobject_hpa:
+      - run: |
+          kubectl get scaledobject -n ${NAMESPACE}
+          kubectl wait --for=condition=Ready scaledobject --all -n ${NAMESPACE} --timeout=120s
+          kubectl get hpa -n ${NAMESPACE}
+
+    # A Ready ScaledObject only means the CONFIG parses. Both ScaledObjects
+    # define `fallback`, so a trigger that keeps failing does not show as
+    # <unknown>: KEDA sets the Fallback condition to True and serves a value that
+    # holds the current replicas. Fallback=False plus ScalingActive=True
+    # (ValidMetricFound) is the check that every trigger query resolves.
+    # Deliberately no `grep`: every command always produces output.
+    trigger_metrics:
+      - run: |
+          kubectl get scaledobject -n ${NAMESPACE} -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .status.conditions[?(@.type=="Fallback")]}{.status}{" "}{.reason}{end}{"\n"}{end}'
+          kubectl get hpa -n ${NAMESPACE} -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .status.conditions[?(@.type=="ScalingActive")]}{.status}{" "}{.reason}{end}{"\n"}{end}'
+          kubectl get hpa -n ${NAMESPACE}
+
+cleanup:
+  # Deleting a ScaledObject also removes its KEDA-managed HPA. It does not delete
+  # the DisaggregatedSet or reset its roles' replica counts.
+  - when: {ENV: [existing]}
+    run: kubectl delete -k ${OVERLAY_ROOT}/k8s -n ${NAMESPACE} --ignore-not-found=true
+  - when: {ENV: [ocp]}
+    run: kubectl delete -k ${OVERLAY_ROOT}/ocp -n ${NAMESPACE} --ignore-not-found=true
+  - when: {ENV: [existing]}
+    run: kubectl delete secret prometheus-token -n ${NAMESPACE} --ignore-not-found=true
+  # Return both roles to the default Static scaling mode.
+  - run: |
+      kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
+        | jq '.spec.roles |= map(del(.scaling))' \
+        | kubectl replace -f -

@@ -252,7 +252,7 @@ MARKER_PAIR = re.compile(
 ANY_START = re.compile(r"<!--\s*guide:(\S+)\s+start\s*-->")
 ANY_END = re.compile(r"<!--\s*guide:(\S+)\s+end\s*-->")
 
-BASH_FENCE = re.compile(r"```bash\n.*?\n```", re.DOTALL)
+BASH_FENCE = re.compile(r"```bash\n(?:.*?\n)??```", re.DOTALL)
 CICD_SKIP_MARKER = re.compile(r"<!--\s*llm-d-cicd:skip\s+(?:start|end)\s*-->")
 CICD_SKIP_START = "<!-- llm-d-cicd:skip start -->"
 CICD_SKIP_END = "<!-- llm-d-cicd:skip end -->"
@@ -305,7 +305,14 @@ def _line_of(text: str, offset: int) -> int:
 # --------------------------------------------------------------------------
 
 TOP_REQUIRED = {"name", "env", "deploy"}
-TOP_OPTIONAL = {"_lists", "prerequisites", "verify", "benchmark", "cleanup", "support"}
+TOP_OPTIONAL = {
+    "_lists", "prerequisites", "verify", "benchmark", "cleanup", "support", "requirements",
+}
+# `requirements:` declares what a guide needs before it is deployed. Only the
+# container shape is checked here; each sub-key's contents belong to the tool
+# that reads it (cluster: the preflight check proposed in #2639, modelServer:
+# the capability contract proposed in #2636).
+REQUIREMENTS_KEYS = {"cluster", "modelServer"}
 STEP_KEYS = {"run", "when", "skip_in"}
 ENV_KEYS = {"static", "source", "derive"}
 ENV_VAR_KEYS = {"default", "values", "sensitive", "comment"}
@@ -396,10 +403,18 @@ def _check_step_list(node: Any, path: str, declared: set[str], f: Findings) -> N
     )
 
 
+def _yaml_str(value: Any) -> str:
+    """``value`` as YAML spells it. ``str(True)`` is ``"True"``, which no
+    ``--var`` override or quoted default ever is."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
 def _in_values(value: Any, allowed: list) -> bool:
     """Membership against a declared ``values:`` list, compared as strings —
     YAML may parse entries (or the candidate) as ints or booleans."""
-    return str(value) in [str(v) for v in allowed]
+    return _yaml_str(value) in [_yaml_str(v) for v in allowed]
 
 
 def _check_env(env: Any, f: Findings) -> set[str]:
@@ -535,13 +550,24 @@ def _check_benchmark(node: Any, modes: list[str], declared: set[str], f: Finding
         _check_step_list(node["execute"], "benchmark.execute", declared, f)
 
 
+def _check_requirements(node: Any, f: Findings) -> None:
+    if not isinstance(node, dict):
+        f.error("requirements: must be a map")
+        return
+    for k, v in node.items():
+        if k not in REQUIREMENTS_KEYS:
+            f.error(f"requirements: unknown key {k!r} (allowed: {sorted(REQUIREMENTS_KEYS)})")
+        elif not isinstance(v, dict):
+            f.error(f"requirements.{k}: must be a map")
+
+
 def _declared_values(guide: Any, var: str) -> list[str]:
     """The ``values:`` vocabulary of an ``env.static`` variable, as strings."""
     env = guide.get("env") if isinstance(guide, dict) else None
     static = env.get("static") if isinstance(env, dict) else None
     spec = static.get(var) if isinstance(static, dict) else None
     if isinstance(spec, dict) and isinstance(spec.get("values"), list):
-        return [str(v) for v in spec["values"]]
+        return [_yaml_str(v) for v in spec["values"]]
     return []
 
 
@@ -550,7 +576,7 @@ def _declared_default(guide: Any, var: str) -> str | None:
     static = env.get("static") if isinstance(env, dict) else None
     spec = static.get(var) if isinstance(static, dict) else None
     if isinstance(spec, dict) and "default" in spec:
-        return str(spec["default"])
+        return _yaml_str(spec["default"])
     return None
 
 
@@ -783,11 +809,15 @@ def _check_support(guide: dict, f: Findings) -> None:
                     f.error(f"{path}: when: targets engine(s) supported on no accelerator: {', '.join(bad)}")
 
 
+# The value is a bare literal, or the fallback of an `inputs.x || 'literal'`
+# expression where that input is declared. Both spellings appear. Horizontal
+# whitespace only, so neither can match past the end of the line into a nested
+# input declaration.
 _WORKFLOW_ACCEL = re.compile(
-    r"accelerator_type:\s*\$\{\{\s*inputs\.accelerator_type\s*\|\|\s*'([^']+)'\s*\}\}"
+    r"accelerator_type:[ \t]*(?:\$\{\{[ \t]*inputs\.accelerator_type[ \t]*\|\|[ \t]*)?'([^']+)'"
 )
 _WORKFLOW_BACKEND = re.compile(
-    r"backend_type:\s*\$\{\{\s*inputs\.backend_type\s*\|\|\s*'([^']+)'\s*\}\}"
+    r"backend_type:[ \t]*(?:\$\{\{[ \t]*inputs\.backend_type[ \t]*\|\|[ \t]*)?'([^']+)'"
 )
 
 
@@ -980,8 +1010,28 @@ def check_yaml(guide: Any) -> Findings:
         _check_step_list(guide["cleanup"], "cleanup", declared, f)
     if "support" in guide:
         _check_support(guide, f)
+    if "requirements" in guide:
+        _check_requirements(guide["requirements"], f)
+    _check_when_values(guide, f)
 
     return f
+
+
+def _check_when_values(guide: dict, f: Findings) -> None:
+    """A `when:` value outside its variable's declared `values:` never matches a
+    value --var accepts, so every emit would silently drop the step."""
+    for section in STEP_SECTIONS:
+        for path, step in _iter_steps(guide.get(section), section):
+            when = step.get("when")
+            if not isinstance(when, dict):
+                continue
+            for var, allowed in when.items():
+                vocab = _declared_values(guide, var)
+                if not vocab or not isinstance(allowed, list):
+                    continue
+                bad = [v for v in allowed if not _in_values(v, vocab)]
+                if bad:
+                    f.error(f"{path}: 'when:.{var}' value(s) {bad} not in declared values {vocab}")
 
 
 # --------------------------------------------------------------------------
@@ -1064,9 +1114,10 @@ def check_md(text: str, guide: Any = None) -> Findings:
 
     Without ``guide``, checks everything intrinsic to the markdown: marker
     pairing and body well-formedness. Pass ``guide`` to additionally resolve
-    every ``guide:<path>`` against the YAML — the one check that cannot be made
-    from the markdown alone. Callers that skip it should say so; see
-    ``resolves_paths``.
+    and render every ``guide:<path>`` against the YAML — the one check that
+    cannot be made from the markdown alone. Rendering catches a path that
+    resolves to a node ``render`` cannot fill (e.g. ``guide:name``). Callers
+    that skip it should say so; see ``resolves_paths``.
     """
     f = check_markers(text)
     if not f.ok():
@@ -1078,9 +1129,10 @@ def check_md(text: str, guide: Any = None) -> Findings:
         path = m.group("path")
         line = _line_of(text, m.start())
         if guide is not None:
-            found, _value, msg = resolve_path(guide, path)
-            if not found:
-                f.error(f"guide:{path} — {msg}", source="md", line=line)
+            try:
+                render_path(guide, path)
+            except GuideError as exc:
+                f.error(f"guide:{path} — {exc}", source="md", line=line)
         if path in MARKDOWN_PATHS:
             continue
         if not _is_valid_body(m.group("body")):
@@ -1123,10 +1175,10 @@ def _env_static_lines(node: Any) -> list[tuple[str, bool, str]]:
                     )
                 out.append((var, True, f"export {var}={spec['default']}"))
             elif "default" in spec:
-                line = f"export {var}={spec['default']}"
+                line = f"export {var}={_yaml_str(spec['default'])}"
                 notes = []
                 if spec.get("values"):
-                    notes.append("options: " + ", ".join(str(v) for v in spec["values"]))
+                    notes.append("options: " + ", ".join(_yaml_str(v) for v in spec["values"]))
                 if spec.get("comment"):
                     notes.append(str(spec["comment"]))
                 if notes:
@@ -1191,7 +1243,7 @@ def _format_filters(step: dict) -> str:
     if not when:
         return ""
     clauses = [
-        f"{var}={' or '.join(str(v) for v in allowed)}" for var, allowed in when.items()
+        f"{var}={' or '.join(_yaml_str(v) for v in allowed)}" for var, allowed in when.items()
     ]
     return "# only when " + " and ".join(clauses) + ":"
 
@@ -1269,7 +1321,7 @@ def _variant_label(when: dict, guide: dict) -> str:
 
 def _data_when(when: dict) -> str:
     return ";".join(
-        f"{var}={','.join(str(v) for v in when[var])}" for var in VARIANT_VARS if var in when
+        f"{var}={','.join(_yaml_str(v) for v in when[var])}" for var in VARIANT_VARS if var in when
     )
 
 
@@ -1565,7 +1617,8 @@ def emit_script(
         if isinstance(spec, dict) and spec.get("values"):
             if not _in_values(value, spec["values"]):
                 raise GuideError(
-                    f"--var {var}={value!r} not in declared values {spec['values']}"
+                    f"--var {var}={value!r} not in declared values "
+                    f"{[_yaml_str(v) for v in spec['values']]}"
                 )
     resolved = _resolved_env_values(env, overrides)
 

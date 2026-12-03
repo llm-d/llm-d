@@ -27,14 +27,13 @@ jobs:
         uses: docker/login-action@v4
         with:
           registry: ${{ env.PRODUCTION_REGISTRY }}
-          username: ${{ secrets.GHCR_USER }}
-          password: ${{ secrets.GHCR_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Verify all expected images
         run: |
           TAG="${{ inputs.tag }}"
           IMAGES=(
-            "${{ env.PRODUCTION_REGISTRY }}/llm-d/llm-d-cpu:${TAG}"
             "${{ env.PRODUCTION_REGISTRY }}/llm-d/llm-d-xpu:${TAG}"
             "${{ env.PRODUCTION_REGISTRY }}/llm-d/llm-d-sglang-xpu:${TAG}"
           )

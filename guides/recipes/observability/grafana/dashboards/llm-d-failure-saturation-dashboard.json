@@ -132,7 +132,8 @@
           "instant": false,
           "legendFormat": "Error Rate",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "exemplar": true
         }
       ],
       "title": "Overall Error Rate",
@@ -230,7 +231,8 @@
           "instant": false,
           "legendFormat": "{{model_name}}",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "exemplar": true
         }
       ],
       "title": "Per-Model Error Rate",
@@ -732,9 +734,9 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "avg_over_time(up{job=\"gaie-optimized-baseline-epp\",namespace=~\"$namespace\"}[5m])",
+          "expr": "avg_over_time(up{job=~\"${epp_job:raw}\",namespace=~\"$namespace\"}[5m])",
           "instant": false,
-          "legendFormat": "Scheduler",
+          "legendFormat": "{{job}} / {{instance}}",
           "range": true,
           "refId": "A"
         }
@@ -932,7 +934,8 @@
           "instant": false,
           "legendFormat": "P99",
           "range": true,
-          "refId": "A"
+          "refId": "A",
+          "exemplar": true
         }
       ],
       "title": "EPP E2E Latency P99",
@@ -1100,6 +1103,18 @@
         "refresh": 2,
         "regex": "",
         "type": "query"
+      },
+      {
+        "current": {
+          "text": "(.+[-_/])?epp([-_/].+)?",
+          "value": "(.+[-_/])?epp([-_/].+)?"
+        },
+        "description": "Prometheus job label regex used by the Scheduler Health panel",
+        "label": "EPP scrape job",
+        "name": "epp_job",
+        "options": [],
+        "query": "(.+[-_/])?epp([-_/].+)?",
+        "type": "textbox"
       }
     ]
   },

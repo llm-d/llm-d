@@ -9,7 +9,7 @@ Location:
 ## What It Checks
 
 | Check | Endpoint | Purpose |
-|-------|----------|---------|
+| --- | --- | --- |
 | (Optional) Liveness | `GET /health` | If exposed by your gateway; can be required via `--require-health` |
 | Readiness | `GET /v1/models` | Confirms OpenAI-compatible API is reachable; can auto-discover model when `jq` is available |
 | Inference | `POST /v1/completions` and/or `POST /v1/chat/completions` | End-to-end inference works; measures latency (auto-fallback supported) |
@@ -43,7 +43,7 @@ Location:
 ## Options
 
 | Flag | Env Var | Default | Description |
-|------|---------|---------|-------------|
+| --- | --- | --- | --- |
 | `-e, --endpoint` | `ENDPOINT` | `http://localhost:8000` | Base URL of the inference endpoint |
 | `-m, --model` | `MODEL_ID` | *(auto-discovered with jq)* | Model ID to query |
 | `-t, --timeout` | `TIMEOUT` | `30` | HTTP request timeout in seconds |
@@ -58,26 +58,31 @@ Location:
 
 This uses `alpine` and installs dependencies at runtime (simple and reproducible):
 
+Run these commands from the repository root. The local script is sent to the pod
+over standard input; the pod does not need a copy of the repository.
+
 ```bash
-kubectl run llm-d-healthcheck --rm -i --restart=Never \
+kubectl run llm-d-healthcheck --rm -i --quiet --restart=Never \
   --namespace llm-d \
   --image=alpine:3.20 \
-  -- sh -lc '
+  --command -- sh -c '
     apk add --no-cache bash curl jq >/dev/null &&
-    bash -lc "$(cat docs/operations/validation/smoke-test/healthcheck.sh)" -- -e http://llm-d-gateway:80 -o json
-  '
+    exec bash -s -- "$@"
+  ' -- -e http://llm-d-gateway:80 -o json \
+  < docs/operations/validation/smoke-test/healthcheck.sh
 ```
 
 If you prefer **no jq**, drop it and provide `-m` explicitly:
 
 ```bash
-kubectl run llm-d-healthcheck --rm -i --restart=Never \
+kubectl run llm-d-healthcheck --rm -i --quiet --restart=Never \
   --namespace llm-d \
   --image=alpine:3.20 \
-  -- sh -lc '
+  --command -- sh -c '
     apk add --no-cache bash curl >/dev/null &&
-    bash -lc "$(cat docs/operations/validation/smoke-test/healthcheck.sh)" -- -e http://llm-d-gateway:80 -m meta-llama/Llama-3-8B
-  '
+    exec bash -s -- "$@"
+  ' -- -e http://llm-d-gateway:80 -m meta-llama/Llama-3-8B \
+  < docs/operations/validation/smoke-test/healthcheck.sh
 ```
 
 ### ConfigMap + Job (recommended)
@@ -121,7 +126,7 @@ spec:
 
 ### Text (default)
 
-```
+```text
 ╔══════════════════════════════════════════╗
 ║         llm-d Health Check Report        ║
 ╠══════════════════════════════════════════╣

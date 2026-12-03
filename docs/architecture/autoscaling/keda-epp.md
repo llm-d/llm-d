@@ -8,8 +8,7 @@ external metrics. This approach is well-suited for homogeneous deployments where
 each target model-server pool can be isolated by metrics and scaled
 independently.
 
-This is the recommended autoscaling path in llm-d. The
-[WVA path](./wva.md) is deprecated.
+This is the recommended autoscaling path in llm-d.
 
 ## Functionality
 
@@ -73,11 +72,12 @@ The pipeline above is signal-agnostic: what changes between the deployable
 paths is which EPP metrics the triggers read and how thresholds are derived.
 
 | Signal | EPP metrics | Threshold is | Guide |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **In-flight load** (default) | `llm_d_epp_inflight_requests` | An absolute per-replica target (concurrency), tuned per deployment; no Flow Control required | [keda-epp (inflight signal)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Queue depth** | `llm_d_epp_flow_control_queue_size`, `llm_d_epp_request_running` | An absolute per-replica target, tuned per deployment | [keda-epp (queue signal)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Pool saturation** | `llm_d_epp_flow_control_pool_saturation`, `llm_d_epp_request_running` | A normalized ratio (0.0–1.0+), more portable across hardware | [keda-epp (saturation signal)](../../../guides/workload-autoscaling/keda-epp/README.md#choose-your-path) |
 | **Token backlog** | `llm_d_epp_inflight_tokens`, per-pod KV cache occupancy | Seconds of prefill queue wait, derived from a share of the TTFT SLO and a calibrated `peakPrefillThroughput` | [keda-epp-token-aware](../../../guides/workload-autoscaling/keda-epp-token-aware/README.md) |
+| **Uncached concurrency** (P/D only) | `llm_d_epp_prefix_prompt_tokens`, `llm_d_epp_request_total`, vLLM prompt-token, concurrency, KV cache and ITL series | Prefill: offered uncached prompt tokens/s per calibrated pod capacity; decode: requests in progress per pod, with offered-demand, KV and ITL guards | [keda-epp-uncached-concurrency](../../../guides/workload-autoscaling/keda-epp-uncached-concurrency/README.md) |
 | **Estimated latency** | EPP predicted/actual TTFT and TPOT histograms | Latency ÷ SLO, with a hysteresis band | [slo-aware](../../../guides/workload-autoscaling/slo-aware/README.md) |
 
 Queue depth and pool saturation are lagging-to-leading counts of unmet demand.
@@ -94,15 +94,21 @@ and active concurrency are both represented. The queue-based path is the
 canonical example:
 
 | Metric | Signal | KEDA metric type | Interpretation |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | EPP Flow Control queue size | Unfulfilled demand | `AverageValue` | Target aggregate queued requests per model server replica |
 | Running requests | Active concurrency | `AverageValue` | Target in-flight requests per model server replica |
+| Pool saturation ratio | Maximum endpoint saturation in the pool | `Value` | Compare the pool-wide ratio directly to the target; it is not divided by replicas |
 
 Each `AverageValue` threshold is a per-replica target. For each metric, the HPA
 calculates a desired count from the aggregate value and target; roughly, the
 aggregate must exceed `threshold × current replicas` to scale beyond the
-current count. When all configured metrics are available, Kubernetes uses the
-largest desired replica count.
+current count. A `Value` target compares the metric directly with the target
+and proposes approximately `ceil(current replicas × current metric / target)`
+before replica bounds and scaling behavior are applied.
+For the saturation overlay, the query takes the maximum endpoint ratio in the
+pool, so `0.7` is a pool-wide threshold, not a per-replica allowance. When all
+configured metrics are available, Kubernetes uses the largest desired replica
+count.
 
 The SLO-aware path is the exception: it collapses its triggers into a single
 `scalingModifiers` formula whose output *is* the desired replica count, against
@@ -113,6 +119,9 @@ arithmetically rather than raced against each other.
 per-replica load you are willing to carry before adding capacity: lower it to
 react earlier and hold more headroom (more replicas, higher cost), raise it to
 pack each replica harder before scaling (fewer replicas, more queueing risk).
+For a `Value` trigger, tune the aggregate metric target directly: a lower
+pool-saturation ratio adds capacity earlier, while a higher ratio allows the
+pool to run more saturated before scaling.
 The replica bounds frame that range: `minReplicaCount` is the warm floor that
 keeps a keep-warm replica up and damps flap, and `maxReplicaCount` is the
 ceiling the HPA silently caps at, so set it high enough to absorb peak demand.

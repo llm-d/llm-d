@@ -420,6 +420,32 @@ def test_support_marker_renders_into_readme():
     assert "| NVIDIA GPU |" in g.render()
 
 
+def test_empty_bash_fence_between_markers_is_filled():
+    # The form guides/templates/README.md tells authors to write: an empty
+    # fence that the renderer fills.
+    md = (
+        "# T\n\n<!-- guide:deploy.modelserver start -->\n```bash\n```\n"
+        "<!-- guide:deploy.modelserver end -->\n"
+    )
+    g = guide.Guide.from_text(yaml.safe_dump(_guide(), sort_keys=False), md)
+    assert g.check().ok(), _errors(g.check())
+    rendered = g.render()
+    assert "```bash\n```" not in rendered
+    assert "echo common" in rendered
+
+
+def test_empty_bash_fence_followed_by_skip_wrapped_fence():
+    # The optional fence body must be lazy: with an empty fence followed by a
+    # second, CI-skip-wrapped fence, a greedy match runs from the first fence
+    # into the second and leaves "bash\n..." behind as an invalid body.
+    body = (
+        "```bash\n```\n"
+        "<!-- llm-d-cicd:skip start -->\n```bash\necho skipped\n```\n"
+        "<!-- llm-d-cicd:skip end -->\n"
+    )
+    assert guide._is_valid_body(body)
+
+
 # --------------------------------------------------------------------------
 # set-branch
 # --------------------------------------------------------------------------
@@ -577,27 +603,36 @@ def test_omni_serving_matrix_matches_repo():
     g = guide.Guide.load(REPO_ROOT / "guides" / "omni-serving")
     assert g.check().ok(), _errors(g.check())
     # Every TASK resolves to an overlay per engine that serves it and per
-    # INFRA_PROVIDER (modelserver/gpu/<engine>/<TASK>/<provider>/), and to the
+    # INFRA_PROVIDER (modelserver/<accelerator>/<engine>/<TASK>/<provider>/), and to the
     # router/<TASK>.values.yaml its deploy.router_values step exports.
     root = REPO_ROOT / "guides" / "omni-serving"
     tasks = {
-        "vllmomni": ("omni", "text-to-image", "image-to-image", "text-to-speech"),
-        "sglang": ("text-to-image", "image-to-image"),
+        "gpu": {
+            "vllmomni": ("omni", "text-to-image", "image-to-image", "text-to-speech"),
+            "sglang": ("text-to-image", "image-to-image"),
+        },
+        "xpu": {
+            "vllmomni": ("text-to-video",),
+            "sglang": ("text-to-image", "image-to-image"),
+        },
     }
+    providers = {"gpu": ("base", "gke"), "xpu": ("base",)}
     overlays = [
-        root / "modelserver" / "gpu" / e / t / p
-        for e, ts in tasks.items()
-        for t in ts
-        for p in ("base", "gke")
+        root / "modelserver" / accelerator / engine / task / provider
+        for accelerator, engines in tasks.items()
+        for engine, engine_tasks in engines.items()
+        for task in engine_tasks
+        for provider in providers[accelerator]
     ]
     missing = [str(o) for o in overlays if not (o / "kustomization.yaml").is_file()]
+    task_values = ("omni", "text-to-image", "image-to-image", "text-to-speech", "text-to-video")
     missing += [
-        str(root / "router" / f"{t}.values.yaml")
-        for t in tasks["vllmomni"]
-        if not (root / "router" / f"{t}.values.yaml").is_file()
+        str(root / "router" / f"{task}.values.yaml")
+        for task in task_values
+        if not (root / "router" / f"{task}.values.yaml").is_file()
     ]
     assert not missing, missing
-    assert g.data["env"]["static"]["TASK"]["values"] == list(tasks["vllmomni"])
+    assert g.data["env"]["static"]["TASK"]["values"] == list(task_values)
 
 
 def test_wide_ep_matrix_matches_repo():

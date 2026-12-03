@@ -8,6 +8,14 @@ For this quickstart, we will use the **Standalone Mode** deployment, which is th
 
 - Installed proper client tools (kubectl, helm).
 
+- Ensure your cluster has enough accelerators for the default configuration: **4 NVIDIA GPUs in total** (2 replicas × `--tensor-parallel-size=2`), with each replica's 2 GPUs on the same node. Each replica also requests 8 CPU and 96Gi of memory. The reference hardware is H100 80 GB. Check what your nodes expose:
+
+  ```bash
+  kubectl get nodes -o custom-columns='NAME:.metadata.name,GPUs:.status.allocatable.nvidia\.com/gpu'
+  ```
+
+  To run a smaller NVIDIA deployment, [size the NVIDIA vLLM deployment](../../guides/optimized-baseline/README.md#size-the-nvidia-vllm-deployment) before deploying. Reduce the replica count and, if you reduce tensor parallelism, update the pod's GPU request and limit to match. For non-NVIDIA hardware, see [Supported Accelerators and Model Servers](../../guides/optimized-baseline/README.md#supported-accelerators-and-model-servers) and the [accelerator support list](./accelerators.md).
+
 - Checkout llm-d repo:
 
   ```bash
@@ -71,7 +79,7 @@ kubectl apply -n ${NAMESPACE} -k guides/optimized-baseline/modelserver/gpu/vllm/
 ```
 
 > [!TIP]
-> If you are using different hardware (AMD, Intel, TPU, or CPU), you can find alternative configurations in the `guides/optimized-baseline/modelserver/` directory. Some of these serve a different model (for example, `meta-llama/Llama-3.2-3B-Instruct` on CPU); use the model listed under [Supported Accelerators and Model Servers](../../guides/optimized-baseline/README.md#supported-accelerators-and-model-servers) in the test request below.
+> If you are using different hardware (AMD, Intel, TPU, or CPU), you can find alternative configurations in the `guides/optimized-baseline/modelserver/` directory. Some of these serve a different model (for example, `Qwen/Qwen3-1.7B` on CPU); use the model listed under [Supported Accelerators and Model Servers](../../guides/optimized-baseline/README.md#supported-accelerators-and-model-servers) in the test request below.
 
 Wait for all model server pods to be running and ready before proceeding:
 
@@ -81,6 +89,8 @@ bash ${REPO_ROOT}/guides/scripts/wait-for-pods-ready.sh -l llm-d.ai/guide=optimi
 
 > [!NOTE]
 > Model server pods may take several minutes to start as they need to download the model weights.
+
+If a model server pod stays in `Pending`, run `kubectl describe pod -l llm-d.ai/guide=optimized-baseline -n ${NAMESPACE}` and check the events. `Insufficient nvidia.com/gpu` means the pod's GPU request exceeds the available GPUs on its eligible nodes.
 
 ## Verification
 
@@ -98,13 +108,13 @@ Open a temporary interactive shell inside the cluster to send a request:
 
 ```bash
 kubectl run curl-debug --rm -it \
-    --image=cfmanteiga/alpine-bash-curl-jq \
+    --image=${CURL_TEST_IMAGE} \
     --namespace="$NAMESPACE" \
     --env="IP=$IP" \
     -- /bin/bash
 ```
 
-Inside the shell, send a completion request:
+Inside the shell, send a completion request. Set `model` to the name served by your deployment. The example uses the default NVIDIA model.
 
 ```bash
 curl -X POST http://${IP}/v1/completions \
