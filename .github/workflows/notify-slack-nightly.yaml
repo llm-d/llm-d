@@ -46,6 +46,8 @@ on:
       - "Nightly - Flow Control E2E (AMD ROCm)"
       - "Nightly - Flow Control E2E (GKE GPU)"
       - "Nightly - Multimodal Serving Aggregation E2E (AMD ROCM)"
+      - "Nightly - Multimodal Serving E/P/D E2E (AMD ROCM MORI-IO)"
+      - "Nightly - Multimodal Serving E/PD E2E (AMD ROCM MORI-IO)"
       - "Nightly - Optimized Baseline E2E (AMD ROCM ATOM)"
       - "Nightly - Optimized Baseline E2E (AMD ROCM SGLang)"
       - "Nightly - Optimized Baseline E2E (AMD ROCM)"
