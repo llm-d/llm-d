@@ -8,8 +8,7 @@ external metrics. This approach is well-suited for homogeneous deployments where
 each target model-server pool can be isolated by metrics and scaled
 independently.
 
-This is the recommended autoscaling path in llm-d. The
-[WVA path](./wva.md) is deprecated.
+This is the recommended autoscaling path in llm-d.
 
 ## Functionality
 
@@ -78,6 +77,7 @@ paths is which EPP metrics the triggers read and how thresholds are derived.
 | **Queue depth** | `llm_d_epp_flow_control_queue_size`, `llm_d_epp_request_running` | An absolute per-replica target, tuned per deployment | [keda-epp (queue signal)](../../../guides/workload-autoscaling/keda-epp/README.md) |
 | **Pool saturation** | `llm_d_epp_flow_control_pool_saturation`, `llm_d_epp_request_running` | A normalized ratio (0.0–1.0+), more portable across hardware | [keda-epp (saturation signal)](../../../guides/workload-autoscaling/keda-epp/README.md#choose-your-path) |
 | **Token backlog** | `llm_d_epp_inflight_tokens`, per-pod KV cache occupancy | Seconds of prefill queue wait, derived from a share of the TTFT SLO and a calibrated `peakPrefillThroughput` | [keda-epp-token-aware](../../../guides/workload-autoscaling/keda-epp-token-aware/README.md) |
+| **Uncached concurrency** (P/D only) | `llm_d_epp_prefix_prompt_tokens`, `llm_d_epp_request_total`, vLLM prompt-token, concurrency, KV cache and ITL series | Prefill: offered uncached prompt tokens/s per calibrated pod capacity; decode: requests in progress per pod, with offered-demand, KV and ITL guards | [keda-epp-uncached-concurrency](../../../guides/workload-autoscaling/keda-epp-uncached-concurrency/README.md) |
 | **Estimated latency** | EPP predicted/actual TTFT and TPOT histograms | Latency ÷ SLO, with a hysteresis band | [slo-aware](../../../guides/workload-autoscaling/slo-aware/README.md) |
 
 Queue depth and pool saturation are lagging-to-leading counts of unmet demand.

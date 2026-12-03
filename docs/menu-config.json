@@ -72,7 +72,6 @@
 
     "architecture/autoscaling/keda-epp": { "position": 1, "label": "KEDA + EPP Metrics" },
     "architecture/autoscaling/slo-aware-keda": { "position": 2, "label": "SLO-Aware Autoscaling" },
-    "architecture/autoscaling/wva": { "position": 3, "label": "Workload Variant Autoscaler (Deprecated)" },
 
     "architecture/batch/batch-gateway": { "position": 1 },
     "architecture/batch/async-processor": { "position": 2 },

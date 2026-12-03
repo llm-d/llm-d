@@ -144,7 +144,8 @@ All listed overlays were rendered offline with Kustomize. The last column record
 | Optimized Baseline | `amd` | `amd-ci` | Startup with tracing unverified |
 | Optimized Baseline | `npu`, `metax`, `mthreads`, `enflame` | `base` | Startup with tracing unverified |
 
-The component configures the `modelserver` container of a vLLM `Deployment` that executes `vllm serve` directly. OpenShift GPU (`gpu/vllm/ocp`), Biren, and Iluvatar use wrapper launchers, and the TPU dynamic-slice overlays use LeaderWorkerSets instead of a Deployment; none of these are configured by the component and require separate configuration (see [Other Workloads and Serving Engines](#other-workloads-and-serving-engines)). DisaggregatedSets, routing proxies, and other serving engines are likewise out of scope.
+The component configures the `modelserver` container of a vLLM `Deployment` that executes `vllm serve` directly. OpenShift GPU (`gpu/vllm/ocp`), Biren, and Iluvatar use wrapper launchers, and the TPU dynamic-slice overlays use LeaderWorkerSets instead of a Deployment; none of these are configured by the component and require separate configuration (see [Other Workloads and Serving Engines](#other-workloads-and-serving-engines)). The Precise Prefix-Cache Routing tokenizer-pool overlays (`*/vllm/tokenizer`) carry no `llm-d.ai/role=decode` label, so the component leaves them unchanged.
+DisaggregatedSets, routing proxies, and other serving engines are likewise out of scope.
 
 The overlay you compose must use the same accelerator and provider as your deployment (`${ACCELERATOR_TYPE}`, `${MODEL_SERVER}`, and `${INFRA_PROVIDER}`). Set the base overlay path and the scratch directory where the composed overlay will live. The scratch directory sits one level below the repository root so the composed Kustomization can reference the guide's overlay and the shared component by relative path (Kustomize does not accept absolute entries in `resources:` or `components:`):
 

@@ -40,6 +40,16 @@ EXPECTED_INCOMPATIBLE = {
     },
     "precise-prefix-cache-routing": {
         Path("gpu/vllm/ocp"),  # Shell launcher for the node-local model cache.
+        # Tokenizer-pool overlays carry no ``llm-d.ai/role=decode`` label, so
+        # the component leaves them unchanged.
+        Path("amd/vllm/tokenizer"),
+        Path("cpu/vllm/tokenizer"),
+        Path("gpu/vllm/tokenizer"),
+        Path("npu/vllm/tokenizer"),
+        Path("tpu/v5p/vllm/tokenizer"),
+        Path("tpu/v6/vllm/tokenizer"),
+        Path("tpu/v7/vllm/tokenizer"),
+        Path("xpu/vllm/tokenizer"),
     },
 }
 TRACING_ARGS = [
