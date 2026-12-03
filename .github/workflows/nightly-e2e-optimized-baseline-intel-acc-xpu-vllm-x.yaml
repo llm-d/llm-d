@@ -121,7 +121,7 @@ jobs:
       helm_release: 'llmdbenchcicdr-xpu'
       workspace_dir: '/tmp/llmdbenchcicdk-xpu'
       bucket_project: 'llm-d-scale'
-      bucket_provider: 'gcs'
+      bucket_provider: 'none'
       bucket_path: 'llm-d-benchmarks/regressions/optimized-baseline'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
