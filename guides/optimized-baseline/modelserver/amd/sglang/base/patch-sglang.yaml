@@ -16,6 +16,7 @@ spec:
             - "--log-level=info"
             - "--enable-metrics"
             - "--tensor-parallel-size=2"
+            - "--watchdog-timeout=1800"
             - "--uvicorn-access-log-exclude-prefixes=/metrics"
             # Uncomment for distributed tracing
             # - "--enable-trace"
@@ -41,7 +42,7 @@ spec:
           resources:
             limits:
               cpu: "32"
-              memory: 64Gi
+              memory: 128Gi
               amd.com/gpu: 2
             requests:
               cpu: "32"
@@ -53,6 +54,9 @@ spec:
             - mountPath: /dev/shm
               name: dshm
           startupProbe:
+            httpGet:
+              path: /health
+              port: modelserver
             initialDelaySeconds: 15
             periodSeconds: 30
             timeoutSeconds: 5
@@ -63,6 +67,9 @@ spec:
             timeoutSeconds: 30
             failureThreshold: 5
           readinessProbe:
+            httpGet:
+              path: /health
+              port: modelserver
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
