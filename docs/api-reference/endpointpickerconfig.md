@@ -75,6 +75,8 @@ Configures admission control and queuing.
 | `maxBytes` | `resource.Quantity` <br/> Max bytes allowed for this priority band. |
 | `maxRequests` | `resource.Quantity` <br/> Max concurrent requests allowed for this band. |
 | `defaultRequestTTL` | `duration` <br/> Queue-wait timeout for this band while the candidate pool has endpoints. If omitted, uses the global `defaultRequestTTL`. |
+| `maxBytesPerFlow` | `resource.Quantity` <br/> Max queued bytes for each flow in this band. Omitted or `0` disables the limit. |
+| `maxRequestsPerFlow` | `resource.Quantity` <br/> Max queued requests for each flow in this band. Omitted or `0` disables the limit. |
 | `fairnessPolicyRef` | `string` <br/> Policy governing flow selection (default: `global-strict-fairness-policy`). |
 | `orderingPolicyRef` | `string` <br/> Policy governing request selection within a flow (default: `fcfs-ordering-policy`). |
 

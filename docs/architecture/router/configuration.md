@@ -285,6 +285,8 @@ These fields apply to both `defaultPriorityBand` and entries in `priorityBands`:
 - `maxBytes`: Aggregate byte limit for the band. Default: `1G` (1,000,000,000 bytes). A value of `0` is treated as unset and receives the default.
 - `maxRequests`: Queued request limit for the band. Default: `5000`. A value of `0` is treated as unset and receives the default.
 - `defaultRequestTTL`: Replaces the global `defaultRequestTTL` for this band while the pool has endpoints. If omitted, the global value is used; `"0s"` disables the bound for this band. `noEndpointRequestTTL` is not band-scoped.
+- `maxBytesPerFlow`: Limit on the total queued bytes of each flow in this band. Omitted or `0` disables the limit, unlike `maxBytes`, where `0` receives the default.
+- `maxRequestsPerFlow`: Limit on the queued request count of each flow in this band. Omitted or `0` disables the limit, unlike `maxRequests`, where `0` receives the default.
 - `orderingPolicyRef`: References a plugin name for request ordering within the band. Default: `fcfs-ordering-policy`.
 - `fairnessPolicyRef`: References a plugin name for fairness policy within the band. Default: `global-strict-fairness-policy`.
 
