@@ -83,22 +83,22 @@ jobs:
     if: github.repository == 'llm-d/llm-d'
     uses: llm-d/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark.yaml@main
     with:
-      scenario_dir: ${{ inputs.scenario_dir || 'guides' }}
-      standup_method: ${{ inputs.standup_method || 'kustomize' }}
-      standup_scenario: ${{ inputs.standup_scenario || 'predicted-latency-routing' }}
+      scenario_dir: 'guides'
+      standup_method: 'kustomize'
+      standup_scenario: 'predicted-latency-routing'
       decode_pods: ${{ inputs.decode_pods || 'auto' }}
       prefill_pods: ${{ inputs.prefill_pods || 'auto' }}
-      accelerator_type: ${{ inputs.accelerator_type || 'amd' }}
-      backend_type: ${{ inputs.backend_type || 'sglang' }}
-      infra_provider: ${{ inputs.infra_provider || 'base' }}
-      persistent_model: ${{ inputs.persistent_model || 'true' }}
-      connector: ${{ inputs.connector || '' }}
-      cluster_namespace: ${{ inputs.cluster_namespace || 'llm-d-nightly-predicted-latency-routing-amd-ci-rocm-sglang' }}
-      helm_release: ${{ inputs.helm_release || 'llmdbenchcicdr-rocm-sglang' }}
-      workspace_dir: ${{ inputs.workspace_dir || '/tmp/llmdbenchcicdk-rocm-sglang' }}
-      bucket_project: ${{ inputs.bucket_project || 'llm-d-scale' }}
-      bucket_provider: ${{ inputs.bucket_provider || 'gcs' }}
-      bucket_path: ${{ inputs.bucket_path || 'llm-d-benchmarks/regressions/predicted-latency-routing' }}
+      accelerator_type: 'amd'
+      backend_type: 'sglang'
+      infra_provider: 'base'
+      persistent_model: 'true'
+      connector: ''
+      cluster_namespace: 'llm-d-nightly-predicted-latency-routing-amd-ci-rocm-sglang'
+      helm_release: 'llmdbenchcicdr-rocm-sglang'
+      workspace_dir: '/tmp/llmdbenchcicdk-rocm-sglang'
+      bucket_project: 'llm-d-scale'
+      bucket_provider: 'gcs'
+      bucket_path: 'llm-d-benchmarks/regressions/predicted-latency-routing'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
       dry_run: ${{ inputs.dry_run || 'false' }}
