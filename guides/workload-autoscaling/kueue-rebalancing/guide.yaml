@@ -2,7 +2,7 @@ name: kueue-rebalancing
 
 env:
   static:
-    BRANCH: main
+    BRANCH: release-1.1
     REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
 
     NAMESPACE:       llm-d-optimized-baseline

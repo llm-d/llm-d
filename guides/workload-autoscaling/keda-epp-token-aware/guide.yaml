@@ -2,7 +2,7 @@ name: keda-epp-token-aware
 
 env:
   static:
-    BRANCH: main
+    BRANCH: release-1.1
     REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
 
     # Namespace of the base deployment this guide autoscales. Switch it with

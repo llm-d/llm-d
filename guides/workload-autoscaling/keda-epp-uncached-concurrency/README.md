@@ -138,7 +138,7 @@ Set the guide environment variables:
 
 <!-- guide:env.static start -->
 ```bash
-export BRANCH=main
+export BRANCH=release-1.1
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 export NAMESPACE=llm-d-pd-disaggregation
 export MONITORING_NAMESPACE=llm-d-monitoring

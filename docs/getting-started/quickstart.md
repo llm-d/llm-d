@@ -19,7 +19,7 @@ For this quickstart, we will use the **Standalone Mode** deployment, which is th
 - Checkout llm-d repo:
 
   ```bash
-  export branch="main"
+  export branch="release-1.1"
   git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${branch}
   ```
 
