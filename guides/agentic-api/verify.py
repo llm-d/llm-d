@@ -390,7 +390,8 @@ def verify_websocket_responses(base_url: str, model: str) -> None:
             "input": [{"type": "message", "role": "user", "content": "Reply with 'WS-TURN-1-OK'."}],
             "store": True,
             "stream": True,
-            "max_output_tokens": 256,
+            "max_output_tokens": 1024,
+            "temperature": 0,
         }
         _ws_send_text(sock, json.dumps(frame1))
         completed_id = None
@@ -401,10 +402,19 @@ def verify_websocket_responses(base_url: str, model: str) -> None:
             if not msg:
                 continue
             evt = json.loads(msg)
-            if evt.get("type") == "response.completed":
+            evt_type = evt.get("type")
+            if evt_type == "response.completed":
                 completed_id = evt.get("response", {}).get("id")
                 break
-            if evt.get("type") == "error":
+            if evt_type in ("response.incomplete", "response.failed"):
+                resp = evt.get("response", {})
+                raise RuntimeError(
+                    f"WebSocket response ended with {evt_type}: "
+                    f"status={resp.get('status')!r} "
+                    f"incomplete_details={resp.get('incomplete_details')!r} "
+                    f"error={resp.get('error')!r}"
+                )
+            if evt_type == "error":
                 raise RuntimeError(f"WebSocket error event: {evt}")
 
         assert completed_id, "Did not receive response.completed over WebSocket"

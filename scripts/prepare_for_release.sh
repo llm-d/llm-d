@@ -8,9 +8,10 @@
 # quoting and trailing comments.
 #
 # Also rewrites the defaults of GATEWAY_API_VERSION, GAIE_VERSION,
-# ROUTER_RELEASE_VERSION, ROUTER_CHART_VERSION and ROUTER_EPP_VERSION (see
-# guides/env.sh): release-X.Y pins them to concrete upstream releases, main
-# restores the floating defaults. Release runs require curl, oras and skopeo.
+# ROUTER_RELEASE_VERSION, ROUTER_CHART_VERSION, ROUTER_EPP_VERSION and
+# ROUTER_COORDINATOR_VERSION and LWS_VERSION (see guides/env.sh): release-X.Y
+# pins them to concrete upstream releases, main restores the floating defaults.
+# Release runs require curl, oras and skopeo.
 #
 # Runs on bash 3.2 and later with either GNU or BSD userland, so it works on
 # Linux and on macOS without GNU coreutils.
@@ -177,7 +178,8 @@ abort() {
 
 # PIN_VARS and PIN_VALUES are index-aligned. An associative array would say this
 # better but is bash 4.0 and later; the length check below guards the pairing.
-PIN_VARS=(GATEWAY_API_VERSION GAIE_VERSION ROUTER_RELEASE_VERSION ROUTER_CHART_VERSION ROUTER_EPP_VERSION)
+PIN_VARS=(GATEWAY_API_VERSION GAIE_VERSION ROUTER_RELEASE_VERSION ROUTER_CHART_VERSION ROUTER_EPP_VERSION
+          ROUTER_COORDINATOR_VERSION LWS_VERSION)
 if [[ "${RELEASE}" != "main" ]]; then
   GATEWAY_API_TAG=$(latest_release kubernetes-sigs/gateway-api) \
     || abort "could not resolve GATEWAY_API_VERSION"
@@ -189,9 +191,22 @@ if [[ "${RELEASE}" != "main" ]]; then
     || abort "could not resolve ROUTER_CHART_VERSION"
   ROUTER_EPP_TAG=$(matching_image ghcr.io/llm-d/llm-d-router-endpoint-picker "${RELEASE}") \
     || abort "could not resolve ROUTER_EPP_VERSION"
-  PIN_VALUES=("${GATEWAY_API_TAG}" "${GAIE_TAG}" "${ROUTER_RELEASE_TAG}" "${ROUTER_CHART_TAG}" "${ROUTER_EPP_TAG}")
+  ROUTER_COORDINATOR_TAG=$(matching_image ghcr.io/llm-d/llm-d-router-coordinator "${RELEASE}") \
+    || abort "could not resolve ROUTER_COORDINATOR_VERSION"
+  # LeaderWorkerSet versions independently of llm-d, so there is no llm-d
+  # release-X.Y to match against its tags: take its newest release, as
+  # GATEWAY_API_VERSION and GAIE_VERSION do. The value names a Helm chart
+  # version (helm pull --version), which is bare semver, so drop the tag's "v".
+  LWS_TAG=$(latest_release kubernetes-sigs/lws) \
+    || abort "could not resolve LWS_VERSION"
+  LWS_TAG="${LWS_TAG#v}"
+  PIN_VALUES=("${GATEWAY_API_TAG}" "${GAIE_TAG}" "${ROUTER_RELEASE_TAG}" "${ROUTER_CHART_TAG}" "${ROUTER_EPP_TAG}"
+              "${ROUTER_COORDINATOR_TAG}"
+              "${LWS_TAG}")
 else
-  PIN_VALUES=(latest latest latest v0 main)
+  # LWS_VERSION has no floating form: guides/env.sh's own default is a concrete
+  # chart version, so main restores that literal.
+  PIN_VALUES=(latest latest latest v0 main main 1.0.0)
 fi
 
 [[ ${#PIN_VARS[@]} -eq ${#PIN_VALUES[@]} ]] \

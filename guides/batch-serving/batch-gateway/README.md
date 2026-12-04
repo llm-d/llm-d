@@ -45,11 +45,13 @@ Before installing Batch Gateway, ensure you have:
 2. **llm-d Inference Stack**: An existing [optimized baseline](../../optimized-baseline/README.md) or another llm-d Router deployment.
 3. **PostgreSQL 12 or later**: Required for job and file metadata, the job priority queue, events, and status. The Batch Gateway chart does not install PostgreSQL.
 4. **File storage**: Use a shared `ReadWriteMany` PVC, S3-compatible storage, or GCS. See the component's [GCS storage guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/gcs-storage.md) for native GCS setup.
-5. **Optional async queue**: Redis 6 or Valkey 8 is needed for the default `redis-sortedset` transport. The experimental SQL transport uses PostgreSQL and requires compatible Batch Gateway and llm-d-async `main` versions.
+5. **Optional async queue**: Redis 6 or Valkey 8 is needed for the default `redis-sortedset` transport. The experimental SQL transport uses PostgreSQL and requires Batch Gateway v1.1.0 plus llm-d-async v1.1.0 or later.
 
 ### Tenant identity and authentication
 
-By default, the API server requires the `X-MaaS-Username` tenant header and returns `401` when it is missing. The API server does not authenticate credentials; production deployments need a trusted authentication proxy to set this header. For this local demo, the install command enables `apiserver.config.allowAnonymousTenant` so requests without a header use the `default` tenant. Never enable this field in production. See the component's [security guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/security.md).
+By default, the API server requires the `X-MaaS-Username` tenant header and the `X-Gateway-Token` proxy token, and returns `401` when either is missing or invalid. The API server does not authenticate end-user credentials; production deployments need a trusted authentication proxy to set both headers. The proxy token is the `apiserver-proxy-token` key in the Secret named by `global.secretName`.
+
+For this local demo, the install command enables `apiserver.config.allowAnonymousTenant` so requests without a tenant header use the `default` tenant and the proxy-token check is disabled. Never enable this field in production. See the component's [security guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/security.md).
 
 For a production deployment with authentication, authorization, and TLS, follow the component's [Kubernetes deployment guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/deploy-k8s.md).
 
@@ -87,7 +89,7 @@ This guide uses the filesystem backend, so it does not need object-store credent
 
 ### Step 3: Configure the llm-d Router URL
 
-The Batch Processor needs to know where to send inference requests. This is configured via the `processor.config.globalInferenceGateway.url` Helm value, or per-model via `processor.config.modelGateways`.
+The default synchronous install sends requests directly to the inference gateway. This is configured via the `processor.config.globalInferenceGateway.url` Helm value, or per-model via `processor.config.modelGateways`. Async dispatch uses the model entries in [Enable Async Dispatch](#enable-async-dispatch) instead.
 
 **Single gateway** (all models route to one endpoint). With the [optimized baseline](../../optimized-baseline/README.md) in Standalone mode, that is its llm-d Router Service; in Gateway mode, use the Gateway address instead:
 
@@ -120,11 +122,11 @@ EOF
 
 ### Step 5: Deploy
 
-**From current component source (`main`):**
+**From the v1.1.0 release chart:**
 
 ```bash
-git clone --branch main --depth 1 https://github.com/llm-d/llm-d-batch-gateway.git
-helm install batch-gateway llm-d-batch-gateway/charts/batch-gateway \
+helm install batch-gateway oci://ghcr.io/llm-d/charts/batch-gateway \
+  --version 1.1.0 \
   -n ${NAMESPACE} \
   --set processor.config.globalInferenceGateway.url="${INFERENCE_GW_URL}" \
   --set apiserver.config.allowAnonymousTenant=true \
@@ -132,9 +134,30 @@ helm install batch-gateway llm-d-batch-gateway/charts/batch-gateway \
   --set global.fileClient.fs.pvcName="batch-gateway-pvc"
 ```
 
-This uses the component's `main` chart and its `latest` images. `apiserver.config.allowAnonymousTenant` is only for this local demo.
+This uses the Batch Gateway v1.1.0 chart and its release-pinned images. `apiserver.config.allowAnonymousTenant` is only for this local demo.
 
 > **Note**: `passThroughHeaders` should include any authentication headers (e.g., `Authorization`) that the llm-d Router expects. The processor forwards these headers when dispatching individual inference requests.
+
+## Enable Async Dispatch
+
+The chart defaults to `processor.config.dispatchMode: sync`, which sends inference requests directly to the gateway over HTTP. Async dispatch instead publishes each request to llm-d-async:
+
+```yaml
+processor:
+  config:
+    dispatchMode: async
+    asyncDispatch:
+      transport: redis-sortedset
+      models:
+        my-model:
+          inferencePoolName: my-inference-pool
+          requestQueueName: batch-gateway:my-model:requests
+          resultQueueName: batch-gateway:my-model:results
+```
+
+Add `redis-url` to the Secret and deploy llm-d-async v1.1.0 or later with `ap.transport: redis-sortedset`. Its `ap.transportConfig.queues[].queue_name` must match each model's `requestQueueName`; Batch Gateway carries the per-processor result route on each request. For the SQL transport, set `transport: sql` on both components and use the existing `postgresql-url` Secret key. See the component chart's [async transport guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md#async-inference-queue-transport) for queue and dispatch-gate settings.
+
+Audio transcription, audio translation, and image-edit batches also require async dispatch. Enable those paths with `global.extraEndpoints`, then use the llm-d-async `s3_multipart` transform for `s3://` and inline `data:` media. Signed GCS audio uses the `gcs_file_multipart` transform, `processor.config.asyncDispatch.gcsSignedURLHosts`, and `processor.config.asyncDispatch.models.<model>.provider`. Both transforms are in llm-d-async v1.1.0. See the component chart's [media endpoint guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md#media-endpoints).
 
 ## Detailed Deployment Guide
 
@@ -222,7 +245,8 @@ Optional. Requires Prometheus and Grafana — see [Observability Setup](../../..
 1. Enable metrics scraping in the chart, so Prometheus discovers the three components:
 
    ```bash
-   helm upgrade batch-gateway llm-d-batch-gateway/charts/batch-gateway \
+   helm upgrade batch-gateway oci://ghcr.io/llm-d/charts/batch-gateway \
+     --version 1.1.0 \
      -n ${NAMESPACE} --reuse-values \
      --set processor.podMonitor.enabled=true \
      --set gc.podMonitor.enabled=true \
