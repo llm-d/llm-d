@@ -80,7 +80,7 @@ concurrency:
 
 jobs:
   nightly:
-    uses: VincyZhang/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark-lens.yaml@feat/reusable-nightly-lens
+    uses: VincyZhang/llm-d-infra/.github/workflows/reusable-ci-nightly-benchmark.yaml@feature/reusable-ci-nightly-lens
     with:
       deployment_tool: 'lens'
       scenario_dir: 'guides'
