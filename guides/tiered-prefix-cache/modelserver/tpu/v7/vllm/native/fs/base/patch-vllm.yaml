@@ -1,5 +1,5 @@
 # TPU7x filesystem tier (VARIANT=fs): HBM -> host DRAM -> shared ReadWriteMany filesystem.
-# Builds on ../../cpu/base and keeps its tiers as they are (HBM at 0.90, 32 GiB pinned host
+# Builds on ../../cpu/base and keeps its tiers as they are (HBM at 0.90, 40 GiB pinned host
 # tier per DP engine): the filesystem is a third tier behind them, not a replacement for
 # them. The only change is the storage tier on TPURaidenOffloadingConnector
 # (raiden_storage_path on the llm-d-kv-cache-storage PVC, mounted at /mnt/files-storage).
@@ -32,7 +32,7 @@ spec:
             - "--kv-transfer-config"
             - >-
               {"kv_connector":"TPURaidenOffloadingConnector","kv_connector_module_path":"vllm_torchtpu.offload.raiden_connector","kv_role":"kv_both",
-              "kv_connector_extra_config":{"cpu_bytes_to_use":34359738368,"raiden_controller_port":47800,"raiden_storage_path":"/mnt/files-storage/kv",
+              "kv_connector_extra_config":{"cpu_bytes_to_use":42949672960,"raiden_controller_port":47800,"raiden_storage_path":"/mnt/files-storage/kv",
               "raiden_storage_properties":{"direct_io":true,"metadata_cache_max_entries":1048576,"metadata_cache_ttl_secs":86400}}}
             - "--enable-prefix-caching"
             - "--prefix-cache-retention-interval=0"
@@ -44,11 +44,11 @@ spec:
             - "--attention-backend=CUSTOM"
             - "--language-model-only"
             - "--kv-cache-dtype=fp8"
-            - "--block-size=4352"
+            - "--block-size=768"
             - "--gpu-memory-utilization=0.90"
             - "--max-model-len=262144"
-            - "--max-num-batched-tokens=4384"
-            - "--max-num-seqs=32"
+            - "--max-num-batched-tokens=1024"
+            - "--max-num-seqs=8"
             - "--no-disable-hybrid-kv-cache-manager"
             - "--mamba-cache-mode=align"
             - "--no-async-scheduling"

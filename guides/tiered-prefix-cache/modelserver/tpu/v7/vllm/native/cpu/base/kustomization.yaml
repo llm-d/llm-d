@@ -8,6 +8,12 @@ namePrefix: tpu-v7-vllm-
 components:
   - ../../../../../../../../recipes/modelserver/components/images/torch-tpu-vllm/release
 
+# Pin the validated v0.33.0 release for 256k DP=8 tiered-cache serving.
+# Drop this override once the shared torch-tpu-vllm/release component advances to v0.33.0+.
+images:
+  - name: docker.io/vllm/vllm-torchtpu
+    newTag: v0.33.0
+
 labels:
   - pairs:
       llm-d.ai/backend: torch-tpu
