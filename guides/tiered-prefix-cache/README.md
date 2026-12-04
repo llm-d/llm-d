@@ -474,7 +474,9 @@ for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} \
     -o go-template='{{range .items}}{{$i := index .metadata.labels "leaderworkerset.sigs.k8s.io/worker-index"}}{{if or (not $i) (eq $i "0")}}{{.metadata.name}} {{end}}{{end}}'); do
   echo "== ${pod}"
   kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
-    | grep -E '^(vllm:(kv_offload_(store|load)_bytes_total|external_prefix_cache_(hits|queries)_total)|lmcache:(local_cache_usage|retrieve_hit_rate))' || true
+    | grep -E \
+      -e '^vllm:(kv_offload_(store|load)_bytes_total|external_prefix_cache_(hits|queries)_total|prefix_cache_hits_total|request_success_total)' \
+      -e '^lmcache:(local_cache_usage|retrieve_hit_rate|num_(stored|hit)_tokens_total|time_to_store_count)' || true
 done
 if [ "${ACCELERATOR_TYPE}" = xpu ] && [ "${CONNECTOR}" = lmcache-connector ]; then
   for pod in $(kubectl get pods -n ${NAMESPACE} \
@@ -490,6 +492,8 @@ fi
 
 With `CONNECTOR=native`, `vllm:kv_offload_store_bytes_total` is above zero (the prefix blocks were written to the CPU tier) and `vllm:external_prefix_cache_queries_total` counts the prompt tokens looked up in the offload tier. On the TPU, LMCache, and MooncakeStore connectors, look at `vllm:external_prefix_cache_queries_total`. NVIDIA and AMD LMCache overlays also report `lmcache:local_cache_usage` on the model pod.
 XPU LMCache MP reports `lmcache_mp_l1_write_chunks_total` on the cache server's HTTP port 8080; `VARIANT=fs` also reports `lmcache_mp_l2_store_completed_objects_chunks_total`. The burst should make the store counters positive. Retrieval needs a separate [XPU MP check](#intel-xpu-lmcache-mp-retrieval).
+
+For in-process LMCache, `lmcache:num_stored_tokens_total` counts tokens requested for storage; a positive increase in `lmcache:time_to_store_count` provides completed-store observations. `lmcache:num_hit_tokens_total` increases on completed retrieval. Cache usage and `lmcache:retrieve_hit_rate` are diagnostics: the inspected LMCache v0.5.0 reports a hit rate of 1 when no retrieval has finished.
 
 For `CONNECTOR=native` on GPU, AMD, and Intel XPU, **assert that blocks were offloaded**; the step fails if the stored bytes are still zero:
 
@@ -537,7 +541,38 @@ done
 </details>
 <!-- tabs:end -->
 
-Hits from the offload tier (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`) appear once a prefix has been evicted from HBM and is requested again, which happens under real cache pressure rather than with 10 requests.
+**Optionally run the controlled offloading probe for your configuration.** [`verify.py`](verify.py) sends controlled cold/warm requests directly to every eligible model-server pod. It checks pod health and stability, the deployed engine and connector, the served model, successful inference, and identical deterministic output. The actual tokenized prompt contains at least 1024 tokens and four cache chunks/pages and must fit the server's context limit.
+
+The checks use the selected `MODEL_SERVER`, `CONNECTOR`, and `VARIANT`, independently of the accelerator:
+
+| Engine and connector | Required offload evidence from the controlled requests |
+| --- | --- |
+| vLLM, in-process LMCache | A full-chunk storage attempt, completed storage, and completed warm retrieval with zero resident prefix-cache hits |
+| vLLM, LMCache MP | Completed L1 writes and warm reads for the probe's cache salt, external prefix-cache hits, and zero resident prefix-cache hits; `fs` also requires completed L2 writes |
+| vLLM, native `OffloadingConnector` | An increase in stored bytes, using the current counter or the legacy `GPU_to_CPU` counter |
+| vLLM, native TPU connectors or `mooncake-store` | A configured connector and an increase in external prefix-cache lookups |
+| SGLang, `native` (HiCache) | An increase in host occupancy by at least one page, or a completed backup counter increase, with positive host occupancy |
+
+The probe detects the LMCache mode from the deployed connector. In-process LMCache uses the installed adapter's configuration loader; MP uses the live configuration and counters of the cache pod selected by its Service, honoring node-local routing. Both require completed retrieval and matching cold/warm output. The other connectors check storage or lookups and output consistency.
+
+For `VARIANT=fs`, native and in-process LMCache deployments must mount a Bound offload PVC at `/mnt/files-storage` on the model pod; MP mounts it on the cache pod. The probe checks the connector's filesystem configuration: native's secondary storage path, LMCache's disk tier or MP filesystem adapter, SGLang's file backend, or MooncakeStore's standalone Client pool. MooncakeStore uses its external Client pool instead of a model-pod PVC.
+
+<!-- guide:verify.tests.offload_probe start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+# Check every model pod directly with the guide's verifier.
+python3 "${REPO_ROOT}/guides/${GUIDE_NAME}/verify.py" \
+  -n "${NAMESPACE}" -m "${MODEL}" \
+  --model-server "${MODEL_SERVER}" --connector "${CONNECTOR}" \
+  --variant "${VARIANT}"
+LLMD_TIERED_PREFIX_CACHE_VALIDATED=1
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:verify.tests.offload_probe end -->
+
+The shared-prefix burst usually keeps its prefix in HBM. Under cache pressure, an evicted prefix requested again produces offload-tier hits (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`).
+
+The in-process LMCache probe uses distinct salts to exercise retrieval without requiring eviction. MP keeps one salt and requests prompt logprobs on the warm request to bypass vLLM's resident prefix lookup. Its `fs` check confirms L2 writes and L1 retrieval; persistence across cache-server restarts uses the [MP filesystem retrieval procedure](#intel-xpu-lmcache-mp-retrieval).
 
 For vLLM `native` with `VARIANT=fs` and at least two model server pods (Intel XPU runs one, so the check is skipped there), the shared tier makes a hit easy to provoke: **send a new prefix to one pod, then to a second pod** that has never seen it. The second pod loads the blocks the first one wrote to the filesystem, so its `vllm:external_prefix_cache_hits_total` is above zero:
 
