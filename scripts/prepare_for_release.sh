@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Prepare the guides and docs for a release (or restore them for main).
 #
 # Rewrites every occurrence of:
@@ -11,6 +11,9 @@
 # ROUTER_RELEASE_VERSION, ROUTER_CHART_VERSION and ROUTER_EPP_VERSION (see
 # guides/env.sh): release-X.Y pins them to concrete upstream releases, main
 # restores the floating defaults. Release runs require curl, oras and skopeo.
+#
+# Runs on bash 3.2 and later with either GNU or BSD userland, so it works on
+# Linux and on macOS without GNU coreutils.
 #
 # Usage: scripts/prepare_for_release.sh <release-name>
 #   e.g. scripts/prepare_for_release.sh release-0.10
@@ -33,6 +36,39 @@ cd "${REPO_ROOT}"
 
 GH_CURL=(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer ${GITHUB_TOKEN}"})
 
+# sed_inplace <file> <sed-argument>...
+# Applies extended-regexp <sed-argument>s to <file> in place.
+#
+# `sed -i` is not portable: GNU sed takes an optional suffix attached to the
+# flag, while BSD sed requires a separate argument, so `sed -i -E` on macOS
+# consumes "-E" as the backup suffix and then runs without extended regexps.
+# A temporary file behaves the same everywhere, and writing it back with `cat`
+# keeps the original file's permissions and inode.
+sed_inplace() {
+  local file="$1" tmp status=0
+  shift
+  tmp=$(mktemp "${TMPDIR:-/tmp}/prepare_for_release.XXXXXX") || return 1
+  if sed -E "$@" "${file}" >"${tmp}"; then
+    cat "${tmp}" >"${file}" || status=1
+  else
+    status=1
+  fi
+  rm -f "${tmp}"
+  return "${status}"
+}
+
+# read_into <array-name> — reads stdin into <array-name>, one element per line,
+# skipping blanks. `mapfile` would be clearer but is bash 4.0 and later, and
+# macOS ships bash 3.2.
+read_into() {
+  local name="$1" line
+  eval "${name}=()"
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    eval "${name}+=(\"\${line}\")"
+  done
+}
+
 # latest_release <github-repo>
 # Prints the tag of the latest release of <github-repo>.
 latest_release() {
@@ -48,9 +84,11 @@ latest_release() {
 
 # match_tag <release-X.Y> <tags>
 # Prints the newest stable vX.Y.Z tag from the newline-separated <tags>.
+# Every candidate shares the vX.Y prefix, so ordering by the numeric patch
+# field is enough and avoids `sort -V`, which is a GNU extension.
 match_tag() {
   local version="${1#release-}" tag
-  tag=$(grep -E "^v${version//./\\.}\.[0-9]+$" <<<"$2" | sort -V | tail -n1 || true)
+  tag=$(grep -E "^v${version//./\\.}\.[0-9]+$" <<<"$2" | sort -t. -k3,3n | tail -n1 || true)
   [[ -n "${tag}" ]] && printf '%s\n' "${tag}"
 }
 
@@ -103,8 +141,10 @@ matching_image() {
 # pin_files <VAR_NAME>
 # Prints the tracked files containing
 #   export <VAR_NAME>=${<VAR_NAME>:-<value>}
+# -z/-0 keeps the list NUL-separated, which every xargs supports and which
+# avoids GNU xargs's -r.
 pin_files() {
-  git ls-files | xargs -r grep -lE "^[[:space:]]*export $1=\\\$\\{$1:-" || true
+  git ls-files -z | xargs -0 grep -lE "^[[:space:]]*export $1=\\\$\\{$1:-" || true
 }
 
 # pin_version <VAR_NAME> <value>
@@ -114,12 +154,14 @@ pin_files() {
 pin_version() {
   local var="$1" tag="$2" f
   local -a files
-  mapfile -t files < <(pin_files "${var}")
-  for f in "${files[@]}"; do
-    sed -i -E "s/^([[:space:]]*export ${var}=\\\$\\{${var}:-)[^}]*\}/\1${tag}}/" "$f"
+  read_into files < <(pin_files "${var}")
+  for f in ${files[@]+"${files[@]}"}; do
+    sed_inplace "$f" -e "s/^([[:space:]]*export ${var}=\\\$\\{${var}:-)[^}]*\}/\1${tag}}/"
   done
   echo "Pinned ${var} to '${tag}' in:"
-  printf '  %s\n' "${files[@]}"
+  if [[ ${#files[@]} -gt 0 ]]; then
+    printf '  %s\n' "${files[@]}"
+  fi
 }
 
 ### Phase 1: resolve every version and check every target exists.
@@ -133,28 +175,27 @@ abort() {
   exit 1
 }
 
+# PIN_VARS and PIN_VALUES are index-aligned. An associative array would say this
+# better but is bash 4.0 and later; the length check below guards the pairing.
 PIN_VARS=(GATEWAY_API_VERSION GAIE_VERSION ROUTER_RELEASE_VERSION ROUTER_CHART_VERSION ROUTER_EPP_VERSION)
-declare -A PIN_VALUES
 if [[ "${RELEASE}" != "main" ]]; then
-  PIN_VALUES[GATEWAY_API_VERSION]=$(latest_release kubernetes-sigs/gateway-api) \
+  GATEWAY_API_TAG=$(latest_release kubernetes-sigs/gateway-api) \
     || abort "could not resolve GATEWAY_API_VERSION"
-  PIN_VALUES[GAIE_VERSION]=$(latest_release kubernetes-sigs/gateway-api-inference-extension) \
+  GAIE_TAG=$(latest_release kubernetes-sigs/gateway-api-inference-extension) \
     || abort "could not resolve GAIE_VERSION"
-  PIN_VALUES[ROUTER_RELEASE_VERSION]=$(matching_release llm-d/llm-d-router "${RELEASE}") \
+  ROUTER_RELEASE_TAG=$(matching_release llm-d/llm-d-router "${RELEASE}") \
     || abort "could not resolve ROUTER_RELEASE_VERSION"
-  PIN_VALUES[ROUTER_CHART_VERSION]=$(matching_chart ghcr.io/llm-d/charts/llm-d-router-standalone "${RELEASE}") \
+  ROUTER_CHART_TAG=$(matching_chart ghcr.io/llm-d/charts/llm-d-router-standalone "${RELEASE}") \
     || abort "could not resolve ROUTER_CHART_VERSION"
-  PIN_VALUES[ROUTER_EPP_VERSION]=$(matching_image ghcr.io/llm-d/llm-d-router-endpoint-picker "${RELEASE}") \
+  ROUTER_EPP_TAG=$(matching_image ghcr.io/llm-d/llm-d-router-endpoint-picker "${RELEASE}") \
     || abort "could not resolve ROUTER_EPP_VERSION"
+  PIN_VALUES=("${GATEWAY_API_TAG}" "${GAIE_TAG}" "${ROUTER_RELEASE_TAG}" "${ROUTER_CHART_TAG}" "${ROUTER_EPP_TAG}")
 else
-  PIN_VALUES=(
-    [GATEWAY_API_VERSION]=latest
-    [GAIE_VERSION]=latest
-    [ROUTER_RELEASE_VERSION]=latest
-    [ROUTER_CHART_VERSION]=v0
-    [ROUTER_EPP_VERSION]=main
-  )
+  PIN_VALUES=(latest latest latest v0 main)
 fi
+
+[[ ${#PIN_VARS[@]} -eq ${#PIN_VALUES[@]} ]] \
+  || abort "internal error: ${#PIN_VARS[@]} pinned variables but ${#PIN_VALUES[@]} values"
 
 for var in "${PIN_VARS[@]}"; do
   [[ -n "$(pin_files "${var}")" ]] \
@@ -162,15 +203,15 @@ for var in "${PIN_VARS[@]}"; do
 done
 
 ### Phase 2: apply the changes.
-for var in "${PIN_VARS[@]}"; do
-  pin_version "${var}" "${PIN_VALUES[${var}]}"
+for i in "${!PIN_VARS[@]}"; do
+  pin_version "${PIN_VARS[$i]}" "${PIN_VALUES[$i]}"
 done
 
 # Escape '/' and '&' for use in the sed replacement.
 ESCAPED=$(printf '%s' "${RELEASE}" | sed -e 's/[\/&]/\\&/g')
 
-mapfile -t FILES < <(git ls-files -- 'docs/*.md' 'guides/*.md' 'guides/*.yaml' 'guides/*.yml' \
-  | xargs -r grep -lE 'export (BRANCH=|branch=")' || true)
+read_into FILES < <(git ls-files -z -- 'docs/*.md' 'guides/*.md' 'guides/*.yaml' 'guides/*.yml' \
+  | xargs -0 grep -lE 'export (BRANCH=|branch=")' || true)
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "No branch entries found."
@@ -178,10 +219,9 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
 fi
 
 for f in "${FILES[@]}"; do
-  sed -i -E \
+  sed_inplace "$f" \
     -e "s/^([[:space:]]*export BRANCH=)[^[:space:]#]+/\1${ESCAPED}/" \
-    -e "s/^([[:space:]]*export branch=\")[^\"]*\"/\1${ESCAPED}\"/" \
-    "$f"
+    -e "s/^([[:space:]]*export branch=\")[^\"]*\"/\1${ESCAPED}\"/"
 done
 
 echo "Updated branch to '${RELEASE}' in:"
