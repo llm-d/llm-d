@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - ../../../base
   - lmcache.yaml
+  - lmcache-service.yaml
 
 components:
   - ../../../../../../../recipes/modelserver/components/images/xpu-vllm/llm-d
