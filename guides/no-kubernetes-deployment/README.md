@@ -334,6 +334,12 @@ scrape_configs:
           pod: 'envoy-0'
 ```
 
+> [!WARNING]
+> This deployment serves the EPP's metrics port over plain HTTP with no
+> authentication, and `--enable-pprof` defaults to `true`, so the same port
+> exposes `/debug/pprof/`. See
+> [Collect Metrics — Metrics port authentication and pprof](../../docs/operations/observability/metrics.md#metrics-port-authentication-and-pprof).
+
 ### Dashboard labels
 
 Every static target carries `namespace` and `pod` labels. The dashboards in
