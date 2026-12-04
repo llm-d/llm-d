@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deploy-config.yaml
+  - resource-claim-template.yaml
+  - frontend.yaml
+  - encode.yaml
+  - generation.yaml
+
+components:
+  - ../../../../../../recipes/modelserver/components/images/xpu-vllm-omni/llm-d

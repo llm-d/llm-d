@@ -351,6 +351,18 @@ kubectl apply -n ${NAMESPACE} \
 ```
 <!-- guide:deploy.modelserver.text-to-video end -->
 
+**Disaggregated EG for `Wan-AI/Wan2.2-T2V-A14B-Diffusers` (8× Intel Arc Pro B60):**
+On 8× B60, aggregated TP4 runs out of device memory loading the second DiT expert because each rank replicates the ~10.6 GiB BF16 UMT5 text encoder, forcing 1×TP8. The [`eg` overlay](modelserver/xpu/vllmomni/text-to-video/eg/kustomization.yaml) disaggregates Stage 0 (UMT5) onto CPU (`devices: "cpu"`) and runs **2×TP4** XPU generation replicas connected via NIXL/UCX behind a single frontend orchestrator (only the frontend carries `llm-d.ai/guide=omni-serving`):
+
+```bash
+export MODEL=Wan-AI/Wan2.2-T2V-A14B-Diffusers
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/xpu/vllmomni/text-to-video/eg/
+```
+
+For cleanup of the EG overlay, run `kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/xpu/vllmomni/text-to-video/eg/`.
+For production tuning, mount a shared model cache PVC (see [Model Loading and Startup Acceleration](../../docs/operations/startup/model-loading-and-startup.md)) and optionally pin the CPU encode worker to a single NUMA socket via `taskset`/`numactl`.
+
 </details>
 <!-- tabs:end -->
 
