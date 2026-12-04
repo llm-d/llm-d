@@ -193,7 +193,7 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 * Checkout llm-d repo:
 
   ```bash
-  export branch="main" # branch, tag, or commit hash
+  export branch="release-1.1" # branch, tag, or commit hash
   git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${branch}
   ```
 
