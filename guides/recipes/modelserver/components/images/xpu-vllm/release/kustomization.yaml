@@ -3,4 +3,4 @@ kind: Component
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: docker.io/vllm/vllm-openai-xpu
-    newTag: v0.34.0
+    newTag: v0.33.0
