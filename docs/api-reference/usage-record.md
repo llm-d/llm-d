@@ -43,6 +43,26 @@ A completed example:
 
 A request with no fairness id uses `"tenant_id": "unattributed"`.
 
+## Dedup
+
+A consumer treats `request_id` as the idempotency key. The same `request_id` is the same finished request, so a retry of that record is not a second charge. An empty `request_id` cannot be deduped. llm-d does not generate a replacement id.
+
+## My per-tenant cost data has gaps
+
+A gap is a finished request whose usage record is not complete. The Endpoint Picker counts each record:
+
+```promql
+sum(llm_d_epp_usage_records_total{complete="true"})
+/
+sum(llm_d_epp_usage_records_total)
+```
+
+`complete` is `true` when the three token counts came from an engine usage object and `total_tokens` equals `prompt_tokens` plus `completion_tokens`, or when the record is an explicit shed or error zero. A success response with no usage object stays `complete="false"` and the three token fields stay `0`. One completed usage, one success with no usage object, and one shed are two complete records out of three.
+
+A missing fairness id is `tenant_id` `unattributed`. That is the same bucket as the Endpoint Picker label `fairness_id="default-flow"`. Cost for that bucket is unattributed, not absent.
+
+Endpoint configuration, retry, and delivery of the record stay on RHAIGW-407. llm-d does not send the record and does not define a webhook.
+
 ## Versioning
 
 Adding an optional field keeps `schema_version` at `1` and updates this file. Removing, renaming, or retyping a field, or adding a required field, is published as `usage-record.v2.json`. This v1 file stays published while consumers move.
