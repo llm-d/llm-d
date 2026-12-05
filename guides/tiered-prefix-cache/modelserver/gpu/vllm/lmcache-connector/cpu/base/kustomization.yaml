@@ -20,4 +20,4 @@ patches:
 images:
   - name: docker.io/vllm/vllm-openai
     newName: docker.io/vllm/vllm-openai
-    newTag: v0.31.0
+    newTag: v0.33.0
