@@ -3,8 +3,6 @@ kind: Kustomization
 
 # Tokenizer pool of the AMD GPU vLLM model server (../base): its vLLM release, its model
 # and its rendering flags, so the pool returns the model server's token IDs.
-# That model server sets no rendering flag and serves the base's model, so the
-# overlay changes the image alone.
 resources:
   - ../../../../tokenizer
 
@@ -16,3 +14,22 @@ images:
   # The CPU build of that release. Only the name changes; the tag stays.
   - name: docker.io/vllm/vllm-openai-rocm
     newName: docker.io/vllm/vllm-openai-cpu
+
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: precise-prefix-cache-routing-tokenizer
+    patch: |-
+      # The rendering flags of ../base/patch-vllm.yaml. A pool without the tool
+      # flags answers 400 to every request that carries tools.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-auto-tool-choice"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--tool-call-parser=hermes"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--reasoning-parser=qwen3"
