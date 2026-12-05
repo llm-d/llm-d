@@ -1,8 +1,7 @@
 """Regression coverage for Qwen3 tool calling on the pod-snapshot GKE overlays.
 
-The overlays serve Qwen3-32B but start the model server with no parser flags.
-Without them, tool calls and thinking text come back as plain content instead
-of structured fields.
+The overlays serve Qwen3-32B. Without the parser flags, tool calls and thinking
+text come back as plain content instead of structured fields.
 """
 
 from __future__ import annotations
