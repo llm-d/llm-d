@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "provider": {
+    "llmd": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llm-d",
+      "options": {
+        "baseURL": "http://127.0.0.1:8082/v1",
+        "apiKey": "dummy"
+      },
+      "models": {
+        "${MODEL_NAME}": {
+          "name": "${MODEL_NAME}",
+          "limit": {
+            "context": ${CONTEXT_LENGTH},
+            "output": ${MAX_TOKENS}
+          }
+        }
+      }
+    }
+  },
+  "model": "llmd/${MODEL_NAME}",
+  "permission": {
+    "*": "allow",
+    "question": "deny",
+    "plan_enter": "deny",
+    "plan_exit": "deny"
+  }
+}

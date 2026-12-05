@@ -1,0 +1,238 @@
+# In-cluster Session Gateway and Zero-Wake Chat UI for always-on sandboxed agents.
+#
+# Expects in the target namespace (`llm-d-agent-substrate` by default):
+#   - Secret `hermes-api-key` (`HERMES_API_KEY`, created by the parent guide)
+#   - ConfigMap `interactive-egress-policy` (key `egress-policy.yaml`, rendered
+#     from `guides/agent-substrate/manifests/egress-policy-dev.yaml.tmpl`, or
+#     `hermes-egress-policy.yaml.tmpl` for air-gapped router-only sandboxes)
+#   - Namespace label `ate.dev/api-access=true` so NetworkPolicy allows dialing
+#     `api.ate-system.svc:443`
+#   - Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}`
+#     to `user:system:serviceaccount:<namespace>:session-gateway`
+#   - SPIFFE ID `spiffe://cluster.local/ns/<namespace>/sa/session-gateway` on
+#     `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist
+#
+# Apply after substituting `${SESSION_GATEWAY_IMAGE}`, `${INTERACTIVE_ATESPACE}`,
+# `${ACTOR_TEMPLATE}`, `${MODEL_NAME}`, and `${GUIDE_NAME}`:
+#   envsubst '${SESSION_GATEWAY_IMAGE} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}' \
+#     < always-on-agents/manifests/session-gateway.yaml | kubectl apply -n <namespace> -f -
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: session-gateway
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: session-gateway-vllm-metrics
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/proxy"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: session-gateway-vllm-metrics
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+subjects:
+  - kind: ServiceAccount
+    name: session-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: session-gateway-vllm-metrics
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: session-gateway-data
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: session-gateway
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+spec:
+  replicas: 1
+  # ReadWriteOnce PVC requires Recreate so a rollout never deadlocks on multi-attach.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: session-gateway
+  template:
+    metadata:
+      labels:
+        app: session-gateway
+        llm-d.ai/guide: agent-substrate
+    spec:
+      serviceAccountName: session-gateway
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: session-gateway
+          image: ${SESSION_GATEWAY_IMAGE}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: DB_PATH
+              value: "/var/lib/session-gateway/sessions.db"
+            - name: ATENET_ADDR
+              value: "atenet-router.ate-system.svc:443"
+            - name: ROUTER_CERT_DIR
+              value: "/run/router-client"
+            - name: ATE_API_ENDPOINT
+              value: "api.ate-system.svc:443"
+            - name: ATE_TOKEN_FILE
+              value: "/var/run/ate/token"
+            - name: ATESPACE
+              value: "${INTERACTIVE_ATESPACE}"
+            - name: ACTOR_TEMPLATE
+              value: "${ACTOR_TEMPLATE}"
+            # Optional comma-separated ActorTemplate allowlist for the UI
+            # Harness Runtime selector; omit to auto-discover all
+            # ActorTemplates in ATESPACE.
+            # - name: ACTOR_TEMPLATES
+            #   value: "hermes-interactive,opencode-interactive"
+            - name: EGRESS_POLICY_PATH
+              value: "/etc/session-gateway/egress-policy.yaml"
+            - name: HERMES_KEY_FILE
+              value: "/var/run/secrets/hermes/HERMES_API_KEY"
+            - name: MODEL_NAME
+              value: "${MODEL_NAME}"
+            - name: INFERENCE_OBJECTIVE
+              value: "premium-traffic"
+            # Outbound session header forwarded to actors and llm-d Router.
+            # Set to "X-Hermes-Session-Id" for Hermes-specific deployments.
+            - name: SESSION_ID_HEADER
+              value: "X-Session-Id"
+            - name: IDLE_TIMEOUT_SECONDS
+              value: "60"
+            - name: LLMD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: LLMD_GUIDE_LABEL
+              value: "${GUIDE_NAME}"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: router-client
+              mountPath: /run/router-client
+              readOnly: true
+            - name: ate-api
+              mountPath: /var/run/ate
+              readOnly: true
+            - name: hermes-key
+              mountPath: /var/run/secrets/hermes
+              readOnly: true
+            - name: session-gateway-data
+              mountPath: /var/lib/session-gateway
+            - name: egress-policy
+              mountPath: /etc/session-gateway
+              readOnly: true
+      volumes:
+        - name: router-client
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: router-ca.pem
+        - name: ate-api
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: ca.crt
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  path: token
+        - name: hermes-key
+          secret:
+            secretName: hermes-api-key
+            defaultMode: 0440
+        - name: session-gateway-data
+          persistentVolumeClaim:
+            claimName: session-gateway-data
+        - name: egress-policy
+          configMap:
+            name: interactive-egress-policy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: session-gateway
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+spec:
+  type: ClusterIP
+  selector:
+    app: session-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
