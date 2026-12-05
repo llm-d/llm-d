@@ -78,4 +78,4 @@ router:
   modelServers:
     matchLabels:
       llm-d.ai/guide: "agent-substrate"
-      llm-d.ai/role: "decode"
+      llm-d.ai/role: "prefill-decode"
