@@ -1,0 +1,72 @@
+## Intel XPU overrides for precise-prefix-cache-routing.sglang.values.yaml.
+## Layer on top of: router/precise-prefix-cache-routing.values.yaml and
+## router/precise-prefix-cache-routing.sglang.values.yaml
+##
+## Use when ACCELERATOR_TYPE=xpu and MODEL_SERVER=sglang. The XPU image is
+## built from SGLang v0.5.20, whose replay replies leave out the topic frame
+## the router expects, so the xpu/sglang overlay does not bind the replay
+## socket and these values leave podDiscoveryConfig.replaySocketPort unset.
+## With the port set and nothing listening, each replay attempt fails and
+## clears the pod's entries from the index. modelName is set to the
+## overlay's Qwen/Qwen3-0.6B.
+
+router:
+  epp:
+    pluginsCustomConfig:
+      precise-prefix-cache-routing-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+          - type: token-producer
+            parameters:
+              # The model the xpu/sglang overlay and its tokenizer pool
+              # (modelserver/xpu/sglang/tokenizer/) serve.
+              modelName: Qwen/Qwen3-0.6B
+              vllm:
+                # The tokenizer pool's Service, as in the SGLang values. SGLang
+                # serves no /v1/*/render endpoints of its own.
+                url: "http://precise-prefix-cache-routing-tokenizer:8000"
+          - type: endpoint-notification-source
+          - type: precise-prefix-cache-producer
+            parameters:
+              tokenProcessorConfig:
+                blockSizeTokens: 64
+                # Router-internal block keys; see the vLLM values. Keep the
+                # algorithm fixed for the index's whole lifetime: with a
+                # persisted or shared index (e.g. the Redis backend), change it
+                # only together with an index flush and engine cache reset.
+                hashAlgorithm: xxh64
+              speculativeIndexing: true
+              indexerConfig:
+                kvBlockIndexConfig:
+                  enableMetrics: true
+              kvEventsConfig:
+                engineType: "sglang"
+                topicFilter: "kv@"
+                concurrency: 8
+                discoverPods: true
+                podDiscoveryConfig:
+                  socketPort: 5556
+                  # No replay port: the XPU overlay does not bind a replay
+                  # socket, so its pods are indexed from live events only.
+          - type: inflight-load-producer
+            parameters:
+              prefixMatchInfoProducerName: precise-prefix-cache-producer
+          - type: prefix-cache-affinity-filter
+            parameters:
+              prefixMatchInfoProducerName: precise-prefix-cache-producer
+              peakPrefillThroughput: 15926
+          - type: token-load-scorer
+        dataLayer:
+          sources:
+            - pluginRef: endpoint-notification-source
+              extractors:
+                - pluginRef: precise-prefix-cache-producer
+        schedulingProfiles:
+          - name: default
+            plugins:
+              - pluginRef: prefix-cache-affinity-filter
+              - pluginRef: token-load-scorer
+
+  modelServers:
+    type: sglang
