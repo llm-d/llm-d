@@ -10,7 +10,7 @@ When deploying the Endpoint Picker (EPP) in either **Standalone** or **Gateway**
 
 ### High Availability & Scaling Modes
 
-When running multiple replicas of the Endpoint Picker (`router.epp.replicas > 1`), its behavior depends on the configured HA mode.
+When running multiple replicas of the Endpoint Picker (`router.epp.replicas > 1`), its behavior depends on the configured HA mode. [Router High Availability](router-high-availability.md) covers the modes in depth, together with state sharing between replicas, rotation and drain, and fail-open.
 
 #### Active-Passive Mode
 
@@ -65,7 +65,7 @@ router:
   | 4 | 3.5x |
 
 - **Flow Control Scope**: Flow control state (queues, fairness accounting, and saturation view) is per EPP replica and not shared, so priority, fairness, and per-band capacity limits apply within each EPP replica's share of traffic.
-- **Warning (Plugin & Prefix Compatibility)**: In active-active mode, you must only use active-active compatible plugins—specifically stateless schedulers (`random-picker`), session affinity (`session-affinity-filter`), or plugins that query backend model servers dynamically for real-time metrics and state (such as queue depth or KV-cache utilization scorers). Avoid approximate prefix caching plugins in active-active mode; because replicas do not share local memory state, prefix routing partitions across replicas and degrades cache hit rates significantly.
+- **Plugin Compatibility**: EPP replicas do not share routing state by default. Active-active mode works as is with stateless schedulers (`random-picker`), session affinity that reads the endpoint from the request (`session-affinity-filter` with `encoded_endpoint_header`), and plugins that read model server metrics (queue depth or KV-cache utilization scorers). Plugins that keep per-replica state, such as in-flight load and approximate prefix caching, need a cross-replica syncer. See [Check What the Scheduling Profile Holds](router-high-availability.md#check-what-the-scheduling-profile-holds).
 
 #### Horizontal Pod Autoscaling (HPA)
 
