@@ -16,7 +16,7 @@
 
 | Field | Description |
 | --- | --- |
-| `featureGates` | `[]string` <br/> A set of flags to enable experimental features (e.g., `flowControl`). |
+| `featureGates` | `[]string` <br/> Feature gates to enable or disable, as `name`, `name=true` or `name=false`. Gates not listed keep their default: `flowControl` is disabled and `haPopulateNonLeaderDatastore` is enabled. |
 | `plugins` | [][PluginSpec](#pluginspec) <br/> List of plugins to be instantiated (e.g., scorers, adapters, reporters). A plugin must be listed here to be referenced from a profile. Default plugins (picker, profile handler, parsers, saturation detector) are injected when absent. |
 | `schedulingProfiles` | [][SchedulingProfile](#schedulingprofile) <br/> Named profiles that group plugins into routing slots. If omitted, a single `default` profile is created with all listed filters, scorers, and pickers. |
 | `dataLayer` | [DataLayerConfig](#datalayerconfig) <br/> Configures the DataLayer for metadata extraction and processing. |

@@ -143,7 +143,7 @@ The fields in a plugin entry are:
 
 ### `featureGates`
 
-The `featureGates` section enables optional or experimental features in the EPP. Features listed here are activated; if omitted, they remain disabled.
+The `featureGates` section enables or disables optional or experimental features in the EPP. Each entry is a gate name, which enables the gate, or `name=true` / `name=false`. Gates that are not listed keep their default. An unknown gate name, or a value that is not a boolean, fails configuration loading.
 
 ```yaml
 featureGates:
@@ -152,7 +152,8 @@ featureGates:
 
 **Supported Feature Gates:**
 
-- `flowControl`: Enables the Admission and Flow Control layer. This must be enabled to use the `flowControl` configuration section.
+- `flowControl`: Enables the Admission and Flow Control layer. This must be enabled to use the `flowControl` configuration section. Disabled by default.
+- `haPopulateNonLeaderDatastore`: Runs the datastore reconcilers on non-leader replicas, so a request that reaches a standby replica is routed instead of being rejected with HTTP 503. Non-leaders still report not ready. Enabled by default; disable it with `haPopulateNonLeaderDatastore=false`.
 
 #### Removing a Feature Gate
 
