@@ -115,6 +115,13 @@ deploy:
         kubectl apply -n ${NAMESPACE} \
           -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 
+  ready:
+    - when: {ACCELERATOR_TYPE: [gpu]}
+      run: |
+        # The model servers become Available once the engine has loaded the model
+        kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
+          -l llm-d.ai/guide=optimized-baseline --timeout=30m
+
   # The NPU model server compiles on first start, which outlasts the agentic-api
   # rollout check below, so wait for it first.
   modelserver_ready:
@@ -136,13 +143,6 @@ deploy:
           | envsubst '${LLM_API_BASE}' \
           | kubectl apply -n ${NAMESPACE} -f -
         kubectl rollout status -n ${NAMESPACE} deployment/agentic-api --timeout=120s
-
-  ready:
-    - when: {ACCELERATOR_TYPE: [gpu]}
-      run: |
-        # The model servers become Available once the engine has loaded the model
-        kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
-          -l llm-d.ai/guide=optimized-baseline --timeout=30m
 
 verify:
   endpoint:
