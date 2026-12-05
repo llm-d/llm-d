@@ -3,9 +3,6 @@ kind: Kustomization
 resources:
   - ../../../base
 
-components:
-  - ../../../../../../../recipes/modelserver/components/images/gpu-vllm/release
-
 labels:
   - pairs:
       llm-d.ai/guide: tiered-prefix-cache
@@ -13,3 +10,14 @@ labels:
     includeTemplates: true
 patches:
   - path: patch-vllm.yaml
+
+# LMCacheConnectorV1 crashes at engine startup on vLLM v0.34.0: the CUDA image
+# installs lmcache 0.5.8 (requirements/kv_connectors.txt pins only >= 0.5.6),
+# which removed lmcache.integration.vllm.vllm_v1_adapter, the module the
+# built-in connector imports. Overridden from the release component's v0.34.0
+# to the last image built with a compatible lmcache, until the fix for
+# https://github.com/vllm-project/vllm/issues/69358 ships in a release image.
+images:
+  - name: docker.io/vllm/vllm-openai
+    newName: docker.io/vllm/vllm-openai
+    newTag: v0.33.0
