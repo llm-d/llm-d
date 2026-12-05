@@ -38,8 +38,7 @@ spec:
                     "lmcache.mp.host": "tcp://xpu-vllm-lmcache",
                     "lmcache.mp.port": 5555,
                     "lmcache.mp.mp_transfer_mode": "engine_driven",
-                    "lmcache.mp.use_vmm_api": false
-                  }
+                    "lmcache.mp.use_vmm_api": false}
                 }' \
                 --shutdown-timeout=45
           env:
