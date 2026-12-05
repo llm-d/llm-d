@@ -64,7 +64,7 @@ P/D disaggregation requires a KV transfer connector to move KV cache blocks from
 | TPUConnector / TPUConnectorHMA | `tpu/*` | TPU ICI / DCN | From `tpu_inference`; HMA on TPU7x. |
 | IluNixlConnector | `iluvatar/vllm/base` | UCX with CUDA-aware transports | Iluvatar's fork of NixlConnector. See the [Iluvatar tab](#2-deploy-the-model-server). |
 | NixlConnector | `biren/vllm/base` | RDMA (`UCX_TLS=rc_v`) | Biren 166M, `kv_buffer_device=cpu`. See the [Biren tab](#2-deploy-the-model-server). |
-| MooncakeConnector | `mthreads/vllm/base` | TCP via Mooncake MUSA transport | MTT S5000 compatibility path; requires the same TP on prefill and decode. See the [Moore Threads tab](#2-deploy-the-model-server). |
+| MooncakeConnector | `mthreads/vllm/base` | TCP via Mooncake MUSA transport | MTT S5000 compatibility path; requires the same TP on prefill and decode. The `mthreads/vllm/rdma-sriov` overlay switches the same topology to RDMA over an SR-IOV VF. See the [Moore Threads tab](#2-deploy-the-model-server). |
 | SGLang mooncake | `mthreads/sglang/base`, `hygon/sglang/base` | RDMA via Mooncake Transfer Engine | SGLang `--disaggregation-transfer-backend mooncake` (not vLLM `MooncakeConnector`). Same TP on prefill and decode. |
 | SGLang raiden | `tpu/v7/sglang` | TCP over DCN via tpu-sync | SGLang `--disaggregation-transfer-backend raiden` on Torch TPU; the decode pulls each chunk's pages as the prefill commits them. See the [Google TPU tab](#2-deploy-the-model-server). |
 
@@ -130,7 +130,8 @@ git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANC
 | `amd` | `nixl/base`, `nixl/oci`, `nixl/tensorwave`, `moriio/base` |
 | `xpu` | `base`, `rdma` |
 | `tpu/v5p`, `tpu/v6`, `tpu/v7`, `tpu/v7-dynamic-slice` | `gke` |
-| `iluvatar`, `metax`, `hygon`, `biren`, `mthreads`, `npu` | `base` |
+| `iluvatar`, `metax`, `hygon`, `biren`, `npu` | `base` |
+| `mthreads` | `base`, `rdma-sriov` |
 
 - `base`: generic Kubernetes cluster.
 - `gke`: on NVIDIA GPU, GKE A3/A4 with GPU DRA and DRANet RoCE (see the platform table in [Prerequisites](#prerequisites)); `gke/a4x` and `gke/a4xmax` target GKE A4X / A4X Max (GB200 / GB300). On TPU, the GKE TPU node pools described in the model server step.
@@ -139,6 +140,7 @@ git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANC
 - `nixl/*`: `NixlConnector` on AMD; `nixl/oci` targets OCI OKE `BM.GPU.MI300X.8` with SR-IOV RDMA VFs, and `nixl/tensorwave` targets TensorWave.
 - `moriio/base`: `MoRIIOConnector` instead of NIXL, serving `Qwen/Qwen3-32B` (set `MODEL` accordingly).
 - `rdma` (Intel XPU): NIXL over RDMA instead of TCP.
+- `rdma-sriov` (Moore Threads): the same P/D topology with `MooncakeConnector` over RDMA on a per-pod SR-IOV VF, vLLM only.
 
 **Set the guide-specific environment variables:**
 
@@ -152,7 +154,7 @@ export MONITORING_VALUES=
 export ACCELERATOR_VALUES=
 export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, iluvatar, metax, hygon, biren, mthreads, npu
 export MODEL_SERVER=vllm # options: vllm, sglang
-export INFRA_PROVIDER=base # options: base, gke, gke/a4x, gke/a4xmax, coreweave, aws, cks-mooncake, nixl/base, nixl/amd-ci, nixl/oci, nixl/tensorwave, moriio/base, moriio/amd-ci, moriio/amd-ci-1p1d-tp8, rdma; valid values per accelerator: table above
+export INFRA_PROVIDER=base # options: base, gke, gke/a4x, gke/a4xmax, coreweave, aws, cks-mooncake, nixl/base, nixl/amd-ci, nixl/oci, nixl/tensorwave, moriio/base, moriio/amd-ci, moriio/amd-ci-1p1d-tp8, rdma, rdma-sriov; valid values per accelerator: table above
 export MODEL=openai/gpt-oss-120b # set to the model your accelerator serves (Supported Accelerators and Model Servers table); the AMD MoRIIO overlays (INFRA_PROVIDER=moriio/*) serve Qwen/Qwen3-32B
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
 ```
@@ -316,7 +318,7 @@ kubectl apply -n ${NAMESPACE} \
 ```
 <!-- guide:deploy.modelserver.standard[0] end -->
 
-The GPU overlays enable tool calling and reasoning parsing with `--enable-auto-tool-choice --tool-call-parser=openai --reasoning-parser=openai_gptoss`.
+The GPU overlays enable tool calling and reasoning parsing: vLLM with `--enable-auto-tool-choice --tool-call-parser=openai --reasoning-parser=openai_gptoss`, and SGLang with `--tool-call-parser=gpt-oss --reasoning-parser=gpt-oss`.
 
 </details>
 <details data-when="ACCELERATOR_TYPE=xpu">
@@ -593,7 +595,7 @@ Both overlays request `mthreads.com/gpu` and run prefill and decode as one `Disa
 
 - Moore Threads GPU Operator / device plugin exposing `mthreads.com/gpu`, plus RuntimeClass `mthreads`.
 - InfiniBand device plugin exposing `rdma/ib` (edit the resource name in the patches if yours differs, e.g. `rdma/hca` or `rdma/roce_gdr`). `mt_peermem` is a **node** module for GPUDirect RDMA; load it on the node, do not request it as a Pod resource.
-- Image `registry.mthreads.com/devtech/sglang-dsv4:1.0` (air-gapped sites can retag).
+- Image `registry.mthreads.com/devtech/sglang-dsv4:3.1-20260907` (air-gapped sites can retag).
 - Pods get `IPC_LOCK` and Unconfined seccomp so Mooncake can pin memory. They are not privileged.
 - Prefill↔Decode reachability on HTTP 8000/8200 and Mooncake bootstrap TCP **8998**, plus RDMA between the injected IB devices.
 
@@ -615,8 +617,16 @@ The routing sidecar sets `bootstrap_host` to the InferencePool **Pod IP**. Moonc
 - Decode: `MooncakeConnector`, `kv_role=kv_consumer`, `mooncake_protocol=tcp`.
 - Decode sidecar: `--kv-connector=mooncake`, `--mooncake-bootstrap-port=8998`.
 - Prefill and Decode use `kv_load_failure_policy=fail` so a failed KV pull is visible as an inference error instead of silently recomputing the prompt.
-- The standalone-store settings are a separate RDMA-backed Mooncake Store setup. They are not required for this single-node P2P validation. A successful HTTP response alone is not sufficient: inspect the vLLM logs for `Using MUSA transport`, Mooncake bootstrap startup, and successful KV-transfer metrics.
+- This topology is pure P2P: `MooncakeConnector` moves KV blocks directly from Prefill to Decode. It deploys no Mooncake Master, Store, or Client and needs no `mooncake_config.json`; the transport comes from the connector's `kv_connector_extra_config`.
 - `guides/pd-disaggregation/router/pd-disaggregation.values.yaml` is enough for a functional smoke test, but its `peakPrefillThroughput: 33821` is an NVIDIA H200 reference value. Do not use it for MTT S5000 performance claims; measure the MThreads Qwen3-32B TP=4 prefill path with the calibration recipe and override the value.
+
+**RDMA variant** (`mthreads/vllm/rdma-sriov`): the same prefill `TP=4` + decode `TP=4` topology with `mooncake_protocol=rdma` over a per-pod SR-IOV VF. It keeps the base P/D wiring and adds:
+
+- an `isRdma` RDMA device plugin exposing `rdma/rdma_shared_device`, and SR-IOV VFs on the RoCE network;
+- one VF NAD per role (the overlay ships `mthreads-sriov-vf0`/`mthreads-sriov-vf1` as examples);
+- `rdma/rdma_shared_device` in the role requests. `IPC_LOCK`, which the TCP base already grants, is enough for RDMA memory registration (`ib_umem_get()` does not enforce `RLIMIT_MEMLOCK` with it), so no `ulimit` wrapper is needed.
+
+Edit the overlay's example values before applying: the VF PCI addresses and IPAM in its `network-attachment-definitions.yaml`, the per-role `device_name` (`mlx5_10`/`mlx5_11`) in its role patches, and pin both roles to the same node. Use it only when the cluster provides RDMA; the TCP base needs none of these. On the RDMA path the vLLM log shows `The Mooncake Transfer Engine is using rdma as its protocol.`
 
 Treat the vLLM path as a compatibility smoke test until a clean multi-hour soak and hardware-specific calibration have been completed.
 

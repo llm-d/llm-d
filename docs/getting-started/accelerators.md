@@ -136,7 +136,7 @@ paths. The device plugin must expose `mthreads.com/gpu`.
 ### vLLM
 
 - **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/vllm/base`](../../guides/optimized-baseline/modelserver/mthreads/vllm/base/) — Qwen3-32B, TP=8.
-- **P/D disaggregation** (one 8-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA.
+- **P/D disaggregation** (one 8-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA. The [`rdma-sriov`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/) overlay switches the same topology to RDMA over an SR-IOV VF.
 
 ### SGLang
 
@@ -193,5 +193,5 @@ per llm-d release tag against the release image and record the result.
 CPU-only inference is supported for deployments without GPU accelerators. This expects 4th Gen Intel Xeon processors (Sapphire Rapids) or later, or equivalent AMD processors. Each replica requires a minimum of 64 CPU cores and 64GB RAM.
 
 **Set `MODEL` when running the guide's steps.** The CPU overlay serves
-`meta-llama/Llama-3.2-3B-Instruct`, while the guide defaults `MODEL` to `Qwen/Qwen3-32B`. Export
-`MODEL=meta-llama/Llama-3.2-3B-Instruct` so the validation and benchmark steps address the served model.
+`Qwen/Qwen3-1.7B`, while the guide defaults `MODEL` to `Qwen/Qwen3-32B`. Export
+`MODEL=Qwen/Qwen3-1.7B` so the validation and benchmark steps address the served model.

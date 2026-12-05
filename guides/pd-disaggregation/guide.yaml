@@ -106,6 +106,7 @@ support:
       model: Qwen/Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
+        - {name: rdma-sriov, label: "RDMA (SR-IOV)", engines: [vllm]}
       engines: {vllm: community, sglang: community}
     npu:
       label: Rebellions NPU
@@ -137,7 +138,7 @@ env:
     # GPU; nixl/* or moriio/* on AMD; rdma: NIXL over RDMA on Intel XPU).
     INFRA_PROVIDER:
       default: base
-      values: [base, gke, gke/a4x, gke/a4xmax, coreweave, aws, cks-mooncake, nixl/base, nixl/amd-ci, nixl/oci, nixl/tensorwave, moriio/base, moriio/amd-ci, moriio/amd-ci-1p1d-tp8, rdma]
+      values: [base, gke, gke/a4x, gke/a4xmax, coreweave, aws, cks-mooncake, nixl/base, nixl/amd-ci, nixl/oci, nixl/tensorwave, moriio/base, moriio/amd-ci, moriio/amd-ci-1p1d-tp8, rdma, rdma-sriov]
       comment: "valid values per accelerator: table above"
 
     MODEL: {default: "openai/gpt-oss-120b", comment: "set to the model your accelerator serves (Supported Accelerators and Model Servers table); the AMD MoRIIO overlays (INFRA_PROVIDER=moriio/*) serve Qwen/Qwen3-32B"}

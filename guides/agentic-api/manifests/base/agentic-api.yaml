@@ -21,7 +21,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: agentic-api
-          image: vllm/agentic-api:v0.9.0
+          image: vllm/agentic-api:v0.10.0
           imagePullPolicy: IfNotPresent
           args:
             # Substituted by envsubst; see kustomization.yaml for the per-mode values.
@@ -49,6 +49,7 @@ spec:
               path: /ready
               port: http
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 30
           livenessProbe:
             httpGet:

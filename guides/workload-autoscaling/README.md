@@ -4,31 +4,21 @@
 [![KEDA+EPP Queue E2E (GKE GPU)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-workload-autoscaling-keda-epp-gke-acc-gpu-vllm-x.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-workload-autoscaling-keda-epp-gke-acc-gpu-vllm-x.yaml)
 [![KEDA+EPP E2E (OCP GPU)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-workload-autoscaling-keda-epp-ibm-acc-gpu-vllm-x.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-workload-autoscaling-keda-epp-ibm-acc-gpu-vllm-x.yaml)
 
-> [!WARNING]
-> **The Workload Variant Autoscaler (WVA) is deprecated.** The WVA path is no
-> longer developed and receives no further releases; `v0.9.0` is the final
-> version, and the guide assets in [`wva/`](./wva/) are pinned to it. WVA-based
-> features, including Replica Rebalancing (since removed),
-> are deprecated along with it. New deployments should use one of the KEDA + EPP
-> paths below; existing WVA deployments should migrate to the
-> [KEDA + EPP Metrics guide](./keda-epp/README.md) and select its saturation
-> signal overlay, the closest replacement for WVA's saturation signal.
-
 Traditional autoscaling indicators like resource utilization metrics (CPU/GPU) are often lagging indicators: they only reflect saturation after it has already occurred, by which point latency has spiked and requests may be failing. For LLM inference, this problem is compounded by the fact that GPU utilization is often pegged near 100% during active batching regardless of actual load, making it an entirely unreliable signal.
 
 Effective LLM autoscaling requires proactive, SLO-aware signals that reflect the true state of the inference system (queue depth, in-flight request counts, and KV cache pressure) so that capacity can be added before end-user latency is impacted.
 
-This guide covers the autoscaling strategies available in llm-d. The EPP paths use KEDA as the scaling primitive, while the WVA path publishes a desired-replica metric for an HPA or KEDA. The paths differ in the use cases they target, the metrics that drive them, and the operational complexity they require.
+This guide covers the autoscaling strategies available in llm-d. The paths use KEDA as the scaling primitive. They differ in the use cases they target, the metrics that drive them, and the operational complexity they require.
 
 ## Prerequisites
 
 Before choosing an autoscaling path, you must have a monitoring stack. KEDA's
 Prometheus scaler queries Prometheus directly; deployments using the legacy
-direct-HPA path or the current WVA example may also require Prometheus Adapter.
+direct-HPA path may also require Prometheus Adapter.
 
 ### Prometheus
 
-You must have a Prometheus instance running in your cluster. See [Prometheus Setup Guide](../../docs/operations/observability/setup.md) for guidance on setting up Prometheus. Make sure to enable TLS as WVA requires it to securely access the Prometheus API.
+You must have a Prometheus instance running in your cluster. See [Prometheus Setup Guide](../../docs/operations/observability/setup.md) for guidance on setting up Prometheus. Make sure to enable TLS to securely access the Prometheus API.
 
 ### Kubernetes Metrics Adapter
 
@@ -79,37 +69,33 @@ The [Token-Aware Autoscaling](./keda-epp-token-aware/README.md) path scales on *
 
 This path measures each phase in its own unit: prefill divides the EPP's in-flight token backlog by a calibrated `peakPrefillThroughput` to get **seconds of queue wait**, comparable directly against a share of your TTFT SLO, while decode reads per-pod KV cache occupancy. Overlays are provided for both topologies: P+D co-located (both phases in one pod) and P/D-disaggregated (split across pods). Best when prompt sizes vary widely, or when you want the prefill threshold derived from a latency target rather than tuned by trial. Requires one calibration run per hardware/model combination.
 
+#### Uncached-Concurrency Autoscaling
+
+The [Uncached-Concurrency Autoscaling](./keda-epp-uncached-concurrency/README.md) path sizes the prefill and decode roles of a P/D-disaggregated deployment independently. Prefill scales on the offered *uncached* prompt tokens per second. Decode scales on requests in progress, guarded by offered output-token demand, KV cache usage and inter-token latency (ITL).
+
+Choose it over token-aware autoscaling when prefix caching absorbs a large or changing share of prompt tokens, since a raw prompt-token count then overstates prefill work. It targets the P/D topology only.
+
 #### SLO-Aware Autoscaling (KEDA + estimated latency)
 
 A specialization of this path drives the HPA from the pool's **latency** rather than its queue depth. The [SLO-Aware Autoscaling](./slo-aware/README.md) sub-path scales directly against latency SLOs, using the EPP's **estimated** TTFT/TPOT as the signal: either its ML-predicted latency (from the online-trained predictor) or the actual measured latency aggregated in real time when the predictor isn't enabled.
 
 A Prometheus recording rule turns that estimate into a single saturation ratio (latency ÷ SLO), and a KEDA `ScaledObject` with an [expr-lang](https://expr-lang.org/) formula computes the desired replica count and drives a standard HPA, no custom controller. With the ML predictor, capacity is added as pressure builds rather than after the queue has already formed. Best when clients express per-request latency SLOs and you want scaling driven by the objective itself rather than a proxy metric.
 
-### KEDA + WVA Metrics (Deprecated)
-
-> [!WARNING]
-> This path is deprecated and pinned to WVA `v0.9.0`. See the note at the top of
-> this guide.
-
-The [Workload Variant Autoscaler (WVA)](./wva/README.md) path integrates KEDA with the aggregated signal emitted by WVA: `wva_desired_replicas`.
-
-WVA is designed for operators running multiple variants of the same model across different GPU hardware types (A100s, H100s, L4s), each with different cost and performance characteristics. WVA continuously monitors KV cache utilization, queue depth, and performance budgets to determine optimal replica counts across variants. Rather than scaling all variants equally, WVA preferentially adds capacity on the cheapest available variant and removes it from the most expensive, optimizing infrastructure cost without violating latency SLOs.
-
 ## Choosing a Scaling Signal
 
-| | [In-flight / Queue Autoscaling](./keda-epp/README.md) | [Saturation-based Autoscaling](../../docs/architecture/autoscaling/keda-epp.md#scaling-signals) | [Token-Aware Autoscaling](./keda-epp-token-aware/README.md) | [SLO-Aware Autoscaling](./slo-aware/README.md) | [KEDA + WVA Metrics](./wva/README.md) |
+| | [In-flight / Queue Autoscaling](./keda-epp/README.md) | [Saturation-based Autoscaling](../../docs/architecture/autoscaling/keda-epp.md#scaling-signals) | [Token-Aware Autoscaling](./keda-epp-token-aware/README.md) | [Uncached-Concurrency Autoscaling](./keda-epp-uncached-concurrency/README.md) | [SLO-Aware Autoscaling](./slo-aware/README.md) |
 | --- | --- | --- | --- | --- | --- |
-| **Best for** | Homogeneous deployments; scale on in-flight load (default) or absolute queue depth / running requests (per-deployment thresholds, no over-provisioning) | Homogeneous deployments; scale on a normalized saturation ratio (leading, more portable thresholds, can potentially over-provision) | Deployments with heterogeneous prompt sizes; scale on token backlog, with the prefill threshold derived from a TTFT SLO | Single-pool deployments with per-request latency SLOs, scaled on predicted latency | Multi-variant deployments with cost-aware placement across heterogeneous hardware |
-| **Scaling signal** | EPP in-flight requests (default, no Flow Control), or EPP queue depth plus running-request count (requires Flow Control) | normalized pool saturation level (0.0-1.0+) and running request count | EPP in-flight tokens ÷ calibrated prefill throughput (seconds of backlog), and per-pod KV cache occupancy | EPP estimated TTFT/TPOT (ML-predicted, or measured) vs the SLO | KV cache utilization, queue depth, performance budgets |
-| **Cost optimization** | None - scales based on load signals only | None - scales based on load signals only | None - scales based on load signals only | Minimizes replicas needed to meet the SLO | Optimizes across variants by preferring lower-cost hardware |
-| **Additional components** | KEDA and Prometheus only | KEDA and Prometheus only | KEDA and Prometheus, plus one `peakPrefillThroughput` calibration run | KEDA + one Prometheus recording rule | KEDA and WVA controller |
-| **Scale to zero** | Supported | Supported (Needs Validation) | Supported (Needs Validation) | Supported (via KEDA) | Supported |
+| **Best for** | Homogeneous deployments; scale on in-flight load (default) or absolute queue depth / running requests (per-deployment thresholds, no over-provisioning) | Homogeneous deployments; scale on a normalized saturation ratio (leading, more portable thresholds, can potentially over-provision) | Deployments with heterogeneous prompt sizes; scale on token backlog, with the prefill threshold derived from a TTFT SLO | P/D deployments where prefix caching absorbs a large or changing share of prompt tokens; prefill scales on uncached prompt tokens, decode on concurrency | Single-pool deployments with per-request latency SLOs, scaled on predicted latency |
+| **Scaling signal** | EPP in-flight requests (default, no Flow Control), or EPP queue depth plus running-request count (requires Flow Control) | normalized pool saturation level (0.0-1.0+) and running request count | EPP in-flight tokens ÷ calibrated prefill throughput (seconds of backlog), and per-pod KV cache occupancy | Prefill: offered uncached prompt tokens/s. Decode: requests in progress, guarded by offered output-token demand, KV cache usage and ITL | EPP estimated TTFT/TPOT (ML-predicted, or measured) vs the SLO |
+| **Cost optimization** | None - scales based on load signals only | None - scales based on load signals only | None - scales based on load signals only | None - scales based on load signals only | Minimizes replicas needed to meet the SLO |
+| **Additional components** | KEDA and Prometheus only | KEDA and Prometheus only | KEDA and Prometheus, plus one `peakPrefillThroughput` calibration run | KEDA and Prometheus; constants calibrated per hardware/model | KEDA + one Prometheus recording rule |
+| **Scale to zero** | Supported | Supported (Needs Validation) | Supported (Needs Validation) | Not supported (`minReplicaCount` is at least 1) | Supported (via KEDA) |
 
 ## Observability & Troubleshooting
 
 Autoscaling is a closed loop, so the useful view is not a single metric but the **composed signal** across the model servers, the autoscaler, and the resulting pool. Watch the loop end to end: a demand signal rises, the autoscaler raises a replica target, new replicas become ready, and the demand signal comes back down. When scaling misbehaves, the break is almost always at one of those handoffs.
 
-Full definitions for the model-server and EPP signals live in the [metric reference](../../docs/operations/observability/metrics.md#metric-reference) and [PromQL reference](../../docs/operations/observability/promql.md); WVA's own metrics are defined in the [WVA Prometheus reference](https://github.com/llm-d/llm-d-autoscaling/blob/main/legacy/docs/developer-guide/prometheus.md).
+Full definitions for the model-server and EPP signals live in the [metric reference](../../docs/operations/observability/metrics.md#metric-reference) and [PromQL reference](../../docs/operations/observability/promql.md).
 
 ### Key metrics for this path
 
@@ -117,15 +103,13 @@ Full definitions for the model-server and EPP signals live in the [metric refere
 | ------------------- | -------- | ---------------- |
 | Demand | `vllm:num_requests_waiting`, `vllm:kv_cache_usage_perc` ([PromQL → Basic Model Serving](../../docs/operations/observability/promql.md#basic-model-serving)) | The leading indicators autoscaling exists to react to. Queue depth and KV pressure rise before latency does |
 | Demand (EPP view) | `llm_d_epp_request_running` ([Metrics → EPP](../../docs/operations/observability/router-metrics.md)) | On the KEDA + EPP path this is the scaling signal itself. Compare it against replica count to see whether scaling is tracking demand |
-| Decision (WVA) | `wva_desired_replicas`, `wva_current_replicas`, `wva_saturation_utilization` | WVA's replica target vs. what is running. A gap that persists means the decision is made but not being actuated |
-| Input health (WVA) | `wva_metrics_freshness_status` | WVA scales on scraped Prometheus data. Stale inputs produce stale decisions, so a bad-freshness signal explains "why isn't it scaling" before you touch thresholds |
 | Convergence | `llm_d_epp_ready_endpoints` ([Metrics → EPP](../../docs/operations/observability/router-metrics.md)) | The pool the router can actually route to. If desired replicas climb but ready endpoints do not follow, new pods are not becoming Ready |
 | Outcome | `vllm:time_to_first_token_seconds`, `vllm:num_requests_waiting` ([Metrics → vLLM](../../docs/operations/observability/model-server-metrics.md#vllm)) | Confirms the loop closed: after capacity lands, queue depth and TTFT should recover. If they do not, you scaled on the wrong signal |
 
 ### Common failure modes
 
-- **Demand signal saturated but replicas flat** - the autoscaler is not reacting. On the WVA path check `wva_metrics_freshness_status` and `wva_desired_replicas` for the variant; on the KEDA + EPP path check that the `ScaledObject` is Ready and the external metric is resolving. See the metric-plumbing steps in the [KEDA + EPP troubleshooting](./keda-epp/README.md#troubleshooting) section.
-- **Replica target climbs but the pool does not grow** - `wva_desired_replicas` (or the HPA desired count) rises while `wva_current_replicas` / `llm_d_epp_ready_endpoints` lag. New pods are not scheduling or not passing readiness, usually GPU quota or image pull. See [Desired replicas increase but new replicas are not Ready](./keda-epp/README.md#desired-replicas-increase-but-new-replicas-are-not-ready).
+- **Demand signal saturated but replicas flat** - the autoscaler is not reacting. Check that the `ScaledObject` is Ready and the external metric is resolving. See the metric-plumbing steps in the [KEDA + EPP troubleshooting](./keda-epp/README.md#troubleshooting) section.
+- **Replica target climbs but the pool does not grow** - The HPA desired count rises while `llm_d_epp_ready_endpoints` lags. New pods are not scheduling or not passing readiness, usually GPU quota or image pull. See [Desired replicas increase but new replicas are not Ready](./keda-epp/README.md#desired-replicas-increase-but-new-replicas-are-not-ready).
 - **Replicas flapping** - the target oscillates and pods churn. Thresholds are too tight for the demand pattern; widen the stabilization window or the scaling band. See [Choosing Scaling Thresholds](../../docs/architecture/autoscaling/keda-epp.md#dual-metric-strategy).
 
 For alert rules covering the model-server and EPP signals, see [Alerting](../../docs/operations/observability/alerting.md).

@@ -319,6 +319,26 @@ def test_unhashable_yaml_key_is_reported_as_finding():
     assert "unhashable" in finding.message
 
 
+def test_requirements_block_is_accepted():
+    data = _minimal(requirements={"cluster": {"crds": ["a.example.io"]}, "modelServer": {}})
+    assert guide.Guide.from_text(yaml_text=yaml.safe_dump(data)).check_yaml().ok()
+
+
+@pytest.mark.parametrize(
+    "requirements, message",
+    [
+        (["cluster"], "requirements: must be a map"),
+        ({"network": {}}, "requirements: unknown key 'network'"),
+        ({"cluster": ["crds"]}, "requirements.cluster: must be a map"),
+        ({"modelServer": None}, "requirements.modelServer: must be a map"),
+    ],
+)
+def test_malformed_requirements_fail_validation(requirements, message):
+    data = _minimal(requirements=requirements)
+    findings = guide.Guide.from_text(yaml_text=yaml.safe_dump(data)).check_yaml()
+    assert any(message in str(f) for f in findings)
+
+
 def test_cli_refuses_invalid_yaml(tmp_path, capsys):
     bad_yaml = "name: broken\nenv: {static: {}}\n"  # missing required deploy
     bad = tmp_path / "guide.yaml"
@@ -330,6 +350,28 @@ def test_cli_refuses_invalid_yaml(tmp_path, capsys):
     # a stream bound at import time, which pytest capture fixtures can't see).
     findings = guide.Guide.from_text(yaml_text=bad_yaml).check()
     assert any("missing required key 'deploy'" in str(f) for f in findings)
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        # Resolves, but to a string that render cannot fill.
+        ("name", "don't know how to render node of type str"),
+        # Does not resolve at all; same message as before render was added.
+        ("nope", "path 'nope' not found in YAML"),
+    ],
+)
+def test_check_md_reports_markers_that_render_rejects(path, expected):
+    md = f"# Probe\n\n<!-- guide:{path} start -->\n```bash\necho x\n```\n<!-- guide:{path} end -->\n"
+    g = guide.Guide.from_text(yaml_text=yaml.safe_dump(_minimal()), md_text=md)
+    findings = list(g.check())
+    assert len(findings) == 1, findings
+    (f,) = findings
+    assert f.source == "md" and f.line == 3
+    assert f.message == f"guide:{path} — {expected}"
+    # check now agrees with render about this marker.
+    with pytest.raises(guide.GuideError):
+        guide.render_md(g.data, md)
 
 
 def test_cli_emits_to_stdout(tmp_path, capsys):
@@ -373,17 +415,67 @@ def test_cli_selection_flags_still_guarded(command, tmp_path, capsys):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("model", ["nemotron-3-ultra", "qwen3-5-397b"])
+@pytest.mark.parametrize(
+    ("guide_relpath", "monitoring_path", "extra_vars", "expect_when_enabled"),
+    [
+        (
+            "models/nemotron-3-ultra",
+            "${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd",
+            {},
+            True,
+        ),
+        (
+            "models/qwen3-5-397b",
+            "${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd",
+            {},
+            True,
+        ),
+        (
+            "models/deepseek-v4",
+            "${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring",
+            {},
+            True,
+        ),
+        (
+            "models/glm-5-2",
+            "${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring",
+            {"ACCELERATOR_TYPE": "gpu"},
+            True,
+        ),
+        (
+            "models/glm-5-2",
+            "${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring",
+            {"ACCELERATOR_TYPE": "tpu"},
+            False,
+        ),
+        (
+            "models/kimi-k3-1",
+            "${REPO_ROOT}/guides/recipes/modelserver/components/monitoring",
+            {},
+            True,
+        ),
+        (
+            "wide-ep",
+            "${REPO_ROOT}/guides/${GUIDE_NAME}/monitoring",
+            {},
+            True,
+        ),
+    ],
+)
 @pytest.mark.parametrize("monitoring", [None, "false", "true"])
-def test_model_monitoring_cleanup_matches_deployment(model, monitoring):
-    model_guide = guide.Guide.load(GUIDES_DIR / "models" / model)
-    variables = {} if monitoring is None else {"MONITORING": monitoring}
-    deploy = model_guide.emit(["deploy.monitoring"], variables=variables)
-    cleanup = model_guide.emit(["cleanup"], variables=variables)
-    monitoring_path = "${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd"
+def test_model_monitoring_cleanup_matches_deployment(
+    guide_relpath, monitoring_path, extra_vars, expect_when_enabled, monitoring
+):
+    target_guide = guide.Guide.load(GUIDES_DIR / guide_relpath)
+    variables = dict(extra_vars)
+    if monitoring is not None:
+        variables["MONITORING"] = monitoring
+    deploy = target_guide.emit(["deploy.monitoring"], variables=variables)
+    cleanup = target_guide.emit(["cleanup"], variables=variables)
+    expected = (monitoring == "true") and expect_when_enabled
 
-    assert (monitoring_path in deploy) == (monitoring == "true")
-    assert (monitoring_path in cleanup) == (monitoring == "true")
+    assert (monitoring_path in deploy) == expected
+    assert (monitoring_path in cleanup) == expected
     assert "helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}" in cleanup
     assert "kubectl delete namespace ${NAMESPACE}" in cleanup
 

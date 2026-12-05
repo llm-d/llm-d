@@ -35,6 +35,19 @@ case "$command_name:$1" in
       secret|configmap)
         exit 1
         ;;
+      pods)
+        # A Prometheus operator already running in another namespace.
+        # STUB_OPERATOR_IMAGE is its container image; unset means there is none.
+        if [[ -n "${STUB_OPERATOR_IMAGE:-}" ]]; then
+          case " $* " in
+            *" -o name "*) printf '%s\n' 'pod/prometheus-operator-0' ;;
+            *" -o jsonpath="*) printf '%s' "$STUB_OPERATOR_IMAGE" ;;
+            *" -o "*) ;;
+            *) printf '%s\n' 'monitoring   prometheus-operator-0   1/1   Running   0   1d' ;;
+          esac
+        fi
+        exit 0
+        ;;
       svc)
         # jaeger-collector lookups. STUB_JAEGER_NAMESPACES lists the namespaces
         # holding one, space-separated; unset means tracing is not installed.

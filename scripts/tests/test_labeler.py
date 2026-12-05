@@ -174,10 +174,9 @@ class LabelerTaxonomyTests(unittest.TestCase):
         for child in guides_dir.iterdir():
             if child.is_dir() and child not in meta_dirs:
                 candidate_dirs.add(child)
-        for marker in ("guide.yaml", "OWNERS"):
-            for path in guides_dir.rglob(marker):
-                if path.parent not in meta_dirs and path.parent != guides_dir:
-                    candidate_dirs.add(path.parent)
+        for path in guides_dir.rglob("guide.yaml"):
+            if path.parent not in meta_dirs and path.parent != guides_dir:
+                candidate_dirs.add(path.parent)
 
         manifest = yaml.safe_load(GUIDES_MANIFEST_PATH.read_text(encoding="utf-8"))
         for section in manifest.get("sections", {}).values():
@@ -314,12 +313,8 @@ class LabelerTaxonomyTests(unittest.TestCase):
             {"area/ci"},
         )
         self.assertEqual(
-            self.evaluate_all(["OWNERS"]),
+            self.evaluate_all(["CODEOWNERS"]),
             {"area/ci"},
-        )
-        self.assertEqual(
-            self.evaluate_all(["guides/flow-control/OWNERS"]),
-            {"area/guides", "area/router", "area/flowcontrol"},
         )
         self.assertEqual(
             self.evaluate_all(["release/README.md"]),
@@ -564,7 +559,7 @@ class LabelerTaxonomyTests(unittest.TestCase):
             "ISSUE_BODY",
             "ISSUE_NUMBER",
             fr_body,
-            current_labels=["enhancement", "triage"],
+            current_labels=["enhancement"],
         )
         self.assertEqual(added, ["area/docs", "area/flowcontrol", "area/router"])
 
@@ -582,7 +577,7 @@ class LabelerTaxonomyTests(unittest.TestCase):
             "ISSUE_BODY",
             "ISSUE_NUMBER",
             bug_body,
-            current_labels=["bug", "triage"],
+            current_labels=["bug"],
         )
         self.assertEqual(bug_added, ["area/batch"])
 
@@ -592,7 +587,7 @@ class LabelerTaxonomyTests(unittest.TestCase):
             "ISSUE_BODY",
             "ISSUE_NUMBER",
             empty_bug_body,
-            current_labels=["bug", "triage"],
+            current_labels=["bug"],
         )
         self.assertEqual(empty_added, [])
 

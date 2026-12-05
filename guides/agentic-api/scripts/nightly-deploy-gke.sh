@@ -15,9 +15,10 @@
 # rendered from, so a guide fix reaches the nightly without a second edit.
 # Every deviation from the guide defaults is a CI-only override marked below.
 #
-# Environment knobs (all optional): OUTPUT_DIR (emitted scripts and rendered
-# files, default /tmp/agentic-api.ci), CRD_RETRY_DELAY, MODELSERVER_TIMEOUT
-# (default 30m), POSTGRES_STORAGE_CLASS (default standard-rwo).
+# Environment knobs (all optional): MODEL_SERVER (vllm or sglang, default vllm),
+# OUTPUT_DIR (emitted scripts and rendered files, default /tmp/agentic-api.ci),
+# CRD_RETRY_DELAY, MODELSERVER_TIMEOUT (default 30m), POSTGRES_STORAGE_CLASS
+# (default standard-rwo).
 
 set -euo pipefail
 
@@ -31,6 +32,7 @@ REPO_ROOT="${REPO_ROOT:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
 
 GUIDE_DIR="${REPO_ROOT}/guides/agentic-api"
 OUTPUT_DIR="${OUTPUT_DIR:-/tmp/agentic-api.ci}"
+MODEL_SERVER="${MODEL_SERVER:-vllm}"
 INFRA_PROVIDER="gke"
 CRD_RETRY_DELAY="${CRD_RETRY_DELAY:-10}"
 MODELSERVER_TIMEOUT="${MODELSERVER_TIMEOUT:-30m}"
@@ -59,6 +61,7 @@ emit() {
     --context ci \
     --var REPO_ROOT="${REPO_ROOT}" \
     --var NAMESPACE="${NAMESPACE}" \
+    --var MODEL_SERVER="${MODEL_SERVER}" \
     --var INFRA_PROVIDER="${INFRA_PROVIDER}" \
     "$@"
 }
@@ -95,7 +98,7 @@ echo "=== Deploying the model server ==="
 #   2. the nightly PriorityClass the reusable creates for allow_gpu_preemption,
 #      so the pod can preempt default-priority GPU pods.
 MS_MANIFEST="${OUTPUT_DIR}/modelserver.yaml"
-kubectl kustomize "${GUIDE_DIR}/modelserver/gpu/vllm/${INFRA_PROVIDER}" > "${MS_MANIFEST}"
+kubectl kustomize "${GUIDE_DIR}/modelserver/gpu/${MODEL_SERVER}/${INFRA_PROVIDER}" > "${MS_MANIFEST}"
 yq -i '(select(.kind == "Deployment") | .spec.replicas) = 1' "${MS_MANIFEST}"
 [ "$(yq 'select(.kind == "Deployment") | .spec.replicas' "${MS_MANIFEST}")" = "1" ] \
   || die "failed to force a single model server replica"
