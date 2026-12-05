@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "label": "VLLM ROCM MORI E/P/D",
-  "message": "dry-run",
-  "color": "blue"
+  "message": "timeout",
+  "color": "yellow"
 }
