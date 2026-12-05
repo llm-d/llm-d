@@ -1,13 +1,14 @@
 ## agent-substrate guide overrides for the llm-d Router.
 ## Layer on top of: recipes/router/base.values.yaml
 ##
-## Combines three capabilities needed by 1,000+ stateful Hermes Agent sandboxes:
-##   1. Session awareness for X-Hermes-Session-Id:
-##      - `agent-identity` extracts `x-hermes-session-id` before flow-control
-##        admission so every Hermes session gets its own per-session FairnessID
-##        queue without clients needing to set `x-llm-d-inference-fairness-id`.
+## Combines three capabilities needed by 1,000+ stateful agent sandboxes:
+##   1. Session awareness for X-Session-Id and X-Hermes-Session-Id:
+##      - `agent-identity` extracts `x-session-id` and `x-hermes-session-id`
+##        before flow-control admission so every agent session gets its own
+##        per-session FairnessID queue without clients needing to set
+##        `x-llm-d-inference-fairness-id`.
 ##      - `session-affinity-scorer` (`strategy: session_id`) binds each active
-##        Hermes session to the replica that served its prior turns for 15m,
+##        agent session to the replica that served its prior turns for 15m,
 ##        keeping resumed agents pinned to the pod holding their HBM or local
 ##        Host-DRAM offloaded KV cache across gVisor pause/resume cycles.
 ##   2. Prefix-cache + real-time token-load routing:
@@ -47,6 +48,7 @@ router:
           - type: agent-identity
             parameters:
               additionalSessionHeaders:
+                - x-session-id
                 - x-hermes-session-id
           - type: approx-prefix-cache-producer
           - type: inflight-load-producer
@@ -55,6 +57,7 @@ router:
               strategy: session_id
               sessionIdConfig:
                 sources:
+                  - header: x-session-id
                   - header: x-hermes-session-id
                   - attribute: agent-identity
                 evictionTtlSeconds: 900
