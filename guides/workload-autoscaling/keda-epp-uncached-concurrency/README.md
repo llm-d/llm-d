@@ -169,18 +169,18 @@ kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
 
 ### 2. Create the TriggerAuthentication Secret (generic Kubernetes only)
 
-On OpenShift, skip this step: the `ocp` overlay provisions its own token. On generic Kubernetes, copy the bundled Prometheus ServiceAccount's token and CA into a `prometheus-token` Secret in the workload namespace:
+On OpenShift, skip this step: the `ocp` overlay provisions its own token. On generic Kubernetes, create a `prometheus-token` Secret in the workload namespace from the CA that signed the bundled Prometheus's HTTPS certificate (the `prometheus-web-tls-ca` ConfigMap that `install-prometheus-grafana.sh -t` creates) and a Prometheus ServiceAccount token:
 
 <!-- guide:deploy.prometheus_auth start -->
 ```bash
 # only when ENV=existing:
-SERVICEACCOUNT_SECRET=$(kubectl get serviceaccount prometheus -n ${MONITORING_NAMESPACE} -o jsonpath='{.secrets[0].name}')
-TOKEN=$(kubectl get secret ${SERVICEACCOUNT_SECRET} -n ${MONITORING_NAMESPACE} -o jsonpath='{.data.token}' | base64 -d)
-CA_CRT=$(kubectl get secret ${SERVICEACCOUNT_SECRET} -n ${MONITORING_NAMESPACE} -o jsonpath='{.data.ca\.crt}' | base64 -d)
-kubectl create secret generic prometheus-token \
-  --from-literal=token="${TOKEN}" \
-  --from-literal=ca.crt="${CA_CRT}" \
-  --dry-run=client -o yaml | kubectl apply -f - -n ${NAMESPACE}
+TOKEN=$(kubectl create token llmd-kube-prometheus-stack-prometheus -n ${MONITORING_NAMESPACE})
+CA_CRT=$(kubectl get configmap prometheus-web-tls-ca -n ${MONITORING_NAMESPACE} -o jsonpath='{.data.ca\.crt}')
+: "${TOKEN:?}" "${CA_CRT:?}" && \
+  kubectl create secret generic prometheus-token \
+    --from-literal=token="${TOKEN}" \
+    --from-literal=ca.crt="${CA_CRT}" \
+    --dry-run=client -o yaml | kubectl apply -f - -n ${NAMESPACE}
 ```
 <!-- guide:deploy.prometheus_auth end -->
 
