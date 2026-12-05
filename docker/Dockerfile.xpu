@@ -2,7 +2,7 @@
 # Override at build time via --build-arg BASE_IMAGE=...
 # The default value here is informational only; the workflow always passes
 # BASE_IMAGE explicitly from docker/common-versions (VLLM_XPU_BASE_IMAGE).
-ARG BASE_IMAGE=vllm/vllm-openai-xpu:v0.30.0
+ARG BASE_IMAGE=vllm/vllm-openai-xpu:v0.34.0
 FROM ${BASE_IMAGE}
 
 # Invalidate subsequent layers to make sure builds are fresh
@@ -12,8 +12,7 @@ RUN if [ -n "${CACHE_BUSTER}" ]; then \
     fi;
 
 SHELL ["/bin/bash", "-c"]
-# vLLM no longer ships the oneAPI development environment, but LMCache's
-# SYCL extension still needs icpx. Match the PyTorch 2.13 XPU toolchain.
+# LMCache's SYCL extension needs the oneAPI C++ compiler.
 ARG ONEAPI_COMPILER_VERSION=2026.0.0-947
 RUN curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | \
         gpg --dearmor -o /usr/share/keyrings/oneapi-archive-keyring.gpg && \
@@ -27,7 +26,10 @@ RUN curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-P
 ENV LD_LIBRARY_PATH=/opt/intel/oneapi/umf/latest/lib:${LD_LIBRARY_PATH}
 
 ARG MAX_JOBS=8
-RUN source /opt/intel/oneapi/setvars.sh --force && \
+# Keep the vLLM runtime libraries ahead of oneAPI during the LMCache build.
+RUN runtime_library_path="$LD_LIBRARY_PATH" && \
+    source /opt/intel/oneapi/setvars.sh --force && \
+    export LD_LIBRARY_PATH="$runtime_library_path:$LD_LIBRARY_PATH" && \
     git clone --depth 1 https://github.com/LMCache/LMCache.git -b v0.5.8 && \
     cd LMCache && pip install -r requirements/build.txt && \
     BUILD_WITH_SYCL=1 uv pip install --no-build-isolation -e .

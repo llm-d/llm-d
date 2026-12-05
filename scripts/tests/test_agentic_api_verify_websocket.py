@@ -64,6 +64,50 @@ class WebSocketTransportTest(unittest.TestCase):
             verify.verify_websocket_responses("https://gateway.example", "test-model")
         raw.close.assert_called_once_with()
 
+    def test_incomplete_event_fails_fast(self):
+        raw = MagicMock()
+        raw.recv.return_value = UPGRADE_RESPONSE
+        incomplete = json.dumps({
+            "type": "response.incomplete",
+            "response": {"id": "resp-1", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}},
+        })
+        with (
+            patch.object(verify.socket, "create_connection", return_value=raw),
+            patch.object(verify, "_ws_recv_frame", side_effect=[incomplete, TimeoutError("should not keep reading")]),
+            self.assertRaisesRegex(RuntimeError, "response.incomplete.*max_output_tokens"),
+        ):
+            verify.verify_websocket_responses("http://gateway.example:9000", "test-model")
+        raw.close.assert_called_once_with()
+
+    def test_failed_event_fails_fast(self):
+        raw = MagicMock()
+        raw.recv.return_value = UPGRADE_RESPONSE
+        failed = json.dumps({
+            "type": "response.failed",
+            "response": {"id": "resp-1", "status": "failed", "error": {"message": "upstream failure"}},
+        })
+        with (
+            patch.object(verify.socket, "create_connection", return_value=raw),
+            patch.object(verify, "_ws_recv_frame", side_effect=[failed, TimeoutError("should not keep reading")]),
+            self.assertRaisesRegex(RuntimeError, "response.failed.*upstream failure"),
+        ):
+            verify.verify_websocket_responses("http://gateway.example:9000", "test-model")
+        raw.close.assert_called_once_with()
+
+    def test_request_uses_deterministic_sampling_and_reasoning_budget(self):
+        raw = MagicMock()
+        raw.recv.return_value = UPGRADE_RESPONSE
+        sent_payloads = []
+        with (
+            patch.object(verify.socket, "create_connection", return_value=raw),
+            patch.object(verify, "_ws_send_text", side_effect=lambda _sock, text: sent_payloads.append(json.loads(text))),
+            patch.object(verify, "_ws_recv_frame", return_value=COMPLETED_EVENT),
+        ):
+            verify.verify_websocket_responses("http://gateway.example:9000", "test-model")
+        self.assertEqual(len(sent_payloads), 1)
+        self.assertEqual(sent_payloads[0]["temperature"], 0)
+        self.assertGreaterEqual(sent_payloads[0]["max_output_tokens"], 1024)
+
 
 if __name__ == "__main__":
     unittest.main()
