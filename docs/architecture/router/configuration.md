@@ -272,7 +272,8 @@ plugins:
 flowControl:
   maxBytes: 0 # Default: unlimited
   maxRequests: 0 # Default: unlimited
-  defaultRequestTTL: "0s" # Default: uses client context deadline
+  defaultRequestTTL: "60s" # Default: 60s. "0s" disables the queue-wait bound
+  noEndpointRequestTTL: "60s" # Default: follows defaultRequestTTL, or 60s if neither is set
   enableEviction: false # Default: in-flight eviction disabled
 
   saturationDetector:
@@ -301,10 +302,18 @@ flowControl:
 
 - `maxBytes`: Global capacity limit across all priority levels. Supports Kubernetes resource quantity format (e.g., `10Gi`, `512Mi`) or plain integers (bytes). If `0` or omitted, no global limit is enforced (unlimited).
 - `maxRequests`: Optional global maximum request count limit. If `0` or omitted, no global limit is enforced (unlimited).
-- `defaultRequestTTL`: Fallback timeout for requests that do not carry a deadline. If `0` or omitted, it defaults to the client context deadline (which may wait indefinitely).
+- `defaultRequestTTL`: Queue-wait budget while the candidate pool has endpoints. A request still queued after this long is rejected with HTTP 429 (`rejected-ttl-expired`) instead of being served late. If omitted, it defaults to `60s`. A client or gateway deadline that fires sooner removes the request first. An explicit `"0s"` disables this bound, so queued requests wait until the client disconnects or the EPP shuts down; unless `noEndpointRequestTTL` is set, this also applies while the pool has no endpoints.
+- `noEndpointRequestTTL`: Queue-wait budget while the candidate pool has no endpoints (for example, scaled to zero or still starting), replacing `defaultRequestTTL` for as long as the pool is empty. A request that exhausts it is rejected with HTTP 503 (`rejected-no-endpoints`). If omitted, it follows `defaultRequestTTL`, and defaults to `60s` when neither is set. An explicit `"0s"` disables this bound while the pool is empty.
 - `enableEviction`: When `true`, already-dispatched **negative-priority** (`priority < 0`) requests can be evicted to reclaim capacity when higher-priority requests are blocked by pool saturation. Pacing and sizing self-configure from the selected saturation detector. Disabled by default. See [In-Flight Eviction](flow-control.md#in-flight-eviction) for the lifecycle and response mapping.
 - `defaultPriorityBand`: A template used to dynamically provision priority bands that are not explicitly configured in `priorityBands`.
+- `defaultNegativePriorityBand`: A template used instead of `defaultPriorityBand` for negative priority levels (`priority < 0`) that are not explicitly configured in `priorityBands`. If omitted, negative priorities use `defaultPriorityBand`. As in any band, a `maxBytes` or `maxRequests` of `0` is treated as unset and receives the default, not zero capacity.
 - `priorityBands`: A list of explicit configurations for specific priority levels.
+- `usageLimitPolicyPluginRef`: References a `UsageLimitPolicy` plugin instance in the `plugins` section, used for adaptive capacity management. If omitted, `static-usage-limit-policy` is used with a threshold of `1.0`, which applies no gating.
+- `bandSelectionPolicyPluginRef`: References a `BandSelectionPolicy` plugin instance in the `plugins` section that sets the order in which priority bands are offered a dispatch opportunity. If omitted, `strict-band-selection-policy` is used: bands are offered in order from highest to lowest priority, so a lower band dispatches only when no higher band can.
+- `crossReplica`: Publishes this replica's queued request count and bytes per priority band to other EPP replicas. It is independent of `dataLayer.crossReplica`.
+  - `syncerPluginRef`: References the cross-replica syncer plugin instance in the `plugins` section. If unset, nothing is published.
+  - `syncInterval`: Publish cadence. If omitted or not positive, it defaults to `200ms`.
+  - `publishTimeout`: Bound on one band publish, or on one batch chunk when the syncer supports batching. Must be positive.
 
 #### Priority Band Fields
 
@@ -313,6 +322,9 @@ These fields apply to both `defaultPriorityBand` and entries in `priorityBands`:
 - `priority`: (Required for `priorityBands` entries) Integer priority level; higher values mean higher priority.
 - `maxBytes`: Aggregate byte limit for the band. Default: `1G` (1,000,000,000 bytes). A value of `0` is treated as unset and receives the default.
 - `maxRequests`: Queued request limit for the band. Default: `5000`. A value of `0` is treated as unset and receives the default.
+- `defaultRequestTTL`: Replaces the global `defaultRequestTTL` for this band while the pool has endpoints. If omitted, the global value is used; `"0s"` disables the bound for this band. `noEndpointRequestTTL` is not band-scoped.
+- `maxBytesPerFlow`: Limit on the total queued bytes of each flow in this band. Omitted or `0` disables the limit, unlike `maxBytes`, where `0` receives the default.
+- `maxRequestsPerFlow`: Limit on the queued request count of each flow in this band. Omitted or `0` disables the limit, unlike `maxRequests`, where `0` receives the default.
 - `orderingPolicyRef`: References a plugin name for request ordering within the band. Default: `fcfs-ordering-policy`.
 - `fairnessPolicyRef`: References a plugin name for fairness policy within the band. Default: `global-strict-fairness-policy`.
 
