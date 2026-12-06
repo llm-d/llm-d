@@ -11,15 +11,42 @@ Commands in this guide use `${NAMESPACE}` for the namespace where your llm-d wor
 export NAMESPACE=<your-llm-d-namespace>
 ```
 
+## Request Path
+
+An online request crosses up to four llm-d components before it reaches a model server. Each one exports its own spans, and W3C `traceparent` propagation joins them into one trace:
+
+1. **Gateway or router proxy.** In the standalone router chart, Envoy can start the trace (see the table below). The gateway recipes do not enable tracing, so with a gateway the first llm-d component on the path usually starts it.
+2. **Payload processor** (optional, `ext_proc`): request and response plugins, and model selection in multi-model routing.
+3. **EPP** (`ext_proc`): filtering, scoring, tokenization and KV-cache lookups for the request.
+4. **Routing proxy** on the decode pod (P/D disaggregation), or **Coordinator** (`coord-disaggregation`), which calls the gateway once per phase so that each EPP call joins the Coordinator's trace.
+5. **Model servers** (prefill and decode).
+
+Batch and asynchronous requests enter through their own services first: the **batch gateway** API server and batch processor, or the **async processor**, which pulls requests from a queue and sends them to the gateway.
+
 ## What Gets Traced
 
-| Component | Config Method | Traced Operations |
-| --- | --- | --- |
-| **vLLM / SGLang** (prefill + decode) | Kustomize: container args + env vars | Inference engine spans (`llm_request`, model loading, compilation) |
-| **Routing proxy** (P/D sidecar) | Kustomize: container args + env vars | KV transfer coordination |
-| **EPP** | Helm: [`tracing.values.yaml`](../../../guides/recipes/router/features/tracing.values.yaml) or [`tracing-gke.values.yaml`](../../../guides/recipes/router/features/tracing-gke.values.yaml) | Request routing, endpoint filtering/scoring, KV-cache indexing, tokenization |
+| Component | How tracing is turned on | Default sampler | `service.name` | Traced operations |
+| --- | --- | --- | --- | --- |
+| **vLLM / SGLang** (prefill + decode) | Kustomize: container args + `OTEL_*` env vars ([Step 2](#step-2-enable-tracing-on-the-model-server-and-routing-proxy)) | From `OTEL_TRACES_SAMPLER`; Step 2 sets `parentbased_traceidratio`, `1.0` | `OTEL_SERVICE_NAME` per engine and role, e.g. `vllm-decode` | Inference engine spans (`llm_request`, model loading, compilation) |
+| **Routing proxy** (P/D sidecar) | `--tracing=true` + `OTEL_*` env vars ([Step 2](#step-2-enable-tracing-on-the-model-server-and-routing-proxy)) | `parentbased_traceidratio`, `0.1` unless `OTEL_TRACES_SAMPLER` is set; Step 2 sets `1.0` | `llm-d-disagg-sidecar`, or `OTEL_SERVICE_NAME` (Step 2 uses `routing-proxy`) | KV transfer coordination |
+| **EPP** | Helm: [`tracing.values.yaml`](../../../guides/recipes/router/features/tracing.values.yaml) or [`tracing-gke.values.yaml`](../../../guides/recipes/router/features/tracing-gke.values.yaml) ([Step 3](#step-3-enable-tracing-on-epp)) | Chart: `parentbased_traceidratio`, `0.1`; the recipe values set `0.05` | `llm-d-router/epp` | Request routing, endpoint filtering/scoring, KV-cache indexing, tokenization |
+| **KV-cache indexer** (in the EPP) | EPP tracing; KV-event spans also need `kvEventsConfig.tracing: true` on the precise prefix cache producer | Same as the EPP | `llm-d-router/epp` | KV-event receive, decode and processing (opt-in), index lookups |
+| **Coordinator** | `tracing: true` in its configuration (or `--tracing`), with `OTEL_*` env vars | `parentbased_traceidratio`, `0.1` unless `OTEL_TRACES_SAMPLER` is set | `llm-d-coordinator`, or `OTEL_SERVICE_NAME` | One span per request, pipeline, step and gateway call |
+| **Router proxy** (`llm-d-router-standalone` chart) | Helm: `router.proxy.tracing.enabled: true` | `router.proxy.tracing.samplingPercentage: 10` for requests that arrive without a sampling decision | `envoy-proxy` (`router.proxy.tracing.serviceName`) | Proxy span; the trace context is passed to the EPP on the `ext_proc` stream |
+| **Payload processor** | Helm ([`llm-d-inference-payload-processor`](https://github.com/llm-d/llm-d-inference-payload-processor) chart): `payloadProcessor.tracing.enabled: true` (adds `--tracing=true`) and `otelExporterEndpoint` | `payloadProcessor.tracing.sampling`: `parentbased_traceidratio`, `0.1` | `inference.llm-d.ai/inference-payload-processor` (`otelServiceName`) | Gateway request, request and response plugins, model selection |
+| **Batch gateway** (API server and processor) | Helm ([`llm-d-batch-gateway`](https://github.com/llm-d/llm-d-batch-gateway) chart): `global.otel.endpoint` (empty by default) | `global.otel.sampler: parentbased_traceidratio` with `samplerArg: "1.0"`, so every trace | `batch-gateway` for both; tell them apart by `k8s.pod.name` | Batch processing, storage and reconciler operations; `postgresqlTracing` adds per-query spans |
+| **Async processor** | Helm ([`llm-d-async`](https://github.com/llm-d/llm-d-async) chart): `ap.otel.endpoint` (empty by default; the processor traces only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set) | `ap.otel.sampler: parentbased_traceidratio` with `samplerArg: "1.0"`, so every trace | `llm-d-async` | One span per processed request (`process-request`); `redisTracing` adds per-command spans |
 
 All components export traces via OTLP gRPC to an OpenTelemetry Collector (`http://otel-collector:4317` for the in-namespace collector or `http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317` for GKE Managed OpenTelemetry), which filters noise (e.g., `/metrics` scraping spans), batches traces, and forwards them to Jaeger or Google Cloud Trace.
+
+### Sampling Across Components
+
+With a `parentbased_*` sampler, a component that receives a `traceparent` follows the decision of the component that started the trace. Only the component that starts a trace applies its own ratio. The defaults differ:
+
+- The router, Coordinator, routing proxy and payload processor default to 10% (`0.1`), and the router recipe values to 5% (`0.05`).
+- The batch gateway and async processor charts default to `samplerArg: "1.0"`, so they trace every request they start. A batch or async request is then traced at every component on its path, at any router ratio.
+
+To keep one rate across the deployment, set `global.otel.samplerArg` (batch gateway) and `ap.otel.samplerArg` (async processor) to the router's ratio. A gateway or client that sends `traceparent` makes the decision for the whole trace.
 
 ## Step 1: Set Up the Tracing Collector and Backend
 
@@ -270,14 +297,14 @@ If you only see generic `GET` spans, check that:
 
 ## Production Recommendations
 
-- **Sampling**: Set `samplerArg` to `"0.05"` (5%, the default in [`tracing.values.yaml`](../../../guides/recipes/router/features/tracing.values.yaml)) or `"0.1"` (10%) to bound tracing overhead under production load
+- **Sampling**: Set `samplerArg` to `"0.05"` (5%, the default in [`tracing.values.yaml`](../../../guides/recipes/router/features/tracing.values.yaml)) or `"0.1"` (10%) to bound tracing overhead under production load, and lower the batch gateway and async processor `samplerArg` from their `"1.0"` default (see [Sampling Across Components](#sampling-across-components))
 - **Collector**: Use the OTel Collector to batch, filter `/metrics` spans, and export traces to a persistent backend
 - **Backend**: Use Google Cloud Trace on GKE, Jaeger with Elasticsearch/Cassandra storage, or Grafana Tempo for long-term retention
 - **Service names**: Set `OTEL_SERVICE_NAME` per container (e.g., `vllm-decode`, `vllm-prefill`, `routing-proxy`) to distinguish roles and environments
 
 ## Environment Variable Reference
 
-When tracing is enabled, these environment variables are set on model server and `routing-proxy` containers:
+When tracing is enabled, these environment variables are set on model server and `routing-proxy` containers, and the router, payload processor, batch gateway and async processor charts set them from their values:
 
 | Variable | Description |
 | --- | --- |
