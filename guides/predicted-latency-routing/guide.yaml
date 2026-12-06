@@ -73,7 +73,7 @@ env:
     # gke: GKE overlays (ACCELERATOR_TYPE=gpu, tpu/*); base everywhere else.
     INFRA_PROVIDER: {default: base, values: [base, gke]}
 
-    MODEL: {default: "Qwen/Qwen3-32B", comment: "set to the model your accelerator serves (table above); Intel XPU serves Qwen/Qwen3-0.6B, TPU v7 Qwen/Qwen3.5-397B-A17B-FP8"}
+    MODEL: {default: "Qwen/Qwen3-32B", comment: "set to the model your accelerator serves (table above); Intel XPU serves Qwen/Qwen3-0.6B and TPU v7 serves Qwen/Qwen3.5-397B-A17B-FP8"}
 
   source: ["${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE"]
 
