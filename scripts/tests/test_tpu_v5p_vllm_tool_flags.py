@@ -88,3 +88,18 @@ def test_qwen3_v5p_vllm_overlay_enables_tool_and_reasoning_parsers(overlay: str)
     assert argv.count("--enable-auto-tool-choice") == 1
     assert flag_values(tokens, "--tool-call-parser") == ["hermes"]
     assert flag_values(tokens, "--reasoning-parser") == ["qwen3"]
+
+
+def test_qwen3_v5p_tokenizer_pool_renders_with_the_same_parsers() -> None:
+    # The precise-prefix pool renders tokens for the router. Without the tool flags it
+    # answers 400 to every request that carries tools.
+    rendered = render("guides/precise-prefix-cache-routing/modelserver/tpu/v5p/vllm/tokenizer")
+    deployment = next(doc for doc in yaml.safe_load_all(rendered) if doc and doc.get("kind") == "Deployment")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    argv = [str(a) for a in container["command"] + container["args"]]
+    tokens = serve_tokens(argv)
+
+    assert argv[:4] == ["vllm", "launch", "render", MODEL]
+    assert argv.count("--enable-auto-tool-choice") == 1
+    assert flag_values(tokens, "--tool-call-parser") == ["hermes"]
+    assert flag_values(tokens, "--reasoning-parser") == ["qwen3"]
