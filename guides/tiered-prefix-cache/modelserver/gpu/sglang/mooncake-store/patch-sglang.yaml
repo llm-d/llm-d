@@ -91,4 +91,3 @@ spec:
             name: mooncake-store-config
         - name: cache-volume
           emptyDir: {}
-
