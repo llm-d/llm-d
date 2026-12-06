@@ -324,7 +324,7 @@ export RDMA_VF_RESOURCE=openshift.io/${SRIOV_RESOURCE_NAME}
 VF resource works, for example the upstream SR-IOV Network Operator, the
 NVIDIA Network Operator, or the SR-IOV device plugin with a hand-written
 NetworkAttachmentDefinition. The deployment requires an RDMA-capable SR-IOV VF for each pod.
-Mooncake automatically discovers the available HCA devices for RDMA communication. 
+Mooncake automatically discovers the available HCA devices for RDMA communication.
 Set the variables to match your setup:
 
 ```bash
