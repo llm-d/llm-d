@@ -1,0 +1,72 @@
+router:
+  extraServicePorts:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+  modelServers:
+    type: sglang
+    targetPorts:
+      - number: 8000
+    matchLabels:
+      llm-d.ai/guide: tiered-precise-prefix-cache-aware
+  epp:
+    replicas: 1
+    flags:
+      v: 2
+    pluginsConfigFile: tiered-precise-prefix-cache-aware-plugins.yaml
+    pluginsCustomConfig:
+      tiered-precise-prefix-cache-aware-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+          - type: token-producer
+            parameters:
+              modelName: Qwen/Qwen3-32B
+              vllm:
+                url: http://precise-prefix-cache-routing-render-tiered-precise:8000
+          - type: endpoint-notification-source
+          - type: precise-prefix-cache-producer
+            parameters:
+              tokenProcessorConfig:
+                blockSizeTokens: 64
+                hashAlgorithm: xxh64
+              speculativeIndexing: true
+              indexerConfig:
+                kvBlockIndexConfig:
+                  enableMetrics: true
+                  inMemoryConfig:
+                    podCacheSize: 32
+                kvCacheBackendConfigs:
+                  - name: gpu
+                    weight: 1.0
+                  - name: cpu_pinned
+                    weight: 0.8
+              kvEventsConfig:
+                engineType: sglang
+                topicFilter: "kv@"
+                concurrency: 8
+                discoverPods: true
+                podDiscoveryConfig:
+                  socketPort: 5556
+          - type: inflight-load-producer
+            parameters:
+              prefixMatchInfoProducerName: precise-prefix-cache-producer
+          - type: prefix-cache-affinity-filter
+            parameters:
+              prefixMatchInfoProducerName: precise-prefix-cache-producer
+              # Measured on Qwen3-32B, TP=2 H100 with 8192-token prompts.
+              # Recalibrate for a different deployment or serving path.
+              peakPrefillThroughput: 16134
+              maxTTFTPenaltyMs: 10000
+          - type: token-load-scorer
+        dataLayer:
+          sources:
+            - pluginRef: endpoint-notification-source
+              extractors:
+                - pluginRef: precise-prefix-cache-producer
+        schedulingProfiles:
+          - name: default
+            plugins:
+              - pluginRef: prefix-cache-affinity-filter
+              - pluginRef: token-load-scorer
