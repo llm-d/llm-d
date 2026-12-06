@@ -43,7 +43,7 @@ This guide includes configurations for the following accelerator and model serve
 >
 > - **Block size.** vLLM `--block-size` and SGLang `--page-size` are `64`, matching the `precise-prefix-cache-producer`'s `tokenProcessorConfig.blockSizeTokens`; change them together. **TPU v6e** is the exception: `--block-size=64` runs out of SMEM on Torch TPU, so the `tpu/v6` overlay sets `--block-size=256` and [`router/tpu-v6e.values.yaml`](router/tpu-v6e.values.yaml) sets `blockSizeTokens: 256` to match.
 > - **Model.** The `token-producer` `modelName` in the [vLLM](router/precise-prefix-cache-routing.values.yaml) and [SGLang](router/precise-prefix-cache-routing.sglang.values.yaml) router values is `Qwen/Qwen3-32B`. On an accelerator that serves another model (e.g.
->   Intel XPU's `Qwen/Qwen3-0.6B` or CPU's `meta-llama/Llama-3.2-3B-Instruct`), set it to `MODEL` in the values file you're deploying before installing the router.
+>   Intel XPU's `Qwen/Qwen3-0.6B` or CPU vLLM's `Qwen/Qwen3-1.7B`), set it to `MODEL` in the values file you're deploying before installing the router.
 >   The [tokenizer pool](#2-deploy-the-tokenizer-pool) of each accelerator already serves that accelerator's model and answers 404 to a render for any other, so a mismatch is rejected outright rather than silently scoring against the wrong tokenizer.
 
 For wide-EP LWS deployments (multi-port DP model servers), use the precise prefix-cache routing mode in the [GLM-5.2 guide](../models/glm-5-2/README.md#installation-instructions) instead of the manifests here.

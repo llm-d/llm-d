@@ -20,7 +20,7 @@ patches:
       # The model and context length of ../base/patch-vllm.yaml.
       - op: replace
         path: /spec/template/spec/containers/0/args/0
-        value: "meta-llama/Llama-3.2-3B-Instruct"
+        value: "Qwen/Qwen3-1.7B"
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: "--max-model-len=8192"
