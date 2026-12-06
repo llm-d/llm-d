@@ -60,12 +60,12 @@ This guide includes configurations for the following accelerator and model serve
 | AMD GPU | `amd` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | Instinct MI355X · 2 replicas × TP=2 (4 GPUs) · vLLM runs a RoPE-scaled 131,072-token context |
 | Intel XPU | `xpu` | `Qwen/Qwen3-0.6B` | ✅ validated | — | 2 replicas × 1 GPU via DRA · single-GPU pods have no room for the long-context `Qwen3-32B` config |
 | Google TPU v6e | `tpu/v6` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 2 replicas × 8 chips (`2x4`, TP=8) · `INFRA_PROVIDER`: `base`, `gke` |
-| Google TPU v7 | `tpu/v7` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 2 replicas × 4 chips (`2x2x1`, TP=8) · `INFRA_PROVIDER`: `base`, `gke` |
+| Google TPU v7 | `tpu/v7` | `Qwen/Qwen3.5-397B-A17B-FP8` | 🟡 community | — | GKE only · 2 replicas × 4 chips (`2x2x1`, DP=8 × TP=1, EP, 262k context) · `INFRA_PROVIDER`: `base`, `gke` |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
 
-The latency predictor is engine-agnostic: it reads the same server state the router already collects. The SGLang and TPU (`tpu/v6`, `tpu/v7`) overlays reuse the Optimized Baseline model servers unchanged (40,960-token native context, without the 131,072-token RoPE patch).
+The latency predictor is engine-agnostic: it reads the same server state the router already collects. The SGLang and TPU (`tpu/v6`, `tpu/v7`) overlays reuse the Optimized Baseline model servers unchanged, without the 131,072-token RoPE patch: SGLang keeps the 40,960-token native context, TPU v6e runs a 16,384-token context, and TPU v7 serves `Qwen/Qwen3.5-397B-A17B-FP8` with a 262,144-token context.
 
 > [!NOTE]
 > On OpenShift, the latency predictor sidecars may require additional OpenShift-specific runtime adjustments beyond the manifests in this guide.
@@ -108,7 +108,7 @@ export SLO_AWARE=false # options: false, true
 export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v6, tpu/v7
 export MODEL_SERVER=vllm # options: vllm, sglang
 export INFRA_PROVIDER=base # options: base, gke
-export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); Intel XPU serves Qwen/Qwen3-0.6B
+export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); Intel XPU serves Qwen/Qwen3-0.6B, TPU v7 Qwen/Qwen3.5-397B-A17B-FP8
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
 ```
 <!-- guide:env.static end -->
