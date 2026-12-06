@@ -3,8 +3,10 @@ kind: Component
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: docker.io/vllm/vllm-omni-rocm
-    newTag: v0.28.0
+    newTag: v0.30.0
 
+# needs patches for OCP and other envs, see: https://github.com/vllm-project/vllm/issues/44548
+# docker.io/vllm/vllm-omni-rocm: v0.30.0 uses torch 2.12, fixed in torch 2.13+
 patches:
   - target:
       kind: Deployment

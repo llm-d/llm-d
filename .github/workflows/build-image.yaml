@@ -171,8 +171,8 @@ jobs:
         uses: docker/login-action@v4
         with:
           registry: ${{ needs.resolve-registry.outputs.registry }}
-          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Compute short SHA from checkout
         id: short-sha
@@ -203,7 +203,7 @@ jobs:
           cache-to: type=gha,mode=max,ignore-error=true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          github-token: ${{ secrets.GHCR_TOKEN }}
+          github-token: ${{ github.token }}
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.36.0
@@ -214,8 +214,8 @@ jobs:
           scanners: vuln
           timeout: 30m
         env:
-          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Save Trivy report
         uses: actions/upload-artifact@v7
@@ -273,8 +273,8 @@ jobs:
         uses: docker/login-action@v4
         with:
           registry: ${{ needs.resolve-registry.outputs.registry }}
-          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Set image tag
         id: set-tag
@@ -307,7 +307,7 @@ jobs:
             ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu:${{ steps.set-tag.outputs.tag }}
             ${{ steps.set-tag.outputs.pr_tag != '' && format('{0}/{1}-xpu:{2}', env.REGISTRY, github.repository, steps.set-tag.outputs.pr_tag) || '' }}
             ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request_target' && format('{0}/{1}-xpu:latest', env.REGISTRY, github.repository) || '' }}
-          github-token: ${{ secrets.GHCR_TOKEN }}
+          github-token: ${{ github.token }}
         env:
           DOCKER_BUILDKIT: "1"
           BUILDKIT_PROGRESS: "plain"
@@ -322,8 +322,8 @@ jobs:
           timeout: 30m
           skip-dirs: /root/.cache/uv
         env:
-          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Save Trivy report
         uses: actions/upload-artifact@v7
@@ -389,8 +389,8 @@ jobs:
         uses: docker/login-action@v4
         with:
           registry: ${{ needs.resolve-registry.outputs.registry }}
-          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Set image tags
         id: set-tag
@@ -418,7 +418,7 @@ jobs:
             ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu-omni:${{ steps.set-tag.outputs.source_tag }}
             ${{ steps.set-tag.outputs.pr_tag != '' && format('{0}/{1}-xpu-omni:{2}', needs.resolve-registry.outputs.registry, github.repository, steps.set-tag.outputs.pr_tag) || '' }}
             ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request_target' && format('{0}/{1}-xpu-omni:latest', needs.resolve-registry.outputs.registry, github.repository) || '' }}
-          github-token: ${{ secrets.GHCR_TOKEN }}
+          github-token: ${{ github.token }}
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.36.0
@@ -430,8 +430,8 @@ jobs:
           timeout: 30m
           skip-dirs: /root/.cache/uv
         env:
-          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Save Trivy report
         uses: actions/upload-artifact@v7
@@ -519,8 +519,8 @@ jobs:
         uses: docker/login-action@v4
         with:
           registry: ${{ needs.resolve-registry.outputs.registry }}
-          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Extract metadata
         id: meta
@@ -558,7 +558,7 @@ jobs:
             SG_LANG_KERNEL_BRANCH=${{ steps.common-versions.outputs.kernel_ref }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          github-token: ${{ secrets.GHCR_TOKEN }}
+          github-token: ${{ github.token }}
         env:
           DOCKER_BUILDKIT: "1"
           BUILDKIT_PROGRESS: "plain"
@@ -590,8 +590,8 @@ jobs:
           timeout: 30m
           skip-dirs: /root/.cache/uv
         env:
-          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || secrets.GHCR_USER }}
-          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || secrets.GHCR_TOKEN }}
+          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
+          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
 
       - name: Save Trivy report
         uses: actions/upload-artifact@v7

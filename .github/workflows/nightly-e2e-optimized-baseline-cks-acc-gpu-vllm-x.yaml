@@ -62,6 +62,31 @@ on:
         required: false
         default: '32/64Gi'
         type: 'string'
+      llmdv_version:
+        description: 'llmdv release without the v prefix; empty disables router smoke validation'
+        required: false
+        default: '0.1.4'
+        type: 'string'
+      llmdv_profile_repository:
+        description: 'Public GitHub repository holding the profile YAML and the overlay map'
+        required: false
+        default: 'llm-d-incubation/llm-d-validate'
+        type: 'string'
+      llmdv_profile_ref:
+        description: 'Profile branch, tag or commit; empty uses the llmdv runtime release tag'
+        required: false
+        default: 'v0.1.4'
+        type: 'string'
+      llmdv_profile:
+        description: 'Profile YAML path within the profile checkout; empty selects this lane from the overlay map'
+        required: false
+        default: ''
+        type: 'string'
+      llmdv_blocking:
+        description: 'Fail the lane on a recorded llmdv verification failure ("true", "false"); setup and delivery stay non-blocking'
+        required: false
+        default: 'false'
+        type: 'string'
 
 #  push:
 #    branches:
@@ -108,6 +133,11 @@ jobs:
       cleanup: ${{ inputs.cleanup || 'true' }}
       matrix_type: ${{ inputs.matrix_type || 'nightly' }}
       harness_resources: ${{ inputs.harness_resources || '32/64Gi' }}
+      llmdv_version: ${{ inputs.llmdv_version || '0.1.4' }}
+      llmdv_profile_repository: ${{ inputs.llmdv_profile_repository || 'llm-d-incubation/llm-d-validate' }}
+      llmdv_profile_ref: ${{ inputs.llmdv_profile_ref || 'v0.1.4' }}
+      llmdv_profile: ${{ inputs.llmdv_profile || '' }}
+      llmdv_blocking: ${{ inputs.llmdv_blocking || 'false' }}
     secrets: inherit
 
   update-badge:
