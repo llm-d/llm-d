@@ -43,9 +43,9 @@ protocol, so both must come from the same mooncake release. SGLang's own
 `docker/Dockerfile` decides the client version, and Mooncake publishes an
 official image for each release, so the master image tag simply follows it:
 
-| SGLang image tag | mooncake client it installs | master image to use |
-|---|---|---|
-| `v0.5.22` | `0.3.13.post1` | `docker.io/kvcacheai/mooncake:0.3.13.post1` |
+| SGLang image tag | mooncake client it installs | master image to use                         |
+| ---------------- | --------------------------- | ------------------------------------------- |
+| `v0.5.22`        | `0.3.13.post1`              | `docker.io/kvcacheai/mooncake:0.3.13.post1` |
 
 To re-pin after changing the SGLang tag in
 [guides/recipes/modelserver/components/images/gpu-sglang/release/kustomization.yaml](../../guides/recipes/modelserver/components/images/gpu-sglang/release/kustomization.yaml),

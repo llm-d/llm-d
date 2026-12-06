@@ -29,7 +29,7 @@ oc get sriovnetworknodepolicy -n openshift-sriov-network-operator \
 
 Example output:
 
-```
+```text
 NAME                              RESOURCE_NAME
 p0-sriov-network-policy           p0_sriov_nodepolicy
 p1-compute-sriov-network-policy   p1_sriov_nodepolicy
@@ -50,7 +50,7 @@ export SRIOV_RESOURCE_NAME=p1_sriov_nodepolicy   # RESOURCE_NAME column above
 Each pod's VF needs an IP address on the RoCE fabric. You set three values:
 
 | Variable | Meaning | Example |
-|---|---|---|
+| --- | --- | --- |
 | `SRIOV_IPAM_RANGE` | The fabric's whole subnet | `172.24.0.0/16` |
 | `SRIOV_IPAM_RANGE_START` | First address this network may hand out | `172.24.0.1` |
 | `SRIOV_IPAM_RANGE_END` | Last address this network may hand out | `172.24.0.255` |
@@ -75,7 +75,7 @@ oc get sriovnetwork -A \
 
 Example output (trimmed):
 
-```
+```text
 compute-p1v0   p1_sriov_nodepolicy   { "type": "whereabouts", "range": "172.24.0.0/16",
                                        "range_start": "172.24.0.1", "range_end": "172.24.0.255" }
 compute-p2v0   p2_sriov_nodepolicy   { "type": "whereabouts", "range": "172.24.0.0/16",
