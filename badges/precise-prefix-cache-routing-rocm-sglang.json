@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "label": "SGLang ROCm",
-  "message": "timeout",
-  "color": "yellow"
+  "message": "passing",
+  "color": "brightgreen"
 }
