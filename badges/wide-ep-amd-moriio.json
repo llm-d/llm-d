@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "label": "VLLM ROCM MORI WIDE-EP",
-  "message": "timeout",
-  "color": "yellow"
+  "message": "passing",
+  "color": "brightgreen"
 }
