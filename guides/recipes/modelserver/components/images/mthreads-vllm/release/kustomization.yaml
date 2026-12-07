@@ -4,4 +4,4 @@ kind: Component
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: registry.mthreads.com/mcconline/inference/vllm
-    newTag: v0.28.0-ph1-5.2.0-torch2.11.0.post1-20260915
+    newTag: v0.32.0-hybrid-cache-fc928696-pd-20261105
