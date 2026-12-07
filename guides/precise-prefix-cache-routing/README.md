@@ -74,7 +74,7 @@ The `token-producer` picks the render path with `vllm.messagesRenderMode` and `v
 - `native`: always use the native endpoint, with no fallback; rendering fails if the render endpoint lacks it.
 - `legacy`: translate the request into a chat-completions render call. This path is deprecated and does not guarantee token parity, so some precise matches are lost.
 
-Responses support is a preview: vLLM renders it natively, but the router's token-parity coverage for Responses requests is still in progress. On the TPU v6e and TPU7x pools (vLLM 0.29, no `/v1/responses/render`), `auto` falls back to `legacy` and the router logs a deprecation message. vLLM 0.30 and later serve both APIs and their render endpoints, which the Messages and Responses requests in [Verification](#3-send-test-requests) exercise; with SGLang, whether those APIs are served depends on the SGLang server.
+Responses support is a preview: vLLM renders it natively, but the router's token-parity coverage for Responses requests is still in progress. On the TPU v6e and TPU7x pools (vLLM 0.29, no `/v1/responses/render`), `auto` falls back to `legacy` and the router logs a deprecation message. vLLM 0.30 and later serve both APIs and their render endpoints, which the Messages and Responses requests in [Verification](#3-send-test-requests) exercise; with SGLang, whether those APIs are served depends on the SGLang server. On the Intel XPU SGLang overlay, `/v1/responses` returns HTTP 500 because the image's Responses API fails to initialize with the `openai` package the image pins; skip the Responses request in [Verification](#3-send-test-requests) there.
 
 ## Prerequisites
 
@@ -512,9 +512,8 @@ One pod reports most of the 10 requests in `vllm:request_success_total`, and its
 One pod reports most of the requests in `sglang:num_requests_total`. Check
 that `sglang:cached_tokens_total{cache_source="device"}` increases after
 requests with a shared prefix (`sglang:cache_hit_rate` is a rolling gauge that
-drops back to `0` once the `prefix-test` burst finishes on `docker.io/lmsysorg/sglang:v0.5.20`,
-and also reports `0` on the Intel XPU image `ghcr.io/llm-d/llm-d-xpu-sglang:v0.10.0`,
-even when prefix cache hits occur).
+drops back to `0` once the `prefix-test` burst finishes on `docker.io/lmsysorg/sglang:v0.5.20`
+and on the upstream SGLang XPU image).
 
 </details>
 <!-- tabs:end -->
