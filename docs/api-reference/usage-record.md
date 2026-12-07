@@ -57,7 +57,7 @@ sum(llm_d_epp_usage_records_total{complete="true"})
 sum(llm_d_epp_usage_records_total)
 ```
 
-`complete` is `true` when the three token counts came from an engine usage object and `total_tokens` equals `prompt_tokens` plus `completion_tokens`, or when the record is an explicit shed or error zero. A success response with no usage object stays `complete="false"` and the three token fields stay `0`. One completed usage, one success with no usage object, and one shed are two complete records out of three.
+`complete` is `true` when the three token counts came from an engine usage object, `total_tokens` equals `prompt_tokens` plus `completion_tokens`, and `request_id` is the original `x-request-id`, or when the record is an explicit shed or error zero. A success response with no usage object stays `complete="false"` and the three token fields stay `0`. A completed usage whose `request_id` is empty also stays `complete="false"`. llm-d does not generate a replacement id. One completed usage, one success with no usage object, and one shed are two complete records out of three.
 
 A missing fairness id is `tenant_id` `unattributed`. That is the same bucket as the Endpoint Picker label `fairness_id="default-flow"`. Cost for that bucket is unattributed, not absent.
 
