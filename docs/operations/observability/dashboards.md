@@ -68,6 +68,7 @@ Or import individual dashboard JSON files manually from `guides/recipes/observab
 | `llm-d-async-processor.json` | Async Processor request rate and outcomes, inference latency and queue residence time, deadline proximity, broker backlog and in-process queue depth per queue, plus dispatch budget, gate decisions, in-flight requests against the worker limit, and what metric gates last read |
 
 The three Batch Gateway dashboards are only useful if you deployed the [Batch Gateway guide](../../../guides/batch-serving/batch-gateway/README.md), and the Async Processor dashboard only if you deployed the [asynchronous processing guide](../../../guides/batch-serving/asynchronous-processing/README.md) with the chart's `ap.podMonitor.enabled=true`; each has a `namespace` variable to select the namespace it runs in.
+The p99 line of the Async Processor dashboard's Inference latency panel shows trace exemplars once the processor runs a release with exemplar support and exports traces (`OTEL_EXPORTER_OTLP_ENDPOINT`, set by `ap.otel.endpoint` in the chart), with Prometheus and Grafana set up for exemplars as in [Set Up the Monitoring Stack](./setup.md).
 
 The KV-Cache Index dashboard is only populated when the router runs the `precise-prefix-cache-producer`, as in the [precise prefix cache routing guide](../../../guides/precise-prefix-cache-routing/README.md). The series are listed under [KV-Cache Index & Events](./router-metrics.md#kv-cache-index--events-precise-prefix-cache).
 
