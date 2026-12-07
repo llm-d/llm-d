@@ -342,7 +342,7 @@ failure must not introduce an additional admission rule or require a new service
 
 ### Evaluation and acceptance
 
-**Feature and shadow phase**
+#### Feature and shadow phase
 
 - Reproduce same-row chronological prediction comparisons; report eligibility,
   counts, MAE, MAPE, error distributions, pinball loss and coverage on an
@@ -356,7 +356,7 @@ failure must not introduce an additional admission rule or require a new service
   and artifact combinations, mixed endpoint roles and unchanged TPOT and
   non-P/D preprocessing. Measure shadow overhead and resource use.
 
-**Selection phase**
+#### Selection phase
 
 - Test legal-pair filtering, no-prefill and unsupported paths, affinity,
   pair identity, ties, priority/admission semantics, no-SLO requests,
