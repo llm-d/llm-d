@@ -1,0 +1,69 @@
+# KEDA ScaledObject - Generic Kubernetes, queue signal + flow-control policy.
+#
+# Scales ${TARGET_DEPLOYMENT} on ONE EPP demand signal:
+#   - epp-queue-size   unmet demand (flow-control queue depth), per-replica
+#                      target 1 (the guide's documented default)
+#
+# Differs from overlays/k8s/queue: the router runs the flow-control policy
+# layer (flow-control-policy.values.yaml), so the queue depth the trigger
+# reads is policy-shaped -- the priority-holdback policy holds low-priority
+# traffic in the queue as utilization rises, and that held backlog is the
+# capacity signal. The plain queue overlay's second trigger
+# (epp-running-requests) is deliberately absent: with the policy on, the
+# held queue is the leading indicator. Pool saturation is a documented
+# alternative (overlays/{k8s,ocp}/saturation), not shipped in this sample.
+# See the queue-policy section of the guide README for the TTL/ceiling/
+# threshold selection rules and the per-band load recipe.
+#
+# Overshoot is handled by the 300s stabilization windows, as in
+# overlays/k8s/queue: a still-loading replica is not counted as fresh demand.
+#
+# Triggers scrape the bundled kube-prometheus-stack over plain in-cluster HTTP
+# (no client auth). Do NOT enable TLS on the bundled Prometheus for this path
+# (see overlays/k8s/queue for the reason). On OpenShift use
+# overlays/ocp/queue-policy, which points at the Thanos Querier with
+# authModes:bearer.
+#
+# ${...} placeholders are rendered by envsubst at apply time (see the guide).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ${SCALEDOBJECT_NAME}
+  namespace: ${NAMESPACE}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ${TARGET_DEPLOYMENT}
+  pollingInterval: 15
+  # Applies to scale-to-zero. The generated HPA behavior below controls ordinary
+  # scale-down while minReplicaCount is 1 or greater.
+  cooldownPeriod: 300
+  minReplicaCount: 1
+  maxReplicaCount: 8
+  advanced:
+    horizontalPodAutoscalerConfig:
+      name: ${HPA_NAME}
+      # Startup-time mitigation; see overlays/k8s/queue for the full rationale.
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+  triggers:
+    - type: prometheus
+      name: epp-queue-size
+      metricType: AverageValue
+      metadata:
+        serverAddress: http://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090
+        query: >-
+          sum(llm_d_epp_flow_control_queue_size{namespace="${NAMESPACE}",service="${EPP_SERVICE}",model_name="${MODEL}"})
+        threshold: "1"
