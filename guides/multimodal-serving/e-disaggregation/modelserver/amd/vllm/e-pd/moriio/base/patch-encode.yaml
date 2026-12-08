@@ -17,6 +17,14 @@ spec:
                   # would clobber the substituted image with the placeholder.
                   command: ["vllm", "serve"]
                   imagePullPolicy: Always
+                  lifecycle:
+                    preStop:
+                      exec:
+                        command:
+                          - /bin/sh
+                          - -c
+                          # Unlink this pod's EC region file: the host's /dev/shm outlives the pod.
+                          - grep -ho '/dev/shm/vllm_ec_[^ ]*' /proc/[0-9]*/maps | sort -u | xargs -r rm -f; sleep 15
                   args:
                     - "Qwen/Qwen3-VL-32B-Instruct"
                     - "--disable-access-log-for-endpoints=/health,/metrics,/v1/models"
