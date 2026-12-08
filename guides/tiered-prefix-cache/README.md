@@ -326,11 +326,14 @@ version matched to the SGLang image; see its README before changing either.
 
 **Prerequisites:**
 
+Deploy the metadata service in the guide namespace:
+
+<!-- llm-d-cicd:skip start -->
 ```bash
-# Metadata service, deployed into your own namespace (use base/ instead of
-# monitoring/ if you don't have the Prometheus Operator)
-kubectl apply -k ${REPO_ROOT}/helpers/mooncake-master-store-sglang/monitoring/ -n ${NAMESPACE}
+# Mooncake Master metadata service (namespace mooncake); use .../monitoring to also scrape it
+kubectl apply -k ${REPO_ROOT}/helpers/mooncake-master-store-sglang/base/ -n ${NAMESPACE}
 ```
+<!-- llm-d-cicd:skip end -->
 
 Each decode pod also needs its own RDMA-backed SR-IOV VF. The model server
 is configured through two variables, so it works with whichever method your
