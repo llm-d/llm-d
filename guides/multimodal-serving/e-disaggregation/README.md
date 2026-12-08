@@ -422,7 +422,7 @@ Requirements:
   tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,size=50%,mode=1777,huge=within_size  0  0
   ```
 
-  The buffer counts toward the pod's memory limit, which the overlays size for it. A pod killed without a clean shutdown leaves its `vllm_ec_*.mmap` file in the host's `/dev/shm`; remove such files by hand.
+  The buffer counts toward the pod's memory limit, which the overlays size for it. The host's `/dev/shm` outlives the pod, so each pod's `preStop` hook unlinks its `vllm_ec_*.mmap` file; a pod killed before the hook runs (for example by the OOM killer) leaves the file behind, so remove such files by hand.
 * **RDMA NICs.** The overlays do not attach RDMA NICs, because the resource and network attachment names depend on the cluster. Give every pod one RDMA NIC per GPU, the `IPC_LOCK` capability (RDMA pins memory) and `hostIPC: true`, and set the MoRI-IO variables your fabric needs, such as `MORI_IB_GID_INDEX` (the RoCE GID index) and `MORI_ENABLE_DMABUF_REG`.
 * **Prefill concurrency (E/P/D).** The Prefill pods cap concurrent sequences with `--max-num-seqs=32`.
 * **Serial dispatch (E/P/D).** The sidecar's KV-wait timer starts at dispatch, so with parallel dispatch time queued at Prefill counts against it; the overlay uses serial dispatch.
