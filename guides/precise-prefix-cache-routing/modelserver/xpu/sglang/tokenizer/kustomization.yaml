@@ -21,3 +21,14 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/args/0
         value: "Qwen/Qwen3-0.6B"
+      # vLLM's names for the rendering flags of ../base/patch-sglang.yaml. A pool
+      # without the tool flags answers 400 to every request that carries tools.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-auto-tool-choice"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--tool-call-parser=hermes"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--reasoning-parser=qwen3"
