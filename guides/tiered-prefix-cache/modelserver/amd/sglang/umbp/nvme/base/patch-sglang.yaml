@@ -23,15 +23,16 @@ spec:
               # 60% full, and copied back up on the first read from NVMe.
               # staging_slots x 64 KiB bounds one NVMe transfer: larger objects
               # are dropped on offload and larger reads fail (the engine then
-              # aborts the request). A read is one request's KV, so size it for
-              # the longest context; 2 GiB here.
+              # aborts the request). A read is one request's pages of one pool
+              # group, ~2.7 KB per DeepSeek-V4-Flash token: 3 GiB here covers
+              # the model's 1M-token context.
               cat > /run/umbp/policy.json <<EOF
               {
                 "schema_version": 1,
                 "entry_tier": "dram",
                 "backends": {
                   "dram": {"type": "dram", "capacity": "${UMBP_DRAM_CAPACITY}B"},
-                  "nvme": {"type": "ssd", "capacity": "${UMBP_SSD_CAPACITY}B", "path": "${UMBP_SSD_DIR}", "staging_slots": 32768}
+                  "nvme": {"type": "ssd", "capacity": "${UMBP_SSD_CAPACITY}B", "path": "${UMBP_SSD_DIR}", "staging_slots": 49152}
                 },
                 "tiers": [
                   {"name": "dram", "backends": {"dram": 100}, "offload_to": ["nvme"],

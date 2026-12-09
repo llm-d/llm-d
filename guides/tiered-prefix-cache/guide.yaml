@@ -355,9 +355,10 @@ verify:
       - when: {CONNECTOR: [umbp], VARIANT: [nvme]}
         run: |
           # Push a prefix out of the 4 GB DRAM tier and read it back from NVMe,
-          # all on one pod: prompt S, 12 distinct ~25k-token prompts (~7 GB of
-          # GLM-5.3-Flash KV), /flush_cache, S again. The pool logs one
-          # `[SsdPerf/tier] GET` line per NVMe read.
+          # all on one pod: prompt S, 40 distinct ~25k-token prompts (~3.4 GB of
+          # DeepSeek-V4-Flash KV, past the tier's 60% offload watermark),
+          # /flush_cache, S again. The pool logs one `[SsdPerf/tier] GET` line
+          # per NVMe read.
           POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[0].metadata.name}')
           kubectl run nvme-spill-test --rm -i --restart=Never \
             --image=${CURL_TEST_IMAGE} \
@@ -370,7 +371,7 @@ verify:
                 | curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d @-; }
               S="$(long "Session S") Question: what is llm-d?"
               req "${S}" 16 > /dev/null
-              for i in $(seq 1 12); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
+              for i in $(seq 1 40); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
               sleep 15
               curl -sS -o /dev/null -w "flush_cache: HTTP %{http_code}\n" -X POST "http://${IP}:8000/flush_cache"
               sleep 2

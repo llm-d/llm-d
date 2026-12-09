@@ -163,7 +163,7 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${HOST_TYPE}/${GU
 > | NVIDIA SGLang `native` (HiCache) | 200 GB × 2 ranks | 23800 |
 > | TPU v5p SGLang `native` (HiCache; fp8 KV) | 32 GB × 4 ranks | 15250 |
 > | TPU v7 SGLang `native` (HiCache; fp8 KV) | 32 GB × 8 ranks | 15250 |
-> | AMD SGLang `native` (HiCache; DeepSeek-V4-Flash) | `--hicache-ratio` × the GPU KV pool, per rank | host pool tokens per rank / 64 |
+> | AMD SGLang `native` (HiCache; DeepSeek-V4-Flash, `--hicache-ratio=0.5`) | ~105 GB × 4 ranks | 395000 |
 > | AMD SGLang `umbp`, `VARIANT=cpu` (DeepSeek-V4-Flash, ~4.2 KB per token per pod) | 400 GB per pod | 1500000 |
 > | AMD SGLang `umbp`, `VARIANT=nvme` (DeepSeek-V4-Flash) | 4 GB DRAM + 1 TB NVMe per pod | 3760000 |
 > | Intel XPU vLLM `lmcache-connector` MP (Qwen3-8B, 144 KiB per token) | 20 GiB per node | 2275 with one pod per node |
@@ -171,7 +171,7 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${HOST_TYPE}/${GU
 >
 > XPU LMCache MP shares its CPU pool among all model pods on a node. If several pods share it, divide the node's capacity among them when setting `lruCapacityPerServer`; the router tracks each pod separately.
 >
-> For SGLang HiCache every TP rank holds the same tokens, so the capacity is the per-rank host pool the engine logs at startup (`Allocating kv hierarchical KV host pool: <tokens> tokens`) divided by 64.
+> For SGLang HiCache every TP rank holds the same tokens, so the capacity is the per-rank host pool the engine logs at startup (`Allocating kv hierarchical KV host pool: <tokens> tokens`; for DeepSeek-V4 the `deepseek_v4_c4` pool's `pages` × 256) divided by 64.
 > A UMBP pool is shared by the TP ranks; DeepSeek-V4's KV is the same on every rank and the linker stores it once per pod (~4.2 KB per token in FP8, the engine's `bytes_per_full_token`), and the UMBP rows divide the pool bytes by 64 tokens of that (the NVMe row counts the NVMe tier, where pages offloaded from DRAM end up).
 >
 > The UMBP rows are upper bounds: the pool also stores the sliding-window and compressed-attention state of each cached prefix. On TPU the `page_first_fused` host layout stores 32 KiB per token per rank for Qwen3-32B (976,576 tokens per 32 GB rank), twice the fp8 device footprint, which is why the TPU rows hold fewer blocks than the tier bytes suggest.
@@ -381,7 +381,7 @@ kubectl apply -n ${NAMESPACE} \
 <details data-when="ACCELERATOR_TYPE=amd;MODEL_SERVER=sglang">
 <summary><b>AMD ROCm SGLang notes</b></summary>
 
-- **HiCache (`CONNECTOR=native`).** `amd/sglang/native/cpu` is the ROCm counterpart of the NVIDIA SGLang overlay: `--enable-hierarchical-cache --hicache-size=100 --hicache-write-policy=write_through --hicache-io-backend=direct --hicache-mem-layout=page_first_direct` (the DeepSeek-V4 cookbook's MI355X HiCache flags), 100 GB of pinned host memory per TP rank (400 GB per pod), and `--enable-cache-report` so every response carries `usage.prompt_tokens_details.cached_tokens`.
+- **HiCache (`CONNECTOR=native`).** `amd/sglang/native/cpu` is the ROCm counterpart of the NVIDIA SGLang overlay: `--enable-hierarchical-cache --hicache-ratio=0.5 --hicache-write-policy=write_through --hicache-io-backend=direct --hicache-mem-layout=page_first_direct` (the DeepSeek-V4 cookbook's MI355X HiCache flags; DeepSeek-V4 HiCache rejects `--hicache-size` and sizes the host pool as a ratio of the GPU KV pool), ~100 GB of pinned host memory per TP rank (~400 GB per pod), and `--enable-cache-report` so every response carries `usage.prompt_tokens_details.cached_tokens`.
 - **MoRI UMBP (`CONNECTOR=umbp`).** The pod gains a `umbp-pool` sidecar running `umbp_standalone_server` from the same image (the AMD SGLang lanes pin `v1.0.0-rocm724-mi35x`); the engine links its radix cache to it with `--enable-unified-cache-external-linker --unified-cache-external-linker-backend=mori` and no HiCache tier. The pool is its own process: it keeps its contents when the engine container restarts, and has its own memory limit (its DRAM tier lives in `/dev/shm`).
   It serves no metrics endpoint in this release (only a UMBP master does): pool hits show as `sglang:cached_tokens_total{cache_source="host"}` on the engine, NVMe traffic as `[SsdPerf/tier]` lines in the pool log.
   Because the pool maps the engine's KV buffers through HIP IPC by device ordinal, the sidecar runs privileged and narrows `ROCR_VISIBLE_DEVICES` to the GPU UUIDs the engine publishes at startup; clusters that forbid privileged containers can run the pool inside the engine container instead (`UMBP_STANDALONE_AUTO_START=1`, at the cost of restart survival).
@@ -632,9 +632,10 @@ With `VARIANT=nvme`, **push a prefix out of the DRAM tier and read it back from 
 ```bash
 # only when CONNECTOR=umbp and VARIANT=nvme:
 # Push a prefix out of the 4 GB DRAM tier and read it back from NVMe,
-# all on one pod: prompt S, 12 distinct ~25k-token prompts (~7 GB of
-# GLM-5.3-Flash KV), /flush_cache, S again. The pool logs one
-# `[SsdPerf/tier] GET` line per NVMe read.
+# all on one pod: prompt S, 40 distinct ~25k-token prompts (~3.4 GB of
+# DeepSeek-V4-Flash KV, past the tier's 60% offload watermark),
+# /flush_cache, S again. The pool logs one `[SsdPerf/tier] GET` line
+# per NVMe read.
 POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[0].metadata.name}')
 kubectl run nvme-spill-test --rm -i --restart=Never \
   --image=${CURL_TEST_IMAGE} \
@@ -647,7 +648,7 @@ kubectl run nvme-spill-test --rm -i --restart=Never \
       | curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d @-; }
     S="$(long "Session S") Question: what is llm-d?"
     req "${S}" 16 > /dev/null
-    for i in $(seq 1 12); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
+    for i in $(seq 1 40); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
     sleep 15
     curl -sS -o /dev/null -w "flush_cache: HTTP %{http_code}\n" -X POST "http://${IP}:8000/flush_cache"
     sleep 2

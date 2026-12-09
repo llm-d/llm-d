@@ -7,7 +7,7 @@ DeepSeek-V4 pool group; one image keeps the lanes comparable):
 
 | Overlay | Offload tier | Host memory per pod |
 | --- | --- | --- |
-| `native/cpu` | SGLang HiCache host tier (`--enable-hierarchical-cache`, `--hicache-size=100` GB per TP rank, write-through, `direct` I/O with the `page_first_direct` layout) | 400 GB pinned by the engine (pod limit 700Gi: SGLang checks the cgroup headroom, which also holds the checkpoint page cache, before allocating each rank's pool) |
+| `native/cpu` | SGLang HiCache host tier (`--enable-hierarchical-cache`, `--hicache-ratio=0.5` of the GPU KV pool per TP rank, write-through, `direct` I/O with the `page_first_direct` layout) | ~400 GB pinned by the engine (pod limit 700Gi: SGLang checks the cgroup headroom, which also holds the checkpoint page cache, before allocating each rank's pool) |
 | `umbp/cpu` | [MoRI UMBP](https://rocm.github.io/mori/umbp-configuration) DRAM pool in a `umbp-pool` sidecar, linked through SGLang's unified-cache external linker (`mori` backend) | 400 GB in `/dev/shm`, owned by the sidecar |
 | `umbp/nvme` | `umbp/cpu` with a backend policy: a DRAM tier offloaded to an NVMe tier on a node-local volume | 4 GB DRAM + 1 TB NVMe per pod |
 
@@ -17,7 +17,7 @@ SGLang's UMBP direct linker accepts MLA/DSA-class KV pools (DeepSeek-V3.2/V4, GL
 plain GQA ones: Qwen3-32B fails at startup with `The direct external linker supports only DSA among single KV pools, got MHATokenToKVPool`.
 DeepSeek-V4-Flash (compressed sparse attention with a 128-token sliding window, MoE with FP4 experts, a 156 GB checkpoint) fits a TP=4
 engine, and its KV is the same on every TP rank: the linker stores it once per pod (`UMBPDirectLinker ... rank_replicated=True`), so a
-400 GB pool holds four times the tokens of 4 × 100 GB of HiCache host memory, where every rank keeps its own copy. The HiCache lane serves
+400 GB pool holds four times the tokens of ~400 GB of HiCache host memory spread over four ranks that each keep their own copy. The HiCache lane serves
 the same model so that the two tiers compare on one workload. The engine flags and environment follow the SGLang DeepSeek-V4 cookbook's
 MI355X recipe (`--attention-backend=dsv4`, FP8 KV, page size 256); the router still hashes 64-token blocks.
 
@@ -41,9 +41,9 @@ MI355X recipe (`--attention-backend=dsv4`, FP8 KV, page size 256); the router st
   `/run/umbp/gpus` from `rocminfo` at startup. If your cluster forbids privileged containers, run the pool inside the engine container
   instead (`UMBP_STANDALONE_AUTO_START=1` makes the linker start it as a child process; it then does not outlive the engine).
 - **Memory.** The pool keeps its DRAM tier in POSIX shared memory, so the `dshm` volume is sized for it (450Gi for the 400 GB DRAM
-  lane) and the sidecar, not the engine, carries the memory request. GLM-5.3-Flash takes ~11.6 KB per token per TP rank in the pool
-  (bf16 KV plus the sparse-attention index keys), ~23 KB per token per pod, plus one linear-attention state object (~74 MB per rank) per
-  cached prefix. The nodes this was validated on have no hugepages (`UMBP_DRAM_USE_HUGEPAGES=0`); set it to `1` where 2 MiB pages are
+  lane) and the sidecar, not the engine, carries the memory request. DeepSeek-V4-Flash takes ~3.4 KB per token in the pool, stored
+  once per pod (a 16K-token prompt reads back as ~43 MB of KV pages plus ~11 MB of a second pool group), so 400 GB holds ~115M tokens.
+  The nodes this was validated on have no hugepages (`UMBP_DRAM_USE_HUGEPAGES=0`); set it to `1` where 2 MiB pages are
   reserved.
 - **No pool metrics.** In this MoRI release only a UMBP master serves Prometheus metrics; the standalone server pushes its counters to a
   master and has none to scrape without one. Watch the pool through the engine (`cache_source="host"` hits, `--enable-cache-report`'s
@@ -72,14 +72,14 @@ the sidecar writes `/run/umbp/policy.json` at startup and points `UMBP_BACKEND_P
 - `UMBP_DRAM_HIGH_WM`/`UMBP_DRAM_LOW_WM` at 0.99/0.97: without a master the pool's own LRU eviction drops objects outright, so it must
   start later than the policy's offload. Offload runs behind the writes: it keeps up with one engine's prefill, not with bursts written
   much faster than that.
-- `staging_slots` 32768 (a 2 GiB staging arena): every NVMe transfer must fit it. Larger objects are dropped on offload and larger reads
-  fail (and abort the request). A read batch is one request's KV per rank (~288 MB for a 25.6K-token GLM-5.3-Flash prompt), so size it
-  for the longest context: 131072 tokens need ~1.5 GB.
+- `staging_slots` 49152 (a 3 GiB staging arena): every NVMe transfer must fit it. Larger objects are dropped on offload and larger reads
+  fail (and abort the request). A read batch is one request's pages of one pool group (~43 MB for a 16K-token DeepSeek-V4-Flash
+  prompt, ~2.7 KB per token), so 3 GiB covers the model's 1M-token context.
 - `UMBP_SSD_TIMING=1` logs one `[SsdPerf/tier] PUT|GET ... bytes=... GB_s=...` line per NVMe batch: the NVMe tier's traffic, since the
   pool has no metrics. The policy's NVMe tier always writes with `fdatasync` and checksums (`UMBP_SSD_DURABILITY` and
   `UMBP_SSD_VERIFY_CRC` do not apply to it).
 
-The 4 GB DRAM tier (~180K tokens per pod) is small so that the verification's working set reaches NVMe; raise it to keep more of a
+The 4 GB DRAM tier (~1.2M tokens per pod) is small so that the verification's working set reaches NVMe; raise it to keep more of a
 working set in DRAM. The volume is `llm-d-kv-cache-nvme`, a `ReadWriteOnce` PVC on a node-local provisioner (the `amd-ci` leaf ships one
 on the `local-path` StorageClass; `base` applies [`manifests/pvc-nvme.yaml`](../../../manifests/pvc-nvme.yaml) with `STORAGE_CLASS`).
 Node-local means: every replica is scheduled onto the node that holds the volume (each pod writes its own directory), the tier is not
@@ -95,5 +95,5 @@ The guide's verification steps:
   gatherable)` and one `registered GPU IPC client_id=... device=<ordinal>` line per KV buffer of each rank (103 per rank for DeepSeek-V4-Flash).
 - **Pool hit.** A prompt, `/flush_cache` on every pod (it empties the HBM radix tree and leaves the pools alone), the same prompt again:
   its cached tokens come from the pool and the answer is non-empty.
-- **NVMe (`umbp/nvme`).** On one pod: prompt S, twelve distinct ~25K-token prompts that push S out of the DRAM tier, `/flush_cache`, S
+- **NVMe (`umbp/nvme`).** On one pod: prompt S, forty distinct ~25K-token prompts that push S out of the DRAM tier, `/flush_cache`, S
   again: S comes back cached and the pool log shows `[SsdPerf/tier] GET` lines for it.
