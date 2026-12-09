@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mooncake
+resources:
+  - ../../../../../../../../helpers/mooncake-client/base
+  - resource-claim-template.yaml
+
+# Reuse the XPU model-server image: it builds Mooncake with TENT enabled,
+# matching the Transfer Engine protocol of the XPU vLLM ranks.
+images:
+  - name: ghcr.io/llm-d/mooncake-master-store
+    newName: ghcr.io/llm-d/llm-d-xpu
+    newTag: v1.1.0
+
+patches:
+  - path: patch-mooncake-client.yaml
+  # Intel nodes expose RDMA NICs through DRA (dranet), not the rdma/ib device
+  # plugin the helper requests.
+  - target:
+      kind: DaemonSet
+      name: mooncake-client
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/containers/0/resources/requests/rdma~1ib
+      - op: remove
+        path: /spec/template/spec/containers/0/resources/limits/rdma~1ib
