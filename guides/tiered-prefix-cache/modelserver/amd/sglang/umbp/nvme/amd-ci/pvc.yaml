@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: llm-d-kv-cache-nvme
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # Node-local hostPath provisioner on the node's NVMe filesystem.
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Ti

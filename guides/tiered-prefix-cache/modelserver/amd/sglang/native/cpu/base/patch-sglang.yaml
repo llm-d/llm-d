@@ -1,0 +1,55 @@
+# SGLang HiCache: a pinned host-memory tier per tensor-parallel rank behind the
+# GPU radix cache (flags from the DeepSeek-V4 cookbook's MI355X HiCache recipe).
+# DeepSeek-V4's KV is replicated across TP ranks, so each rank's host pool
+# holds its own copy: 4 x 100 GB per pod is the same host DRAM as the UMBP
+# lane's 400 GB pool, which stores one copy.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          args:
+            - "--model-path=deepseek-ai/DeepSeek-V4-Flash-0731"
+            - "--trust-remote-code"
+            - "--host=0.0.0.0"
+            - "--port=8000"
+            - "--tensor-parallel-size=4"
+            - "--attention-backend=dsv4"
+            - "--page-size=256"
+            - "--swa-full-tokens-ratio=0.1"
+            - "--kv-cache-dtype=fp8_e4m3"
+            - "--enforce-shared-experts-fusion"
+            - "--mem-fraction-static=0.86"
+            - "--chunked-prefill-size=16384"
+            - "--prefill-decode-interval=20"
+            - "--weight-loader-prefetch-checkpoints"
+            - "--enable-metrics"
+            - "--enable-cache-report"
+            - "--tool-call-parser=deepseekv4"
+            - "--reasoning-parser=deepseek-v4"
+            - "--uvicorn-access-log-exclude-prefixes=/metrics"
+            - "--watchdog-timeout=3600"
+            - "--enable-hierarchical-cache"
+            # Keep flags in "--flag=value" form so llm-d-infra's CI model
+            # detection does not mistake bare option values for the model name.
+            - "--hicache-write-policy=write_through"
+            - "--hicache-io-backend=direct"
+            - "--hicache-mem-layout=page_first_direct"
+            # GB of pinned host memory per tensor-parallel rank: 400 GB per pod.
+            - "--hicache-size=100"
+          # 4 x 100 GB pinned pools plus the engine and the checkpoint page
+          # cache, which the cgroup counts: SGLang refuses the pool when the
+          # cgroup headroom is below --hicache-size at allocation time.
+          resources:
+            limits:
+              cpu: "32"
+              memory: 700Gi
+              amd.com/gpu: 4
+            requests:
+              cpu: "16"
+              memory: 500Gi
+              amd.com/gpu: 4

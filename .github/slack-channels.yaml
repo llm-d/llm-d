@@ -84,6 +84,9 @@ channels:
     - nightly-e2e-tiered-prefix-cache-amd-cpu-rocm-vllm-native.yaml
     - nightly-e2e-tiered-prefix-cache-amd-fs-rocm-vllm-lmcache.yaml
     - nightly-e2e-tiered-prefix-cache-amd-fs-rocm-vllm-native.yaml
+    - nightly-e2e-tiered-prefix-cache-amd-cpu-rocm-sglang-native.yaml
+    - nightly-e2e-tiered-prefix-cache-amd-cpu-rocm-sglang-umbp.yaml
+    - nightly-e2e-tiered-prefix-cache-amd-nvme-rocm-sglang-umbp.yaml
     - nightly-e2e-tiered-prefix-cache-cks-cpu-gpu-vllm-lmcache.yaml
     - nightly-e2e-tiered-prefix-cache-cks-cpu-gpu-vllm-native.yaml
     - nightly-e2e-tiered-prefix-cache-gke-cpu-gpu-sglang-native.yaml

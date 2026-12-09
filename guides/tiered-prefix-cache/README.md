@@ -8,6 +8,9 @@
 [![E2E (OCP GPU)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-ibm-cpu-gpu-vllm-native.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-ibm-cpu-gpu-vllm-native.yaml)
 [![E2E (Intel XPU Native)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-intel-acc-xpu-vllm-native.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-intel-acc-xpu-vllm-native.yaml)
 [![E2E (Intel XPU LMcache)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-intel-acc-xpu-vllm-lmcache.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-intel-acc-xpu-vllm-lmcache.yaml)
+[![E2E (AMD ROCm SGLang)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-amd-cpu-rocm-sglang-native.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-amd-cpu-rocm-sglang-native.yaml)
+[![E2E (AMD ROCm SGLang UMBP)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-amd-cpu-rocm-sglang-umbp.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-amd-cpu-rocm-sglang-umbp.yaml)
+[![E2E (AMD ROCm SGLang UMBP NVMe)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-amd-nvme-rocm-sglang-umbp.yaml/badge.svg)](https://github.com/llm-d/llm-d/actions/workflows/consolidate-status-tiered-prefix-cache-amd-nvme-rocm-sglang-umbp.yaml)
 
 ## Overview
 
@@ -15,15 +18,18 @@ This guide extends each model server's prefix cache beyond accelerator HBM: inst
 
 It builds on the [Optimized Baseline](../optimized-baseline/README.md): the router keeps the same prefix- and load-aware scoring and adds a second prefix-cache scorer that tracks what each model server holds in its CPU tier, so a request also prefers the pod that can load its prefix from CPU RAM.
 
-The default deployment serves `Qwen/Qwen3-32B` on NVIDIA GPUs with two replicas at tensor parallelism 2, each offloading to CPU RAM through vLLM's native `OffloadingConnector` (`CONNECTOR=native`, `VARIANT=cpu`). The offloading implementation is selected with `CONNECTOR` and the tier with `VARIANT` (`cpu`: HBM → CPU RAM; `fs`: HBM → CPU RAM → a shared ReadWriteMany filesystem, see [Filesystem tier](#filesystem-tier)):
+The default deployment serves `Qwen/Qwen3-32B` on NVIDIA GPUs with two replicas at tensor parallelism 2, each offloading to CPU RAM through vLLM's native `OffloadingConnector` (`CONNECTOR=native`, `VARIANT=cpu`). The offloading implementation is selected with `CONNECTOR` and the tier with `VARIANT` (`cpu`: HBM → CPU RAM; `fs`: HBM → CPU RAM → a shared ReadWriteMany filesystem, see [Filesystem tier](#filesystem-tier); `nvme`: HBM → CPU RAM → node-local NVMe, see [NVMe tier](#nvme-tier)):
 
 | `CONNECTOR` | Implementation | `VARIANT` | Model servers and accelerators |
 | --- | --- | --- | --- |
-| `native` (recommended) | vLLM [`OffloadingConnector`](https://vllm-project.github.io/2026/01/08/kv-offloading-connector.html) (`fs` adds a filesystem tier through `TieringOffloadingSpec`); SGLang HiCache; the vLLM TPU offload connector | `cpu`, `fs` (TPU v7: `cpu`, `fs`; TPU v6/v5p: `cpu`) | vLLM on NVIDIA GPU, AMD GPU, Intel XPU, Google TPU; SGLang on NVIDIA GPU, Google TPU v7 |
+| `native` (recommended) | vLLM [`OffloadingConnector`](https://vllm-project.github.io/2026/01/08/kv-offloading-connector.html) (`fs` adds a filesystem tier through `TieringOffloadingSpec`); SGLang HiCache; the vLLM TPU offload connector | `cpu`, `fs` (TPU v7: `cpu`, `fs`; TPU v6/v5p: `cpu`) | vLLM on NVIDIA GPU, AMD GPU, Intel XPU, Google TPU; SGLang on NVIDIA GPU, AMD GPU, Google TPU v7 |
 | `lmcache-connector` | [LMCache](https://lmcache.ai) | `cpu`, `fs` | vLLM on NVIDIA GPU, AMD GPU, Intel XPU |
 | `mooncake-store` | MooncakeStore (`cpu`: embedded CPU DRAM pool; `fs`: standalone [Mooncake Client](../../helpers/mooncake-client/) that owns a CPU DRAM + SSD pool) | `cpu`, `fs` | vLLM on NVIDIA GPU |
+| `umbp` | [MoRI UMBP](https://rocm.github.io/mori/umbp-configuration): a per-pod pool process (`umbp-pool` sidecar) that owns a DRAM tier (`cpu`) or a DRAM tier offloaded to a node-local NVMe tier (`nvme`), linked to SGLang's radix cache through the unified-cache external linker (`mori` backend, no HiCache host tier); see [ROCm SGLang overlays](./modelserver/amd/sglang/README.md) | `cpu`, `nvme` | SGLang on AMD GPU |
 
 Use `native` unless you need a capability it does not provide yet. The NVIDIA vLLM native overlay gives each replica a 300 GiB CPU tier (`cpu_bytes_to_use`). The AMD, Intel XPU, and Torch TPU (`tpu/v6`, `tpu/v7` `cpu`) vLLM native overlays use 100 GiB (`cpu_bytes_to_use`; legacy `tpu/v5p` uses `TPU_OFFLOAD_NUM_CPU_CHUNKS`). SGLang uses `--hicache-size` (GB per tensor-parallel rank): 200 on NVIDIA GPU (TP=2), 32 on TPU v7 (TP=8). NVIDIA and AMD LMCache overlays use `LMCACHE_MAX_LOCAL_CPU_SIZE` (GiB per tensor-parallel rank).
+DeepSeek-V4 HiCache on AMD GPU is sized with `--hicache-ratio` (host pages per GPU KV page) instead of `--hicache-size`.
+UMBP uses `UMBP_DRAM_CAPACITY` (bytes per pod, shared by the TP ranks): 400 GB for `cpu`, 4 GB plus `UMBP_SSD_CAPACITY` 1 TB for `nvme`.
 The [Intel XPU LMCache overlays](#intel-xpu-lmcache-mp) use MP mode with a separate server per node and a 20 GiB CPU pool shared by the node's model pods (`--l1-size-gb`).
 The vLLM native CPU tier resides in `/dev/shm` and counts toward the model pod's memory limit; the XPU LMCache MP tier counts toward the cache-server pod's limit. When you change the tier size, change its pod's memory request and limit, and the router's `lruCapacityPerServer` (see the note in [Deploy the llm-d Router](#1-deploy-the-llm-d-router)). Serving a model whose attention layers use different head dimensions (e.g. Gemma 4) with the vLLM native connector needs one extra flag; see [KV-Cache Offloading](../../docs/architecture/kv-management/kv-offloader.md#vllm-native-cpu-offloading).
 
@@ -37,7 +43,7 @@ This guide includes configurations for the following accelerator and model serve
 | Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | SGLang | Notes |
 | --- | --- | --- | --- | --- | --- |
 | NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | Default. H100 80 GB reference · 2 replicas × TP=2 (4 GPUs) · `INFRA_PROVIDER`: `base`, `gke` (`mooncake-store`: `base`) · SGLang: `CONNECTOR=native` (HiCache) |
-| AMD GPU | `amd` | `Qwen/Qwen3-32B` | ✅ validated | — | 2 replicas × TP=2 (4 GPUs) · `CONNECTOR`: `native`, `lmcache-connector` |
+| AMD GPU | `amd` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | `INFRA_PROVIDER`: `base`, `amd-ci` · vLLM: 2 replicas × TP=2 (4 GPUs) · `CONNECTOR`: `native`, `lmcache-connector` · SGLang: serves `deepseek-ai/DeepSeek-V4-Flash-0731`, 1 replica × TP=4 (4 GPUs) · `CONNECTOR=native` (HiCache) or `umbp` (MoRI UMBP pool; `VARIANT=cpu` DRAM, `VARIANT=nvme` DRAM + node-local NVMe) |
 | Intel XPU | `xpu` | `Qwen/Qwen3-32B` | ✅ validated | — | Intel B60 · 1 replica × TP=4 via DRA · `CONNECTOR`: `native`, `lmcache-connector` (LMCache MP: `Qwen/Qwen3-8B`, 1 XPU, server per node) |
 | Google TPU v5p | `tpu/v5p` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | GKE only · vLLM: 3 replicas × 4 chips (`2x2x1`, TP=4) · SGLang: 2 replicas × 4 chips (`2x2x1`, TP=4) · Torch TPU SGLang (`tpu-sglang` image, fp8 KV, 16k context, HiCache host tier 32 GB × 4 ranks) · `CONNECTOR=native`, `VARIANT=cpu` · nightlies run on Spot capacity |
 | Google TPU v6e | `tpu/v6` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 3 replicas × 8 chips (`2x4`, TP=8) · Torch TPU vLLM (`torch-tpu-vllm` image, 32k context) · `CONNECTOR=native`, `VARIANT=cpu` · validated manually 2026-10-12; nightly runs on `tpu/v5p` while v6e capacity is unavailable |
@@ -55,7 +61,7 @@ This guide includes configurations for the following accelerator and model serve
 
 - Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell.
 
-- For `VARIANT=fs`, a storage system that provides ReadWriteMany PVCs (see [Filesystem tier](#filesystem-tier)). For `HOST_TYPE=multi-host` on TPU v7, the [LeaderWorkerSet (LWS) controller](../../docs/infrastructure/model-server-orchestration.md).
+- For `VARIANT=fs`, a storage system that provides ReadWriteMany PVCs (see [Filesystem tier](#filesystem-tier)). For `VARIANT=nvme`, a node-local StorageClass on the GPU nodes' NVMe (see [NVMe tier](#nvme-tier)) and a cluster that admits privileged containers (the UMBP pool sidecar). For `HOST_TYPE=multi-host` on TPU v7, the [LeaderWorkerSet (LWS) controller](../../docs/infrastructure/model-server-orchestration.md).
 
 - For Intel XPU with `CONNECTOR=lmcache-connector`, use an image with [LMCache 0.5.8](https://github.com/LMCache/LMCache/releases/tag/v0.5.8) (see [Intel XPU LMCache MP](#intel-xpu-lmcache-mp)).
 
@@ -87,12 +93,12 @@ export MONITORING=false # options: false, true
 export MONITORING_VALUES=
 export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, npu
 export MODEL_SERVER=vllm # options: vllm, sglang
-export CONNECTOR=native # options: native, lmcache-connector, mooncake-store; offloading implementation (table above)
-export VARIANT=cpu # options: cpu, fs; offload tier: cpu = CPU RAM, fs = CPU RAM + shared filesystem (fs: single-host only)
+export CONNECTOR=native # options: native, lmcache-connector, mooncake-store, umbp; offloading implementation (table above)
+export VARIANT=cpu # options: cpu, fs, nvme; offload tier: cpu = CPU RAM, fs = CPU RAM + shared filesystem (fs: single-host only), nvme = CPU RAM + node-local NVMe (umbp only)
 export INFRA_PROVIDER=base # options: base, gke, amd-ci
 export HOST_TYPE=single-host # options: single-host, multi-host; multi-host: ACCELERATOR_TYPE=tpu/v7, MODEL_SERVER=vllm and VARIANT=cpu only
-export STORAGE_CLASS= # VARIANT=fs only: StorageClass of the shared PVC, empty for the cluster default
-export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); xpu + lmcache-connector: Qwen/Qwen3-8B, tpu/v7: Qwen/Qwen3.5-397B-A17B-FP8
+export STORAGE_CLASS= # VARIANT=fs or nvme only: StorageClass of the shared (fs) or node-local (nvme) PVC, empty for the cluster default
+export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); xpu + lmcache-connector: Qwen/Qwen3-8B, tpu/v7: Qwen/Qwen3.5-397B-A17B-FP8, amd + sglang: deepseek-ai/DeepSeek-V4-Flash-0731
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
 ```
 <!-- guide:env.static end -->
@@ -157,12 +163,18 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${HOST_TYPE}/${GU
 > | NVIDIA SGLang `native` (HiCache) | 200 GB × 2 ranks | 23800 |
 > | TPU v5p SGLang `native` (HiCache; fp8 KV) | 32 GB × 4 ranks | 15250 |
 > | TPU v7 SGLang `native` (HiCache; fp8 KV) | 32 GB × 8 ranks | 15250 |
+> | AMD SGLang `native` (HiCache; DeepSeek-V4-Flash) | `--hicache-ratio` × the GPU KV pool, per rank | host pool tokens per rank / 64 |
+> | AMD SGLang `umbp`, `VARIANT=cpu` (DeepSeek-V4-Flash, ~4.2 KB per token per pod) | 400 GB per pod | 1500000 |
+> | AMD SGLang `umbp`, `VARIANT=nvme` (DeepSeek-V4-Flash) | 4 GB DRAM + 1 TB NVMe per pod | 3760000 |
 > | Intel XPU vLLM `lmcache-connector` MP (Qwen3-8B, 144 KiB per token) | 20 GiB per node | 2275 with one pod per node |
 > | Rebellions NPU vLLM `lmcache-connector` (MiniMax-M2.7, 124 KiB per token, 512-token router blocks, one endpoint per rank) | 50 GiB × 4 ranks | 825 per rank |
 >
 > XPU LMCache MP shares its CPU pool among all model pods on a node. If several pods share it, divide the node's capacity among them when setting `lruCapacityPerServer`; the router tracks each pod separately.
 >
-> For SGLang HiCache every TP rank holds the same tokens, so the capacity is the per-rank host pool the engine logs at startup (`Allocating kv hierarchical KV host pool: <tokens> tokens`) divided by 64. On TPU the `page_first_fused` host layout stores 32 KiB per token per rank for Qwen3-32B (976,576 tokens per 32 GB rank), twice the fp8 device footprint, which is why the TPU rows hold fewer blocks than the tier bytes suggest.
+> For SGLang HiCache every TP rank holds the same tokens, so the capacity is the per-rank host pool the engine logs at startup (`Allocating kv hierarchical KV host pool: <tokens> tokens`) divided by 64.
+> A UMBP pool is shared by the TP ranks; DeepSeek-V4's KV is the same on every rank and the linker stores it once per pod (~4.2 KB per token in FP8, the engine's `bytes_per_full_token`), and the UMBP rows divide the pool bytes by 64 tokens of that (the NVMe row counts the NVMe tier, where pages offloaded from DRAM end up).
+>
+> The UMBP rows are upper bounds: the pool also stores the sliding-window and compressed-attention state of each cached prefix. On TPU the `page_first_fused` host layout stores 32 KiB per token per rank for Qwen3-32B (976,576 tokens per 32 GB rank), twice the fp8 device footprint, which is why the TPU rows hold fewer blocks than the tier bytes suggest.
 >
 > For TPU, `tpu/v6` and `tpu/v7` size the host DRAM tier via `cpu_bytes_to_use` in `TPURaidenOffloadingConnector` (`tpu/v5p` uses `TPU_OFFLOAD_NUM_CPU_CHUNKS`). MooncakeStore uses one pool for all pods, so a per-pod value does not apply. The `multi-host` values are for `Qwen/Qwen3.5-397B-A17B-FP8` on TPU v7 (`2x2x2`, TP=16, EP, 256 GiB host tier per group).
 >
@@ -237,6 +249,10 @@ For `VARIANT=fs` with the `native` or `lmcache-connector` connector, **provision
 # only when VARIANT=fs and CONNECTOR=native or lmcache-connector and INFRA_PROVIDER=base or gke:
 # ReadWriteMany PVC for the filesystem tier, mounted at /mnt/files-storage
 envsubst < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml | kubectl apply -n ${NAMESPACE} -f -
+
+# only when VARIANT=nvme and CONNECTOR=umbp and INFRA_PROVIDER=base:
+# ReadWriteOnce PVC on a node-local StorageClass for the UMBP SSD tier, mounted at /mnt/umbp-nvme
+envsubst < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc-nvme.yaml | kubectl apply -n ${NAMESPACE} -f -
 ```
 <!-- guide:deploy.storage end -->
 
@@ -288,6 +304,12 @@ In MP mode, the vLLM container still needs LMCache's client connector and XPU tr
 After changing cache-server arguments or images, or switching tiers, wait for `daemonset/xpu-vllm-lmcache` to finish its rollout, then restart `deployment/xpu-vllm-decode` to reconnect clients. Cache-server restarts clear the CPU pool.
 
 For `VARIANT=fs`, the [filesystem patch](./modelserver/xpu/vllm/lmcache-connector/fs/base/patch-lmcache.yaml) mounts `llm-d-kv-cache-storage` on the cache servers at `/mnt/files-storage`, using `/mnt/files-storage/kv-cache/mp` for MP files. Legacy cache files are not migrated. Direct I/O is enabled, so the filesystem must support it. The 100 GiB LRU limit tracks files written by each server process; it does not cap total PVC usage, which needs storage-level capacity management.
+
+#### NVMe tier
+
+For `CONNECTOR=umbp` with `VARIANT=nvme`, the UMBP pool adds an NVMe tier of segment files on a **node-local** volume, behind its DRAM tier (a backend policy: DRAM pages move to NVMe once DRAM is 60% full and are copied back on a read): `llm-d-kv-cache-nvme`, a ReadWriteOnce PVC mounted at `/mnt/umbp-nvme`, created by the `deploy.storage` block above with `STORAGE_CLASS` set to a node-local provisioner (for example `local-path`; the `amd-ci` overlay ships its own).
+Node-local means both replicas are scheduled onto the node that holds the volume, each writing its own directory; the tier is a cache (the pool evicts by capacity) and is not shared between nodes. On cloud VMs whose NVMe is wiped on stop/start, nothing needs to be preserved.
+Sizing, endurance and the pool sidecar are described in [ROCm SGLang overlays](./modelserver/amd/sglang/README.md).
 
 #### MooncakeStore
 
@@ -356,6 +378,20 @@ kubectl apply -n ${NAMESPACE} \
 
 </details>
 
+<details data-when="ACCELERATOR_TYPE=amd;MODEL_SERVER=sglang">
+<summary><b>AMD ROCm SGLang notes</b></summary>
+
+- **HiCache (`CONNECTOR=native`).** `amd/sglang/native/cpu` is the ROCm counterpart of the NVIDIA SGLang overlay: `--enable-hierarchical-cache --hicache-size=100 --hicache-write-policy=write_through --hicache-io-backend=direct --hicache-mem-layout=page_first_direct` (the DeepSeek-V4 cookbook's MI355X HiCache flags), 100 GB of pinned host memory per TP rank (400 GB per pod), and `--enable-cache-report` so every response carries `usage.prompt_tokens_details.cached_tokens`.
+- **MoRI UMBP (`CONNECTOR=umbp`).** The pod gains a `umbp-pool` sidecar running `umbp_standalone_server` from the same image (the AMD SGLang lanes pin `v1.0.0-rocm724-mi35x`); the engine links its radix cache to it with `--enable-unified-cache-external-linker --unified-cache-external-linker-backend=mori` and no HiCache tier. The pool is its own process: it keeps its contents when the engine container restarts, and has its own memory limit (its DRAM tier lives in `/dev/shm`).
+  It serves no metrics endpoint in this release (only a UMBP master does): pool hits show as `sglang:cached_tokens_total{cache_source="host"}` on the engine, NVMe traffic as `[SsdPerf/tier]` lines in the pool log.
+  Because the pool maps the engine's KV buffers through HIP IPC by device ordinal, the sidecar runs privileged and narrows `ROCR_VISIBLE_DEVICES` to the GPU UUIDs the engine publishes at startup; clusters that forbid privileged containers can run the pool inside the engine container instead (`UMBP_STANDALONE_AUTO_START=1`, at the cost of restart survival).
+  `VARIANT=cpu` gives the pool 400 GB of DRAM (the HiCache lane's host memory); `VARIANT=nvme` keeps a 4 GB DRAM tier and adds 1 TB of NVMe per pod. Details, log lines and sizing: [ROCm SGLang overlays](./modelserver/amd/sglang/README.md).
+- **Model.** All three AMD SGLang lanes serve `deepseek-ai/DeepSeek-V4-Flash-0731` at TP=4 on one replica (set `MODEL` accordingly): SGLang's UMBP direct linker accepts MLA/DSA-class and hybrid KV pools, not plain GQA ones such as Qwen3-32B, and the HiCache lane serves the same model so the tiers compare on one workload. DeepSeek-V4's KV is the same on every TP rank; HiCache keeps a copy per rank, the UMBP pool one per pod.
+- **No spill at this shape.** A TP=4 DeepSeek-V4-Flash engine holds about 50M tokens of KV in HBM (FP8, ~4 KB per token), so these lanes demonstrate the wiring, the pool and the tiers (every computed page is copied to the tier), not an offload-throughput number. The checks below empty the HBM cache with `/flush_cache` to show a load from the tier.
+- **A failed pool load aborts the request.** SGLang returns an empty completion instead of recomputing when the linker cannot load a matched prefix (it still counts the cached tokens), so size the pool's NVMe staging arena for the longest context (see the overlay README).
+
+</details>
+
 The ROCm native CPU overlay raises vLLM's Triton swap threshold so CPU-to-GPU loads use the fast path (the filesystem overlay leaves it unchanged); see [ROCm vLLM native offloading](./modelserver/amd/vllm/native/README.md).
 
 **(Optional) Deploy the monitoring resources for model servers** (see [Collect Metrics](../../docs/operations/observability/metrics.md)):
@@ -403,6 +439,9 @@ For `VARIANT=fs`, **check that the shared PVC is `Bound`** first:
 ```bash
 # only when VARIANT=fs and CONNECTOR=native or lmcache-connector:
 kubectl get pvc llm-d-kv-cache-storage -n ${NAMESPACE}
+
+# only when VARIANT=nvme and CONNECTOR=umbp:
+kubectl get pvc llm-d-kv-cache-nvme -n ${NAMESPACE}
 ```
 <!-- guide:verify.tests.pvc end -->
 
@@ -539,6 +578,92 @@ done
 
 Hits from the offload tier (`vllm:external_prefix_cache_hits_total`, `vllm:kv_offload_load_bytes_total`, or `sglang:cached_tokens_total{cache_source="host"}` and `sglang:load_back_tokens_total`) appear once a prefix has been evicted from HBM and is requested again, which happens under real cache pressure rather than with 10 requests.
 
+For `CONNECTOR=umbp` the engine has no HiCache tier and the pool serves no metrics; **check that each engine attached to its pool** from the two containers' logs:
+
+<!-- guide:verify.tests.umbp_metrics start -->
+```bash
+# only when CONNECTOR=umbp:
+# The engine attaches to its pod's pool: the linker's topology line in
+# the engine log, and one `registered GPU IPC` line per KV buffer of
+# each TP rank in the pool log (the standalone pool serves no metrics).
+for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].metadata.name}'); do
+  echo "== ${pod}"
+  kubectl logs -n ${NAMESPACE} ${pod} -c modelserver | grep -m 2 'UMBPDirectLinker topology' || true
+  echo "pool: $(kubectl logs -n ${NAMESPACE} ${pod} -c umbp-pool | grep -c 'registered GPU IPC') GPU buffers registered"
+done
+```
+<!-- guide:verify.tests.umbp_metrics end -->
+
+The linker copies every computed page to the pool; **assert that a prefix comes back from the pool** once the HBM cache is empty (the step fails if no cached tokens come back, or if the request was aborted):
+
+<!-- guide:verify.tests.umbp_gate start -->
+```bash
+# only when CONNECTOR=umbp:
+# Gate: a prefix served from the pool. Send a prompt to one pod, empty
+# every pod's HBM prefix cache (/flush_cache leaves the pools alone),
+# send it again: its cached tokens can only come from the pool. A
+# failed pool load aborts the request, so the answer must be non-empty.
+IPS=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].status.podIP}')
+kubectl run umbp-gate --rm -i --restart=Never \
+  --image=${CURL_TEST_IMAGE} \
+  --namespace="${NAMESPACE}" \
+  --env="IPS=${IPS}" \
+  --env="MODEL=${MODEL}" \
+  -- /bin/bash -c 'set -eo pipefail
+    IP=${IPS%% *}
+    P=$(for i in $(seq 1 100); do printf "Pages in the UMBP pool are loaded back instead of recomputed. "; done)
+    BODY=$(jq -n --arg m "${MODEL}" --arg p "${P} Question: what is llm-d?" "{model: \$m, prompt: \$p, max_tokens: 16}")
+    curl -sS -o /dev/null -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}"
+    sleep 5
+    for ip in ${IPS}; do curl -sS -o /dev/null -w "flush_cache ${ip}: HTTP %{http_code}\n" -X POST "http://${ip}:8000/flush_cache"; done
+    sleep 2
+    OUT=$(curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}")
+    CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
+    TEXT=$(echo "${OUT}" | jq -r ".choices[0].text // empty")
+    echo "cached tokens after /flush_cache: ${CACHED}"
+    [ "${CACHED}" -gt 0 ] && [ -n "${TEXT}" ] \
+      || { echo "the prefix was not served from the UMBP pool" >&2; exit 1; }'
+```
+<!-- guide:verify.tests.umbp_gate end -->
+
+With `VARIANT=nvme`, **push a prefix out of the DRAM tier and read it back from NVMe** on one pod: the step fails unless the prefix comes back cached and the pool logged NVMe reads.
+
+<!-- guide:verify.tests.nvme_spill start -->
+```bash
+# only when CONNECTOR=umbp and VARIANT=nvme:
+# Push a prefix out of the 4 GB DRAM tier and read it back from NVMe,
+# all on one pod: prompt S, 12 distinct ~25k-token prompts (~7 GB of
+# GLM-5.3-Flash KV), /flush_cache, S again. The pool logs one
+# `[SsdPerf/tier] GET` line per NVMe read.
+POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[0].metadata.name}')
+kubectl run nvme-spill-test --rm -i --restart=Never \
+  --image=${CURL_TEST_IMAGE} \
+  --namespace="${NAMESPACE}" \
+  --env="IP=$(kubectl get pod ${POD} -n ${NAMESPACE} -o jsonpath='{.status.podIP}')" \
+  --env="MODEL=${MODEL}" \
+  -- /bin/bash -c 'set -eo pipefail
+    long() { for j in $(seq 1 1500); do printf "%s keeps its own context; pages that leave the DRAM tier move to NVMe. " "$1"; done; }
+    req() { jq -n --arg m "${MODEL}" --arg p "$1" --argjson n "$2" "{model: \$m, prompt: \$p, max_tokens: \$n}" \
+      | curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d @-; }
+    S="$(long "Session S") Question: what is llm-d?"
+    req "${S}" 16 > /dev/null
+    for i in $(seq 1 12); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
+    sleep 15
+    curl -sS -o /dev/null -w "flush_cache: HTTP %{http_code}\n" -X POST "http://${IP}:8000/flush_cache"
+    sleep 2
+    OUT=$(req "${S}" 16)
+    CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
+    TEXT=$(echo "${OUT}" | jq -r ".choices[0].text // empty")
+    echo "cached tokens of S after the spill: ${CACHED}"
+    [ "${CACHED}" -gt 0 ] && [ -n "${TEXT}" ] || { echo "S was not served from the pool" >&2; exit 1; }'
+READS=$(kubectl logs -n ${NAMESPACE} ${POD} -c umbp-pool | grep -c 'SsdPerf/tier\] GET' || true)
+echo "NVMe reads (pool log batches): ${READS}"
+[ "${READS}" -gt 0 ] || { echo "S was not read from the NVMe tier" >&2; false; }
+```
+<!-- guide:verify.tests.nvme_spill end -->
+
+To see the pool outlive the engine, restart the engine container of one pod (`kubectl exec -n ${NAMESPACE} <pod> -c modelserver -- kill 1`), wait for it to become ready again, and resend a prompt from the burst: the pool's get counters grow and the response's `cached_tokens` covers the prefix, although the new engine process never computed it.
+
 For vLLM `native` with `VARIANT=fs` and at least two model server pods (Intel XPU runs one, so the check is skipped there), the shared tier makes a hit easy to provoke: **send a new prefix to one pod, then to a second pod** that has never seen it. The second pod loads the blocks the first one wrote to the filesystem, so its `vllm:external_prefix_cache_hits_total` is above zero:
 
 <!-- guide:verify.tests.shared_tier start -->
@@ -601,6 +726,7 @@ Offloading only pays off when blocks evicted from HBM are loaded back later inst
 
 vLLM does not export how full the CPU tier is, which is why `lruCapacityPerServer` on the CPU producer is set by hand; `vllm:kv_offload_cpu_cache_usage_perc` is the share of the CPU tier pinned by in-flight transfers, not its occupancy. SGLang HiCache does export occupancy (`sglang:hicache_host_used_tokens` / `sglang:hicache_host_total_tokens`) and attributes hits by tier with `sglang:cached_tokens_total{cache_source="host"}`. NVIDIA and AMD LMCache overlays report `lmcache:retrieve_hit_rate` and `lmcache:local_cache_usage`.
 XPU LMCache MP exports `lmcache_mp_*` metrics from the cache servers, including L1 occupancy and L1/L2 store and read counters; its optional PodMonitor scrapes HTTP port 8080.
+A standalone UMBP pool exposes no metrics in this release (`mori_umbp_*` series come from a UMBP master, which a single-node pool does not run). Watch pool hits through the engine's `sglang:cached_tokens_total{cache_source="host"}`, the pool's attach and NVMe activity through its log.
 
 ### Common failure modes
 
@@ -632,6 +758,9 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/
 ```bash
 # only when VARIANT=fs and CONNECTOR=native or lmcache-connector and INFRA_PROVIDER=base or gke:
 kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml --ignore-not-found=true
+
+# only when VARIANT=nvme and CONNECTOR=umbp and INFRA_PROVIDER=base:
+kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc-nvme.yaml --ignore-not-found=true
 ```
 <!-- guide:cleanup.storage end -->
 

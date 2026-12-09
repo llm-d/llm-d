@@ -1,0 +1,14 @@
+# Node-local NVMe volume for the UMBP SSD tier (VARIANT=nvme). ReadWriteOnce:
+# every replica is scheduled onto the node that holds it. Mounted at
+# /mnt/umbp-nvme; if you change the name, update the ./modelserver/ patches.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: llm-d-kv-cache-nvme
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Ti
+  storageClassName: ${STORAGE_CLASS} # A node-local provisioner (e.g. local-path); remove this line to use the default storage class.

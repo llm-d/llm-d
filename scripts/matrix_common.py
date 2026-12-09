@@ -106,6 +106,7 @@ GUIDES = [
     ("Wide Expert Parallelism", "../guides/wide-ep/README.md", "wide-ep", None),
     ("Tiered Prefix Cache (CPU Offloading)", "../guides/tiered-prefix-cache/README.md", "tiered-prefix-cache", "native"),
     ("Tiered Prefix Cache (LMCache)", "../guides/tiered-prefix-cache/README.md", "tiered-prefix-cache", "lmcache"),
+    ("Tiered Prefix Cache (UMBP)", "../guides/tiered-prefix-cache/README.md", "tiered-prefix-cache", "umbp"),
     ("Predicted Latency-Based Routing", "../guides/predicted-latency-routing/README.md", "predicted-latency-routing", None),
     ("Flow Control", "../guides/flow-control/README.md", "flow-control", None),
     ("Async Processing (Multi-Tenant, Eviction)", "../guides/batch-serving/asynchronous-processing/multitenant/README.md", "async-multitenant", None),

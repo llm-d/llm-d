@@ -1,0 +1,99 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    spec:
+      containers:
+        # Listed first so the engine stays containers[0]: the model-cache
+        # component and the strategic merge keep the patch's container order.
+        - name: modelserver
+        - name: umbp-pool
+          args:
+            - |
+              set -euo pipefail
+              until [ -s /run/umbp/gpus ]; do echo "waiting for the engine's GPU list in /run/umbp/gpus"; sleep 2; done
+              export ROCR_VISIBLE_DEVICES="$(cat /run/umbp/gpus)"
+              echo "UMBP pool: ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES}"
+              # One segment-file directory per pod on the shared NVMe volume.
+              mkdir -p "${UMBP_SSD_DIR}"
+              # The standalone server serves one medium unless a backend policy
+              # names several: DRAM first, offloaded to the NVMe tier once it is
+              # 60% full, and copied back up on the first read from NVMe.
+              # staging_slots x 64 KiB bounds one NVMe transfer: larger objects
+              # are dropped on offload and larger reads fail (the engine then
+              # aborts the request). A read is one request's KV, so size it for
+              # the longest context; 2 GiB here.
+              cat > /run/umbp/policy.json <<EOF
+              {
+                "schema_version": 1,
+                "entry_tier": "dram",
+                "backends": {
+                  "dram": {"type": "dram", "capacity": "${UMBP_DRAM_CAPACITY}B"},
+                  "nvme": {"type": "ssd", "capacity": "${UMBP_SSD_CAPACITY}B", "path": "${UMBP_SSD_DIR}", "staging_slots": 32768}
+                },
+                "tiers": [
+                  {"name": "dram", "backends": {"dram": 100}, "offload_to": ["nvme"],
+                   "offload_trigger": "watermark", "high_watermark": 0.6, "low_watermark": 0.4},
+                  {"name": "nvme", "backends": {"nvme": 100}, "promote_trigger": "on_read", "promote_mode": "copy"}
+                ]
+              }
+              EOF
+              cat /run/umbp/policy.json
+              SERVER="$(python3 -c 'import os, mori.umbp; print(os.environ["UMBP_STANDALONE_BIN"])')"
+              exec "${SERVER}" unix:///run/umbp/pool.sock
+          env:
+            # DRAM tier in front of the NVMe tier, in bytes: small, so the
+            # verification's working set reaches NVMe. Raise it to keep more of
+            # a working set in DRAM.
+            - name: UMBP_DRAM_CAPACITY
+              value: "4000000000"
+            # The pool's own LRU eviction (no master) would drop keys before
+            # the policy's offload reaches them: start it only when DRAM is full.
+            - name: UMBP_DRAM_HIGH_WM
+              value: "0.99"
+            - name: UMBP_DRAM_LOW_WM
+              value: "0.97"
+            - name: UMBP_BACKEND_POLICY
+              value: /run/umbp/policy.json
+            # 64 KiB DRAM pages (required once a backend policy is set).
+            - name: UMBP_DISTRIBUTED_DRAM_PAGE_SIZE
+              value: "65536"
+            - name: UMBP_SSD_ENABLED
+              value: "1"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: UMBP_SSD_DIR
+              value: /mnt/umbp-nvme/$(POD_NAME)
+            # 1 TB of segment files per pod. The policy's NVMe tier writes with
+            # O_DIRECT, fdatasync and checksums (not tunable per policy).
+            - name: UMBP_SSD_CAPACITY
+              value: "1000000000000"
+            # One log line per NVMe batch ("[SsdPerf/tier] PUT|GET ... bytes=");
+            # the standalone server has no metrics endpoint, so this is how the
+            # NVMe tier's traffic shows. Remove it to quiet the log.
+            - name: UMBP_SSD_TIMING
+              value: "1"
+          resources:
+            limits:
+              cpu: "16"
+              memory: 64Gi
+            requests:
+              cpu: "8"
+              memory: 32Gi
+          volumeMounts:
+            - mountPath: /mnt/umbp-nvme
+              name: umbp-nvme
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Gi
+        # ReadWriteOnce node-local volume: every replica must land on the node
+        # that holds it, which the scheduler enforces once the first pod binds it.
+        - name: umbp-nvme
+          persistentVolumeClaim:
+            claimName: llm-d-kv-cache-nvme

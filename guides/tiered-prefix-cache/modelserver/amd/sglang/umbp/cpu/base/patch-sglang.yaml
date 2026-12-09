@@ -1,0 +1,116 @@
+# MoRI UMBP as the offload tier: a per-pod `umbp-pool` sidecar owns a DRAM pool
+# in /dev/shm; the engine links its radix cache to it through SGLang's
+# unified-cache external linker (`mori` backend), with no HiCache host tier.
+# The pool is a separate process, so it keeps its contents across restarts of
+# the engine container. DeepSeek-V4's KV is replicated across TP ranks and the
+# linker stores it once per pod, not once per rank.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          # The wrapper runs before the engine; the engine's flags stay a
+          # plain `args` list ("--flag=value" form), which is where
+          # llm-d-infra's CI reads the model name from.
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              # Publish this container's GPUs (UUIDs, in HIP ordinal order) for
+              # the pool sidecar. The engine registers its KV buffers with the
+              # pool through HIP IPC by device ordinal, so the pool, which sees
+              # every GPU of the node, must map the same devices in the same order.
+              rocminfo | grep -oE 'GPU-[0-9a-fA-F]+' | paste -sd, > /run/umbp/gpus.tmp
+              mv /run/umbp/gpus.tmp /run/umbp/gpus
+              until [ -S /run/umbp/pool.sock ]; do echo "waiting for the UMBP pool socket /run/umbp/pool.sock"; sleep 2; done
+              exec sglang serve "$@"
+            - sglang-serve
+          args:
+            - "--model-path=deepseek-ai/DeepSeek-V4-Flash-0731"
+            - "--trust-remote-code"
+            - "--host=0.0.0.0"
+            - "--port=8000"
+            - "--tensor-parallel-size=4"
+            - "--attention-backend=dsv4"
+            - "--page-size=256"
+            - "--swa-full-tokens-ratio=0.1"
+            - "--kv-cache-dtype=fp8_e4m3"
+            - "--enforce-shared-experts-fusion"
+            - "--mem-fraction-static=0.86"
+            - "--chunked-prefill-size=16384"
+            - "--prefill-decode-interval=20"
+            - "--weight-loader-prefetch-checkpoints"
+            - "--enable-metrics"
+            - "--enable-cache-report"
+            - "--tool-call-parser=deepseekv4"
+            - "--reasoning-parser=deepseek-v4"
+            - "--uvicorn-access-log-exclude-prefixes=/metrics"
+            - "--watchdog-timeout=3600"
+            - "--enable-unified-cache-external-linker"
+            - "--unified-cache-external-linker-backend=mori"
+          env:
+            # Where the linker finds the pool (gRPC over a Unix socket on the
+            # shared emptyDir below).
+            - name: UMBP_STANDALONE_ADDRESS
+              value: unix:///run/umbp/pool.sock
+            - name: MORI_UMBP_LOG_LEVEL
+              value: info
+          volumeMounts:
+            - mountPath: /run/umbp
+              name: umbp-run
+        - name: umbp-pool
+          image: REPLACE_MODEL_SERVER_IMAGE
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              until [ -s /run/umbp/gpus ]; do echo "waiting for the engine's GPU list in /run/umbp/gpus"; sleep 2; done
+              export ROCR_VISIBLE_DEVICES="$(cat /run/umbp/gpus)"
+              echo "UMBP pool: ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES}"
+              # mori.umbp exports the path of the packaged server binary.
+              SERVER="$(python3 -c 'import os, mori.umbp; print(os.environ["UMBP_STANDALONE_BIN"])')"
+              exec "${SERVER}" unix:///run/umbp/pool.sock
+          env:
+            # Bytes of DRAM for the pool: 400 GB, the same host DRAM as the
+            # HiCache lane (100 GB x 4 ranks).
+            - name: UMBP_DRAM_CAPACITY
+              value: "400000000000"
+            # 4 KiB pages; set to 1 on nodes that reserve hugepages.
+            - name: UMBP_DRAM_USE_HUGEPAGES
+              value: "0"
+            # DRAM only (the server enables a 32 GiB SSD tier by default).
+            - name: UMBP_SSD_ENABLED
+              value: "0"
+            - name: MORI_UMBP_LOG_LEVEL
+              value: info
+          securityContext:
+            # The pool opens the engine's GPUs (HIP IPC). The device plugin
+            # cannot share one GPU allocation between two containers, so the
+            # sidecar runs privileged (all /dev/dri nodes) and narrows itself
+            # to the engine's devices with ROCR_VISIBLE_DEVICES above.
+            privileged: true
+          resources:
+            limits:
+              cpu: "16"
+              memory: 450Gi
+            requests:
+              cpu: "8"
+              memory: 420Gi
+          volumeMounts:
+            - mountPath: /run/umbp
+              name: umbp-run
+            - mountPath: /dev/shm
+              name: dshm
+      volumes:
+        - name: umbp-run
+          emptyDir: {}
+        # The pool's DRAM is POSIX shared memory; size /dev/shm for it.
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 450Gi
