@@ -467,7 +467,7 @@ The `metax` overlay runs vLLM on MetaX C500X over `NixlConnector` and the llm-d 
 **Requirements:**
 
 - The MetaX device plugin exposing `metax-tech.com/gpu`.
-- The public MetaX vLLM image (`ghcr.io/project-hami/vllm-metax`); air-gapped sites can retag it from a private registry.
+- Image `cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.30.0-maca.ai3.9.0.1010-torch2.10-py310-ubuntu24.04-amd64`. Register and download it from <https://developer.metax-tech.com/softnova/docker> before the cluster can pull it; this registry does not serve the image anonymously.
 - A pod network that allows Prefill↔Decode **TCP 5600** (NIXL side channel) in addition to HTTP 8000/8200. There is no RDMA requirement; TCP is enough for functional validation.
 
 **Configuration notes:**

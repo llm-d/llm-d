@@ -114,7 +114,7 @@ The [optimized baseline](../../guides/optimized-baseline/README.md) overlay (`mo
 
 ## MetaX C500X
 
-MetaX C500X GPUs are supported for community-contributed well-lit paths. The device plugin must expose `metax-tech.com/gpu`. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`).
+MetaX C500X GPUs are supported for community-contributed well-lit paths. The device plugin must expose `metax-tech.com/gpu`. The vLLM image is `cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.30.0-maca.ai3.9.0.1010-torch2.10-py310-ubuntu24.04-amd64`. Register and download it from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`).
 
 ## Enflame S60
 

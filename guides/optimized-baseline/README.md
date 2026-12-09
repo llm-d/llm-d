@@ -71,6 +71,8 @@ The MThreads **SGLang** overlay colocates prefill and decode for
 `DeepSeek-V4-Flash-0731-FP8-mt` (`--tp 8 --ep 8`) on one 8-GPU node. See
 the [MThreads SGLang overlay](./modelserver/mthreads/sglang/).
 
+The MetaX overlay serves `deepseek-ai/DeepSeek-R1-Distill-Llama-70B` with vLLM on C500X. Its image, `cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.30.0-maca.ai3.9.0.1010-torch2.10-py310-ubuntu24.04-amd64`, is not anonymously pullable: register and download it from <https://developer.metax-tech.com/softnova/docker> before deploying. Set `ACCELERATOR_TYPE=metax` and `MODEL_SERVER=vllm`.
+
 The Enflame overlay serves `Qwen/Qwen3-32B` with vLLM. Cards are claimed through
 DRA (`gcu.gcu-dra.enflame.com`). It is recommended to use with HAMi-DRA. Set
 `ACCELERATOR_TYPE=enflame`, `MODEL_SERVER=vllm`, and `MODEL=Qwen/Qwen3-32B`. The

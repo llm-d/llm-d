@@ -3,5 +3,5 @@ kind: Component
 
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
-    newName: ghcr.io/project-hami/vllm-metax
-    newTag: 0.24.0-maca.ai3.8.2.5-torch2.10-py310-ubuntu22.04-amd64
+    newName: cr.metax-tech.com/public-ai-release/maca/vllm-metax
+    newTag: 0.30.0-maca.ai3.9.0.1010-torch2.10-py310-ubuntu24.04-amd64
