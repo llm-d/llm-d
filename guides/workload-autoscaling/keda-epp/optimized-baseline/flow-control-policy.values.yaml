@@ -14,7 +14,8 @@
 ##     so lower-priority traffic waits in the flow-control queue rather than
 ##     degrading the premium tier -- and that held backlog is exactly the
 ##     queue-depth signal the ScaledObject scales on.
-##   - defaultRequestTTL 600s, the queue-wait budget.
+##   - defaultRequestTTL 180s, the queue-wait budget. Set it above the time a
+##     new pod needs to start (scheduler + scale-up policy + model load).
 ## Value-selection rules are in the guide README's queue-policy section.
 
 router:
@@ -60,11 +61,11 @@ router:
         flowControl:
           maxBytes: "10Gi"
           maxRequests: "1k"
-          # Queue-wait budget; must exceed the detection-to-capacity span:
-          # KEDA polling (15s) + scale-up policy + pod cold start. Keep it
-          # under the client/gateway deadline. See the README queue-policy
-          # section for the selection rule.
-          defaultRequestTTL: "600s"
+          # Queue-wait budget; set it above the time a new pod needs to start
+          # (scheduler + scale-up policy + model load). Keep it under the
+          # client/gateway deadline. See the README queue-policy section for
+          # the selection rule.
+          defaultRequestTTL: "180s"
           usageLimitPolicyPluginRef: priority-holdback
           saturationDetector:
             pluginRef: concurrency-detector

@@ -435,7 +435,8 @@ on top of `router.values.yaml`:
   lower-priority traffic *waits in the queue* rather than being rejected or
   degrading the premium tier — and that held backlog is exactly what the
   queue trigger scales on;
-- `defaultRequestTTL: 600s`, the queue-wait budget (selection rule below);
+- `defaultRequestTTL: 180s` (3 minutes), the queue-wait budget — set it above
+  the time a new pod needs to start (selection rule below);
 - the ScaledObject keeps a single `epp-queue-size` trigger. The plain `queue`
   overlay also races a running-requests trigger; here the policy-held backlog
   is the capacity signal. Pool saturation is a documented alternative
@@ -526,11 +527,14 @@ and the scenario file,
 the flow-control guide, the priority-holdback plugin README, and this guide's
 documented thresholds):
 
-- **TTL**: `defaultRequestTTL` must exceed the detection-to-capacity span —
-  KEDA `pollingInterval` (15s) + the scale-up policy period + pod cold start
-  (model load). The sample 600s covers roughly three 180s scale-up periods for
-  a 32B model; keep it under the client/gateway deadline (the EPP rejects
-  requests that outlive their TTL).
+- **TTL**: set the waiting time above the time a new pod needs to start. A pod
+  does not serve the moment the scaler decides: the scaler polls (15s), the
+  scale-up policy releases one pod per 180s, and the pod then loads its model.
+  Add these together for your fleet and keep the TTL above that span — a
+  request that outlives its TTL is rejected while the help it waited for is
+  still on the way. The sample is 180s (3 minutes); a pod that loads a large
+  model needs longer, so measure your own span and raise the value. Keep the
+  TTL under the client/gateway deadline.
 - **Ceilings**: each maps a priority to the fraction of a saturated pool that
   the priority may still admit into. Ceilings must be in [0, 1] and
   monotonically non-increasing from highest to lowest priority. The sample
