@@ -1,15 +1,15 @@
 # The AMD SGLang lanes serve deepseek-ai/DeepSeek-V4-Flash-0731 (DeepSeek-V4:
 # compressed sparse attention + a 128-token sliding window, MoE with FP4
-# experts) at TP=4: SGLang's MoRI UMBP direct linker serves MLA/DSA-class KV
-# pools only, and the HiCache lane runs the same model so the two offload
-# tiers compare on one workload. Flags and environment follow the SGLang
+# experts), two replicas at TP=2: SGLang's MoRI UMBP direct linker serves
+# MLA/DSA-class KV pools only, and the HiCache lane runs the same model so the
+# two offload tiers compare on one workload. Flags and environment follow the SGLang
 # DeepSeek-V4 cookbook's MI355X recipe (TP-only, target model only).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: decode
 spec:
-  replicas: 1
+  replicas: 2
   template:
     spec:
       containers:
@@ -21,7 +21,7 @@ spec:
             - "--trust-remote-code"
             - "--host=0.0.0.0"
             - "--port=8000"
-            - "--tensor-parallel-size=4"
+            - "--tensor-parallel-size=2"
             - "--attention-backend=dsv4"
             # DeepSeek-V4 KV pages are 256 tokens; the router's prefix scorer
             # hashes 64-token blocks independently of it.
@@ -78,11 +78,11 @@ spec:
             limits:
               cpu: "32"
               memory: 300Gi
-              amd.com/gpu: 4
+              amd.com/gpu: 2
             requests:
               cpu: "16"
               memory: 200Gi
-              amd.com/gpu: 4
+              amd.com/gpu: 2
           volumeMounts:
             - mountPath: /.config
               name: metrics-volume

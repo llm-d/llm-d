@@ -1,13 +1,13 @@
 # ROCm SGLang: HiCache and MoRI UMBP overlays
 
-Two offload tiers for SGLang on AMD GPUs, one replica of `deepseek-ai/DeepSeek-V4-Flash-0731` at TP=4, from the
+Two offload tiers for SGLang on AMD GPUs, two replicas of `deepseek-ai/DeepSeek-V4-Flash-0731` at TP=2, from the
 [AMD SGLang image component](../../../../recipes/modelserver/components/images/amd-sglang/rocm724-mi35x/kustomization.yaml) with the tag
 overridden to `v1.0.0-rocm724-mi35x` in `base/` (SGLang v1.0.0's unified-cache external linker with the `mori` backend and its
 DeepSeek-V4 pool group; one image keeps the lanes comparable):
 
 | Overlay | Offload tier | Host memory per pod |
 | --- | --- | --- |
-| `native/cpu` | SGLang HiCache host tier (`--enable-hierarchical-cache`, `--hicache-ratio=0.5` of the GPU KV pool per TP rank, write-through, `direct` I/O with the `page_first_direct` layout) | ~400 GB pinned by the engine (pod limit 700Gi: SGLang checks the cgroup headroom, which also holds the checkpoint page cache, before allocating each rank's pool) |
+| `native/cpu` | SGLang HiCache host tier (`--enable-hierarchical-cache`, `--hicache-ratio=1.15` of the GPU KV pool per TP rank, write-through, `direct` I/O with the `page_first_direct` layout) | ~400 GB pinned by the engine (pod limit 700Gi: SGLang checks the cgroup headroom, which also holds the checkpoint page cache, before allocating each rank's pool) |
 | `umbp/cpu` | [MoRI UMBP](https://rocm.github.io/mori/umbp-configuration) DRAM pool in a `umbp-pool` sidecar, linked through SGLang's unified-cache external linker (`mori` backend) | 400 GB in `/dev/shm`, owned by the sidecar |
 | `umbp/nvme` | `umbp/cpu` with a backend policy: a DRAM tier offloaded to an NVMe tier on a node-local volume | 4 GB DRAM + 1 TB NVMe per pod |
 
@@ -15,9 +15,10 @@ DeepSeek-V4 pool group; one image keeps the lanes comparable):
 
 SGLang's UMBP direct linker accepts MLA/DSA-class KV pools (DeepSeek-V3.2/V4, GLM-5.x) and the hybrid linear-attention strategies, not
 plain GQA ones: Qwen3-32B fails at startup with `The direct external linker supports only DSA among single KV pools, got MHATokenToKVPool`.
-DeepSeek-V4-Flash (compressed sparse attention with a 128-token sliding window, MoE with FP4 experts, a 156 GB checkpoint) fits a TP=4
+DeepSeek-V4-Flash (compressed sparse attention with a 128-token sliding window, MoE with FP4 experts, a 156 GB checkpoint) fits a TP=2
 engine, and its KV is the same on every TP rank: the linker stores it once per pod (`UMBPDirectLinker ... rank_replicated=True`), so a
-400 GB pool holds four times the tokens of ~400 GB of HiCache host memory spread over four ranks that each keep their own copy. The HiCache lane serves
+400 GB pool holds TP times the tokens of ~400 GB of HiCache host memory spread over TP ranks that each keep their own copy (2x at
+TP=2, 4x at TP=4). The HiCache lane serves
 the same model so that the two tiers compare on one workload. The engine flags and environment follow the SGLang DeepSeek-V4 cookbook's
 MI355X recipe (`--attention-backend=dsv4`, FP8 KV, page size 256); the router still hashes 64-token blocks.
 
@@ -57,7 +58,7 @@ MI355X recipe (`--attention-backend=dsv4`, FP8 KV, page size 256); the router st
 Every lane passes `--weight-loader-prefetch-checkpoints`: the ranks read the safetensors shards sequentially into the node's page
 cache before loading. Without it SGLang page-faults the memory-mapped shards, which on an NFS-backed model cache ran at a few tens of
 MB/s per rank. On a first start against an **empty** shared cache, stage the model once (one `huggingface_hub.snapshot_download`
-with `HF_HUB_DISABLE_XET=1`) rather than letting four ranks download concurrently. The engine container's memory limit (300Gi)
+with `HF_HUB_DISABLE_XET=1`) rather than letting several ranks download concurrently. The engine container's memory limit (300Gi)
 stays above the 156 GB checkpoint's page cache during the load.
 
 ## NVMe tier (`umbp/nvme`)
@@ -91,7 +92,7 @@ host's NVMe endurance.
 The guide's verification steps:
 
 - **Attach.** The engine prints `UMBPDirectLinker topology=StandaloneProcess+Distributed ...` once per rank; the pool prints
-  `[StandaloneServer] running on unix:///run/umbp/pool.sock`, `[DRAMTier] host memory registered for GPU access: ... MiB (4/4 devices
+  `[StandaloneServer] running on unix:///run/umbp/pool.sock`, `[DRAMTier] host memory registered for GPU access: ... MiB (2/2 devices
   gatherable)` and one `registered GPU IPC client_id=... device=<ordinal>` line per KV buffer of each rank (103 per rank for DeepSeek-V4-Flash).
 - **Pool hit.** A prompt, `/flush_cache` on every pod (it empties the HBM radix tree and leaves the pools alone), the same prompt again:
   its cached tokens come from the pool and the answer is non-empty.

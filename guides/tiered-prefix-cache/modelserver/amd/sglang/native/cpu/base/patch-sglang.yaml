@@ -16,7 +16,7 @@ spec:
             - "--trust-remote-code"
             - "--host=0.0.0.0"
             - "--port=8000"
-            - "--tensor-parallel-size=4"
+            - "--tensor-parallel-size=2"
             - "--attention-backend=dsv4"
             - "--page-size=256"
             - "--swa-full-tokens-ratio=0.1"
@@ -40,18 +40,18 @@ spec:
             - "--hicache-mem-layout=page_first_direct"
             # DeepSeek-V4 HiCache is sized relative to the GPU KV pool (it
             # rejects --hicache-size): host pages per GPU KV page, per rank.
-            # 0.5 of this engine's ~50M-token GPU pool is ~100 GB per rank,
+            # 1.15 of this engine's ~41M-token GPU pool is ~200 GB per rank,
             # the same host DRAM per pod as the UMBP lane's 400 GB pool.
-            - "--hicache-ratio=0.5"
-          # Four pinned host pools plus the engine and the checkpoint page
+            - "--hicache-ratio=1.15"
+          # Two pinned host pools plus the engine and the checkpoint page
           # cache, which the cgroup counts: SGLang refuses a host pool when
           # the cgroup headroom is below its size at allocation time.
           resources:
             limits:
               cpu: "32"
               memory: 700Gi
-              amd.com/gpu: 4
+              amd.com/gpu: 2
             requests:
               cpu: "16"
               memory: 500Gi
-              amd.com/gpu: 4
+              amd.com/gpu: 2

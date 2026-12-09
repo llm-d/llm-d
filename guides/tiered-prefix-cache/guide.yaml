@@ -25,7 +25,7 @@ support:
       notes: >-
         `INFRA_PROVIDER`: `base`, `amd-ci` ·
         vLLM: 2 replicas × TP=2 (4 GPUs) · `CONNECTOR`: `native`, `lmcache-connector` ·
-        SGLang: serves `deepseek-ai/DeepSeek-V4-Flash-0731`, 1 replica × TP=4 (4 GPUs) ·
+        SGLang: serves `deepseek-ai/DeepSeek-V4-Flash-0731`, 2 replicas × TP=2 (4 GPUs) ·
         `CONNECTOR=native` (HiCache) or `umbp` (MoRI UMBP pool; `VARIANT=cpu` DRAM, `VARIANT=nvme` DRAM + node-local NVMe)
       model: Qwen/Qwen3-32B
       providers:
