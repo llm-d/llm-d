@@ -48,7 +48,7 @@ spec:
       metadata:
         serverAddress: https://thanos-querier.openshift-monitoring.svc.cluster.local:9091
         query: >-
-          sum(llm_d_epp_flow_control_queue_size{namespace="${NAMESPACE}",service="${EPP_SERVICE}",model_name="${MODEL}"})
+          sum(llm_d_epp_flow_control_queue_size{namespace="${NAMESPACE}",service="${EPP_SERVICE}",model_name="${MODEL}",priority!="-10"})
         threshold: "1"
         authModes: "bearer"
       authenticationRef:

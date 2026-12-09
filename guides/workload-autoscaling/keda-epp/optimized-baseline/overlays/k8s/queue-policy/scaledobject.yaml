@@ -1,8 +1,14 @@
 # KEDA ScaledObject - Generic Kubernetes, queue signal + flow-control policy.
 #
 # Scales ${TARGET_DEPLOYMENT} on ONE EPP demand signal:
-#   - epp-queue-size   unmet demand (flow-control queue depth), per-replica
-#                      target 1 (the guide's documented default)
+#   - epp-queue-size   unmet demand of the PAYING classes (flow-control queue
+#                      depth, priority!="-10"), per-replica target 1 (the
+#                      guide's documented default). Premium (100) and standard
+#                      (0) demand buys capacity; the sheddable band (-10 --
+#                      negative priorities are sheddable by design) waits for
+#                      capacity the paying classes already paid for. Without
+#                      the filter, any class -- including free traffic -- can
+#                      grow the summed queue and spend GPUs.
 #
 # Differs from overlays/k8s/queue: the router runs the flow-control policy
 # layer (flow-control-policy.values.yaml), so the queue depth the trigger
@@ -65,5 +71,5 @@ spec:
       metadata:
         serverAddress: http://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090
         query: >-
-          sum(llm_d_epp_flow_control_queue_size{namespace="${NAMESPACE}",service="${EPP_SERVICE}",model_name="${MODEL}"})
+          sum(llm_d_epp_flow_control_queue_size{namespace="${NAMESPACE}",service="${EPP_SERVICE}",model_name="${MODEL}",priority!="-10"})
         threshold: "1"

@@ -437,9 +437,14 @@ on top of `router.values.yaml`:
   queue trigger scales on;
 - `defaultRequestTTL: 180s` (3 minutes), the queue-wait budget — set it above
   the time a new pod needs to start (selection rule below);
-- the ScaledObject keeps a single `epp-queue-size` trigger. The plain `queue`
-  overlay also races a running-requests trigger; here the policy-held backlog
-  is the capacity signal. Pool saturation is a documented alternative
+- the ScaledObject keeps a single `epp-queue-size` trigger, filtered to the
+  paying classes (`priority!="-10"`): premium (100) and standard (0) demand
+  buys capacity; the sheddable band (-10 — negative priorities are sheddable
+  by design) waits for capacity the paying classes already paid for. Without
+  the filter, any class — including free traffic — can grow the summed queue
+  and spend GPUs. The plain `queue` overlay also races a running-requests
+  trigger; here the policy-held backlog is the capacity signal. Pool
+  saturation is a documented alternative
   (`overlays/{k8s,ocp}/saturation`), not shipped in this sample.
 
 **Prerequisites** (in addition to the `queue` path's):
@@ -545,6 +550,16 @@ documented thresholds):
   holdback, held backlog is exactly the signal that more capacity would lift
   the ceilings and drain the queue. Raise it if normal-burst queuing should
   not buy GPUs; the 300s scale-up stabilization window damps overshoot.
+- **Class filter**: the trigger reads the paying classes only
+  (`priority!="-10"`). Three traps come with it. A band's `maxRequests`
+  admission cap bounds the queue depth that band can ever show — keep the
+  threshold below the cap of any band the trigger reads. When requests are
+  shed or time out at the rate they arrive, the queue plateaus below the
+  threshold while the class still misses its SLO — the per-band 429 and
+  timeout counts are the direct signal. And the blast radius: with the
+  filter on, best-effort-only load never scales the fleet. A stricter
+  variant names one class (`priority="100"`); then only premium demand buys
+  capacity.
 
 ## Verify KEDA Metric Evaluation
 
