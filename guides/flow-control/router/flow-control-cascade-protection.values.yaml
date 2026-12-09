@@ -14,9 +14,9 @@ router:
       protocol: TCP
       targetPort: 8081
   epp:
-    # Optional (Experimental): uncomment the flag below and the
-    # prefix-cache-aware-admitter plugin stanza to enable cache-aware cold-miss
-    # shedding on negative-priority traffic (requires llm-d-router PR #3465).
+    # Recommended for fleet-wide outages (Alpha): uncomment the flag below and
+    # the prefix-cache-aware-admitter plugin stanza to enable cache-aware
+    # cold-miss shedding on negative-priority traffic.
     # flags:
     #   allow-experimental-plugins: true
     pluginsConfigFile: "cascade-protection-plugins.yaml"
@@ -31,10 +31,10 @@ router:
           - type: inflight-load-producer
             parameters:
               prefixMatchInfoProducerName: approx-prefix-cache-producer
-          # Optional (Experimental): fast-fails cold sheddable requests
-          # (priority < 0, e.g. best-effort-traffic) with HTTP 429 once pool
-          # saturation reaches shedThreshold, preserving warm KV caches during
-          # pod outages. Requires allow-experimental-plugins: true above.
+          # Recommended for fleet-wide outages (Alpha): fast-fails cold
+          # sheddable requests (priority < 0, e.g. best-effort-traffic) with
+          # HTTP 429 once pool saturation reaches shedThreshold, preserving warm
+          # KV caches during pod outages. Requires allow-experimental-plugins: true above.
           # - type: prefix-cache-aware-admitter
           #   parameters:
           #     saturationDetectorRef: utilization-detector
@@ -48,6 +48,8 @@ router:
               affinityThreshold: 0.80
               # Calibrated for Qwen3-32B on H100/H200 TP=2; recalibrate for
               # other models/hardware with guides/recipes/router/calibration.
+              # Uses llm-d-router defaults: ttftEstimate=full,
+              # queueWaitKVCacheThreshold=0.95, and maxColdKVCacheUsage=0.85.
               peakPrefillThroughput: 15928
               maxTTFTPenaltyMs: 5000
           - type: token-load-scorer

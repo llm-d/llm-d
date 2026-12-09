@@ -576,13 +576,15 @@ To verify backpressure management, you must overwhelm the pool's capacity. Becau
 
 ### Use Case 3: Prefix-Cache Cascade Protection
 
-On long-context, prefix-cache-heavy workloads (`90%+` cache hit rate) where warm cluster throughput exceeds cold prefill capacity by `3×–5×`, operating in the bistable window (`Q_cold < Q_test < Q_warm`) during a transient failure such as a partial pod crash can turn `prefix-cache-affinity-filter`'s `load_override` (triggered past `maxTTFTPenaltyMs`, default `5000 ms`) into a self-sustaining cascading overload ([llm-d-router#4042](https://github.com/llm-d/llm-d-router/issues/4042)):
+On long-context, prefix-cache-heavy workloads (`90%+` cache hit rate) where warm cluster throughput exceeds cold prefill capacity by `3×–5×`, operating in the bistable window (`Q_cold < Q_test < Q_warm`) during a transient failure such as a partial pod crash can turn `prefix-cache-affinity-filter`'s `load_override` (triggered past `maxTTFTPenaltyMs`, set to `5000 ms` in this profile) into a self-sustaining cascading overload ([llm-d-router#4042](https://github.com/llm-d/llm-d-router/issues/4042)):
 
 1. Without Flow Control, excess requests spill directly into surviving vLLM pods' local waiting queues.
 2. Deep per-pod waiting queues continuously breach `maxTTFTPenaltyMs`, firing sustained `load_override` storms onto newly recreated cold pods.
 3. Unbounded cold prefills thrash KV caches across the entire pool, depressing cluster throughput below `Q_test` and locking the pool into runaway `load_override` saturation even after all pods recover.
 
-Enabling **EPP Flow Control** breaks this feedback loop by holding excess requests upstream in EPP memory. Because per-pod vLLM waiting queues stay bounded, any `load_override` that fires during a transient spike remains **bounded and self-damping** — cold pods digest those prefills cleanly without KV thrashing, and the cluster recovers instead of cascading:
+While current `llm-d-router` defaults in `prefix-cache-affinity-filter` (`ttftEstimate: full`, `queueWaitKVCacheThreshold: 0.95`, and `maxColdKVCacheUsage: 0.85`) handle localized hotspots cleanly without spilling onto congested cold pods, routing alone cannot absorb sustained demand above surviving capacity during a fleet-wide outage (for example, losing half the replicas).
+
+Enabling **EPP Flow Control** breaks this feedback loop by holding excess requests upstream in EPP memory, and layering **`prefix-cache-aware-admitter`** on sheddable traffic (`priority < 0`) is the recommended cascade protection to preserve surviving KV caches and eliminate timeouts. Because per-pod vLLM waiting queues stay bounded, any `load_override` that fires during a transient spike remains **bounded and self-damping** — cold pods digest those prefills cleanly without KV thrashing, and the cluster recovers instead of cascading:
 
 ```mermaid
 flowchart LR
@@ -757,11 +759,11 @@ This verification reproduces the pod-crash lifecycle on the guide's default **2 
 
     *(If returning to the default guide profile afterward, re-run the [Deploy the Router](#1-deploy-the-router) command with `${ROUTER_VALUES}`.)*
 
-#### 3. Optional: Cache-Aware Cold-Miss Shedding with `prefix-cache-aware-admitter` (Experimental)
+#### 3. Recommended: Cache-Aware Cold-Miss Shedding with `prefix-cache-aware-admitter` (Alpha)
 
 Flow Control alone breaks the post-recovery cascade (keeping `load_override` bounded and self-damping), but during a severe outage cold misses (requests whose cached home pod crashed) still enter surviving pods, evicting warm KV blocks and building an EPP queue backlog.
 
-Once [llm-d-router#3465](https://github.com/llm-d/llm-d-router/pull/3465) (`prefix-cache-aware-admitter`, **Alpha**) is available in your router image, you can layer cache-aware load shedding directly on top of Flow Control:
+For fleet-wide outage protection, layer **`prefix-cache-aware-admitter`** (**Alpha**, [llm-d-router#3465](https://github.com/llm-d/llm-d-router/pull/3465)) directly on top of Flow Control:
 
 * **Enable the plugin:** Uncomment `router.epp.flags.allow-experimental-plugins: true` and the `prefix-cache-aware-admitter` plugin block (`shedThreshold: 0.85`, `minHitRatio: 0.60`) in [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml), then re-run `helm upgrade`.
 * **How it interacts with `objectives.yaml`:** `prefix-cache-aware-admitter` only evaluates **sheddable** traffic (`priority < 0`) once pool saturation reaches `shedThreshold` (`0.85`). With [objectives.yaml](./objectives.yaml):
@@ -774,6 +776,16 @@ Once [llm-d-router#3465](https://github.com/llm-d/llm-d-router/pull/3465) (`pref
   curl -s -H "Authorization: Bearer ${TOKEN}" http://${GUIDE_NAME}-epp:9090/metrics \
     | grep llm_d_epp_prefix_cache_aware_admitter_decisions_total
   ```
+
+##### Reference Results (8 × TP=2 H200, 4/8 Pod Outage)
+
+On an 8-replica `Qwen/Qwen3-32B` (TP=2 H200) cluster under sustained `20 QPS × 720 s` long-context traffic (`12k` shared prefix + `1.2k` question + `300` output tokens, `14,400` requests, `120 s` timeout, 4/8 pods force-deleted at `+150 s`, [llm-d-router#4042 verification](https://github.com/llm-d/llm-d-router/issues/4042#issuecomment-7562961730)):
+
+| Configuration | Completed (`200 OK`) | Timeouts / `HTTP 429` | TTFT `p50 / p90` | Full-Run `load_override` | Outage / Late 2m Hit Rate | Peak GPU Queue |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Flow Control OFF (`ttftEstimate: full` + `maxColdKVCacheUsage: 0.85` + speculative indexing) | `33.8%` | `9,540` / `0` | `0.16 s / 67.0 s` | `1,015` | `51.5% / 59.6%` | `2,373` |
+| **Flow Control ON** (`utilization-detector` `Q=8, KV=0.85`) | **`90.2%`** | `1,388` / `0` | **`0.15 s`** / `69.1 s` | `126` | `61.0% /` **`99.9%`** | `195` |
+| **Flow Control ON + `prefix-cache-aware-admitter`** (sheddable traffic, `priority < 0`) | **`91.5%`** | **`0`** / `1,195` | **`0.33 s / 0.71 s`** | **`0`** | **`84.8%`** / `93.1%` | **`9`** |
 
 ## Production Tuning: Deriving `maxConcurrency`
 
