@@ -39,8 +39,8 @@ env:
     # `queue-policy` = queue depth shaped by a full flow-control policy (priority
     #   bands, per-band holdback ceilings, fairness, request TTL) plus one
     #   InferenceObjective per band; requires Flow Control, the policy values
-    #   layer, and the InferenceObjective CRD. See the README's queue-policy
-    #   section.
+    #   layer, and the InferenceObjective CRD; experimental, no nightly
+    #   coverage yet. See the README's queue-policy section.
     # Selects which leaf overlay the deploy step applies and which prerequisite runs.
     SIGNAL: {default: inflight, values: [inflight, queue, saturation, queue-policy]}
 

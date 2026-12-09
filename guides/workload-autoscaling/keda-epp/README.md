@@ -261,9 +261,10 @@ below. Do not apply two `ScaledObject`s to one Deployment.
 | `inflight` (default, recommended) | `overlays/{k8s,ocp}/inflight` | Simplest path; no Flow Control; nightly-covered; scales on EPP in-flight requests, emitted by the stock optimized-baseline EPP. |
 | `queue` | `overlays/{k8s,ocp}/queue` | Requires Flow Control; mature; portable startup smoothing. |
 | `saturation` (experimental) | `overlays/{k8s,ocp}/saturation` | Requires Flow Control; scale before requests queue; validate thresholds first. |
-| `queue-policy` | `overlays/{k8s,ocp}/queue-policy` | Queue depth shaped by a full flow-control policy (priority bands, per-band holdback ceilings, fairness, request TTL); per-band traffic; see the [queue-policy section](#queue-depth-autoscaling-with-a-flow-control-policy-queue-policy) below. |
+| `queue-policy` (experimental) | `overlays/{k8s,ocp}/queue-policy` | Queue depth shaped by a full flow-control policy (priority bands, per-band holdback ceilings, fairness, request TTL); per-band traffic; no nightly coverage yet; see the [queue-policy section](#queue-depth-autoscaling-with-a-flow-control-policy-queue-policy) below. |
 
-Signal background and the saturation-detector choice: [Scaling Signals](../../../docs/architecture/autoscaling/keda-epp.md#scaling-signals), [Saturation Detector](../../../docs/architecture/autoscaling/keda-epp.md#saturation-detector), and [Flow Control On vs. Off](../../../docs/architecture/autoscaling/keda-epp.md#flow-control-on-vs-off). The `queue` and `saturation` signals require EPP Flow Control; `inflight` does not. The `inflight` and `queue` signals have nightly end-to-end coverage; `saturation` does not, so validate it against your own load before production use.
+Signal background and the saturation-detector choice: [Scaling Signals](../../../docs/architecture/autoscaling/keda-epp.md#scaling-signals), [Saturation Detector](../../../docs/architecture/autoscaling/keda-epp.md#saturation-detector), and [Flow Control On vs. Off](../../../docs/architecture/autoscaling/keda-epp.md#flow-control-on-vs-off). The `queue`, `saturation`, and `queue-policy` signals require EPP Flow Control; `inflight` does not. The `inflight` and `queue` signals have nightly end-to-end coverage; `saturation` and
+`queue-policy` do not, so validate them against your own load before production use.
 
 > [!NOTE]
 > This guide is validated with vLLM model servers. The EPP demand signals are
@@ -410,6 +411,12 @@ Saturation signal (experimental):
 <!-- guide:deploy.apply_ocp_saturation end -->
 
 ## Queue-Depth Autoscaling with a Flow-Control Policy (queue-policy)
+
+> [!NOTE]
+> `queue-policy` is **experimental**: it has no nightly end-to-end coverage
+> yet. It was verified on a GPU cluster end to end (see the benchmark
+> scenario's evidence thread), but validate it against your own load before
+> production use. It moves to stable once nightly coverage exists.
 
 The `queue-policy` overlay pairs the queue signal with a full EPP flow-control
 policy, so the queue depth the scaler reads is *policy-shaped*: the policy
