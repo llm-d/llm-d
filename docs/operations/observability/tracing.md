@@ -69,6 +69,21 @@ kubectl apply -n ${NAMESPACE} -f guides/recipes/observability/tracing/jaeger-all
 
 Verify with the same `kubectl get pods` commands above.
 
+### Add Grafana Tempo (optional)
+
+Grafana's Jaeger data source lists traces with their name and total duration. To query span attributes, for example one row per request with the EPP's and vLLM's values for each span, add [Grafana Tempo](https://grafana.com/docs/tempo/latest/) next to Jaeger. Tempo answers [TraceQL](https://grafana.com/docs/tempo/latest/traceql/) queries, and the collector exports every trace to both backends:
+
+```bash
+./guides/recipes/observability/install-otel-collector-jaeger.sh --tempo -n ${NAMESPACE}
+kubectl get pods -n ${NAMESPACE} -l app=tempo
+```
+
+Then run `install-prometheus-grafana.sh` again. It adds a Tempo data source (uid `tempo`) to Grafana and points the latency exemplar links at it.
+
+The Tempo in [`tempo.yaml`](../../../guides/recipes/observability/tracing/tempo.yaml) keeps traces on an `emptyDir` volume for 24 hours, and loses them when the pod restarts. For longer retention, deploy Tempo with object storage.
+
+`install-otel-collector-jaeger.sh --tempo` adds the collector settings in [`otel-collector-tempo-exporter.yaml`](../../../guides/recipes/observability/tracing/otel-collector-tempo-exporter.yaml) to the collector config. To apply the manifests directly, apply `tempo.yaml` and add these settings to the collector config yourself.
+
 </details>
 <details>
 <summary><b>GKE (Google Cloud Trace)</b></summary>

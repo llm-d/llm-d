@@ -22,6 +22,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 FAILURES=0
 PROM_DS='.grafana.datasources."datasources.yaml".datasources[] | select(.type=="prometheus")'
 JAEGER_DS='.grafana.datasources."datasources.yaml".datasources[] | select(.type=="jaeger")'
+TEMPO_DS='.grafana.datasources."datasources.yaml".datasources[] | select(.type=="tempo")'
 LINKS="$PROM_DS.jsonData.exemplarTraceIdDestinations[]?"
 
 for cmd in yq jq; do
@@ -107,24 +108,37 @@ assert_common() { # yaml-file
   check "at most one jsonData block" "true" "$([[ "$blocks" -le 1 ]] && echo true || echo false)"
 }
 
-assert_linked() { # yaml-file namespace [jaeger-ui-url]
-  local y="$1" ns="$2" ui="${3:-http://localhost:16686}"
+assert_linked() { # yaml-file namespace [jaeger-ui-url] [link-uid]
+  local y="$1" ns="$2" ui="${3:-http://localhost:16686}" uid="${4:-jaeger}"
   check "jaeger datasource present" "1" "$(yq e "[$JAEGER_DS] | length" "$y")"
   check "jaeger url uses namespace ${ns}" \
     "http://jaeger-collector.${ns}.svc.cluster.local:16686" "$(yq e "$JAEGER_DS | .url" "$y")"
   # The link is what turns the trace_id label from text into a click.
-  check "exemplar link targets the jaeger datasource" "jaeger" \
+  check "exemplar link targets the ${uid} datasource" "$uid" \
     "$(yq e "[$LINKS | select(.name==\"trace_id\" and .datasourceUid != null) | .datasourceUid] | .[0] // \"none\"" "$y")"
-  check "link uid matches the jaeger datasource uid" "jaeger" "$(yq e "$JAEGER_DS | .uid" "$y")"
+  check "jaeger datasource uid is jaeger" "jaeger" "$(yq e "$JAEGER_DS | .uid" "$y")"
   # The datasource link shows "No data" with Jaeger, so the URL link is the
   # working one. A single "$" gets expanded away by Grafana's provisioning.
   check "exemplar url link opens the trace in the jaeger ui" "${ui}/trace/\$\${__value.raw}" \
     "$(yq e "[$LINKS | select(.name==\"trace_id\" and .url != null) | .url] | .[0] // \"none\"" "$y")"
+  if [[ "$uid" == jaeger ]]; then
+    check "no tempo datasource" "0" "$(yq e "[$TEMPO_DS] | length" "$y")"
+  fi
+}
+
+assert_tempo_linked() { # yaml-file namespace
+  local y="$1" ns="$2"
+  assert_linked "$y" "$ns" "http://localhost:16686" tempo
+  check "tempo datasource present" "1" "$(yq e "[$TEMPO_DS] | length" "$y")"
+  check "tempo url uses namespace ${ns}" \
+    "http://tempo.${ns}.svc.cluster.local:3200" "$(yq e "$TEMPO_DS | .url" "$y")"
+  check "tempo datasource uid is tempo" "tempo" "$(yq e "$TEMPO_DS | .uid" "$y")"
 }
 
 assert_unlinked() { # yaml-file
   local y="$1"
   check "no jaeger datasource" "0" "$(yq e "[$JAEGER_DS] | length" "$y")"
+  check "no tempo datasource" "0" "$(yq e "[$TEMPO_DS] | length" "$y")"
   check "no exemplar link" "0" "$(yq e "[$LINKS] | length" "$y")"
 }
 
@@ -161,6 +175,28 @@ STUB_JAEGER_NAMESPACES=tracing render individual -i -n my-namespace
 if rendered individual; then
   assert_common "${WORK_DIR}/individual.yaml"
   assert_linked "${WORK_DIR}/individual.yaml" tracing
+fi
+
+echo "tracing with tempo installed (central mode)"
+STUB_JAEGER_NAMESPACES=tracing STUB_TEMPO_NAMESPACES=tracing render tempo-central
+if rendered tempo-central; then
+  assert_common "${WORK_DIR}/tempo-central.yaml"
+  assert_tempo_linked "${WORK_DIR}/tempo-central.yaml" tracing
+fi
+
+echo "tracing with tempo installed (individual mode)"
+STUB_JAEGER_NAMESPACES=tracing STUB_TEMPO_NAMESPACES=tracing render tempo-individual -i -n my-namespace
+if rendered tempo-individual; then
+  assert_common "${WORK_DIR}/tempo-individual.yaml"
+  assert_tempo_linked "${WORK_DIR}/tempo-individual.yaml" tracing
+fi
+
+echo "tempo in a namespace without jaeger"
+# Tempo is only looked up next to the Jaeger install the links point at.
+STUB_JAEGER_NAMESPACES=tracing STUB_TEMPO_NAMESPACES=elsewhere render tempo-elsewhere
+if rendered tempo-elsewhere; then
+  assert_common "${WORK_DIR}/tempo-elsewhere.yaml"
+  assert_linked "${WORK_DIR}/tempo-elsewhere.yaml" tracing
 fi
 
 echo "explicit TRACING_NAMESPACE override"
@@ -237,6 +273,22 @@ printf 'grafana:\n  datasources:\n    datasources.yaml:\n      datasources:\n   
 STUB_RELEASE_CHART_VERSION=62.7.0 STUB_RELEASE_VALUES="${WORK_DIR}/linked-release.yaml" \
   STUB_JAEGER_NAMESPACES=tracing render already-linked
 check_lacks "leaves an already linked release alone" "${WORK_DIR}/already-linked.mutations" "args=[upgrade]"
+
+echo "existing release linked to jaeger, tempo installed since"
+STUB_RELEASE_CHART_VERSION=62.7.0 STUB_RELEASE_VALUES="${WORK_DIR}/linked-release.yaml" \
+  STUB_JAEGER_NAMESPACES=tracing STUB_TEMPO_NAMESPACES=tracing render tempo-upgrade
+if rendered tempo-upgrade; then
+  assert_common "${WORK_DIR}/tempo-upgrade.yaml"
+  assert_tempo_linked "${WORK_DIR}/tempo-upgrade.yaml" tracing
+  check_contains "upgrades the existing release" "${WORK_DIR}/tempo-upgrade.mutations" "args=[upgrade][llmd]"
+fi
+
+echo "existing release, already linked to tempo"
+printf 'grafana:\n  datasources:\n    datasources.yaml:\n      datasources:\n      - name: Prometheus\n        jsonData:\n          exemplarTraceIdDestinations:\n          - name: trace_id\n            datasourceUid: tempo\n      - name: Tempo\n        type: tempo\n' \
+  > "${WORK_DIR}/tempo-linked-release.yaml"
+STUB_RELEASE_CHART_VERSION=62.7.0 STUB_RELEASE_VALUES="${WORK_DIR}/tempo-linked-release.yaml" \
+  STUB_JAEGER_NAMESPACES=tracing STUB_TEMPO_NAMESPACES=tracing render tempo-already-linked
+check_lacks "leaves a release already linked to tempo alone" "${WORK_DIR}/tempo-already-linked.mutations" "args=[upgrade]"
 
 echo "existing release, still no tracing"
 STUB_RELEASE_CHART_VERSION=62.7.0 STUB_RELEASE_VALUES="${WORK_DIR}/plain-release.yaml" render no-tracing-upgrade

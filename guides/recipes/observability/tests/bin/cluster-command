@@ -51,11 +51,14 @@ case "$command_name:$1" in
       svc)
         # jaeger-collector lookups. STUB_JAEGER_NAMESPACES lists the namespaces
         # holding one, space-separated; unset means tracing is not installed.
+        # STUB_TEMPO_NAMESPACES does the same for the tempo service.
         if [[ "${3:-}" == --all-namespaces ]]; then
           printf '%s' "${STUB_JAEGER_NAMESPACES:-}"
           exit 0
         fi
-        for namespace in ${STUB_JAEGER_NAMESPACES:-}; do
+        namespaces="${STUB_JAEGER_NAMESPACES:-}"
+        [[ "${3:-}" == tempo ]] && namespaces="${STUB_TEMPO_NAMESPACES:-}"
+        for namespace in ${namespaces}; do
           [[ " $* " == *" -n ${namespace} "* ]] && exit 0
         done
         exit 1
