@@ -58,7 +58,7 @@ This guide includes configurations for the following accelerator and model serve
 | --- | --- | --- | --- | --- | --- |
 | NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | 🟡 community | Default. H100 80 GB reference · 2 replicas × TP=2 (4 GPUs) · vLLM runs a RoPE-scaled 131,072-token context · `INFRA_PROVIDER`: `base`, `gke` |
 | AMD GPU | `amd` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | Instinct MI355X · 2 replicas × TP=2 (4 GPUs) · vLLM runs a RoPE-scaled 131,072-token context |
-| Intel XPU | `xpu` | `Qwen/Qwen3-0.6B` | ✅ validated | — | 2 replicas × 1 GPU via DRA · single-GPU pods have no room for the long-context `Qwen3-32B` config |
+| Intel XPU | `xpu` | `Qwen/Qwen3-0.6B` | ✅ validated | 🟡 community | vLLM: Data Center GPU Max 1550+ · SGLang: Arc Pro B60 · 2 replicas × 1 XPU via DRA · fp16 |
 | Google TPU v6e | `tpu/v6` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 2 replicas × 8 chips (`2x4`, TP=8) · `INFRA_PROVIDER`: `base`, `gke` |
 | Google TPU v7 | `tpu/v7` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 2 replicas × 4 chips (`2x2x1`, TP=8) · `INFRA_PROVIDER`: `base`, `gke` |
 
@@ -76,9 +76,14 @@ The latency predictor is engine-agnostic: it reads the same server state the rou
 
 - Ensure your cluster has enough accelerators for your configuration (default NVIDIA GPU configuration: 2 replicas with tensor parallelism 2, 4 GPUs in total). The router pod runs four containers (`epp`, `envoy-proxy`, `training-server`, and `prediction-server-1`) requesting a combined **18 vCPUs and 24 GiB of memory** (8 vCPUs and 16 GiB for the router and Envoy, plus 10 vCPUs and 8 GiB for the latency predictor sidecars), so your untainted CPU node pool must have nodes with at least 32 vCPUs (e.g. `n2-standard-32`).
 
+- For the Intel XPU overlay, install the accelerator's resource driver and verify its DeviceClass; these manifests use the `resource.k8s.io/v1` DRA APIs, which require **Kubernetes 1.34+**.
+
 - Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell.
 
 - (Optional) Set up the [monitoring stack](../../docs/operations/observability/setup.md) if you plan to enable Prometheus monitoring.
+
+> [!IMPORTANT]
+> Retraining requires `llm-d-latency-predictor` **v1.0.0+** (fixes `_drop_timestamp`). Released charts `v1.0.0`/`v1.1.0` include it; the default `v0` chart may still pin `0.9.0`, so use `ROUTER_CHART_VERSION=v1.1.0`, or set the `trainingServer` / `predictionServers` image tags to `1.1.0`.
 
 ### Get the guide
 
