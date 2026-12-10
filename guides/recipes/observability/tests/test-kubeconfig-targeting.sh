@@ -112,4 +112,50 @@ assert_contains "$tls_log" "command=kubectl kubeconfig=[${SELECTED_KUBECONFIG}] 
 assert_contains "$tls_log" "command=kubectl kubeconfig=[${SELECTED_KUBECONFIG}] args=[create][configmap][prometheus-web-tls-ca]"
 printf '%s\n' 'PASS TLS helper retains the selected target after changing directory.'
 
+for directory_case in relative environment cdpath absolute; do
+  case_dir="${WORK_DIR}/${directory_case}"
+  mkdir -p "$case_dir"
+  case_dir="$(cd "$case_dir" && pwd)"
+  case_log="${case_dir}/commands.log"
+  case_mutations="${case_dir}/mutations.log"
+  : > "$case_log"
+  : > "$case_mutations"
+  (
+    cd "$case_dir"
+    export PATH="${STUB_DIR}:/usr/bin:/bin"
+    export STUB_MODE=tls STUB_LOG="$case_log" STUB_MUTATIONS="$case_mutations"
+    export STUB_OPENSSL_LOG="$openssl_log" KUBECONFIG="$AMBIENT_KUBECONFIG"
+    export STUB_CERT_DIR="${case_dir}/cert files"
+    export STUB_TLS_EXISTING=false
+    unset CDPATH
+    case "$directory_case" in
+      environment)
+        CERT_DIR='cert files' bash "$TLS_HELPER" >/dev/null
+        ;;
+      cdpath)
+        CDPATH="$case_dir" bash "$TLS_HELPER" -d 'cert files' >/dev/null
+        ;;
+      absolute)
+        bash "$TLS_HELPER" -d "$STUB_CERT_DIR" >/dev/null
+        ;;
+      relative)
+        STUB_TLS_EXISTING=true bash "$TLS_HELPER" -d 'cert files' >/dev/null
+        ;;
+    esac
+  )
+  assert_contains "$case_mutations" 'args=[create][secret][generic][prometheus-web-tls]'
+  assert_contains "$case_mutations" 'args=[create][configmap][prometheus-web-tls-ca]'
+  assert_contains "$case_log" "[--from-file=tls.crt=${case_dir}/cert files/tls.crt]"
+  assert_contains "$case_log" "[--from-file=tls.key=${case_dir}/cert files/tls.key]"
+  assert_contains "$case_log" "[--from-file=ca.crt=${case_dir}/cert files/ca.crt]"
+  if [[ "$directory_case" == relative ]]; then
+    assert_contains "$case_mutations" 'args=[delete][secret][prometheus-web-tls]'
+    assert_contains "$case_mutations" 'args=[delete][configmap][prometheus-web-tls-ca]'
+  elif grep -F 'args=[delete]' "$case_mutations" >/dev/null; then
+    printf 'FAIL: unexpected deletion for %s\n' "$directory_case" >&2
+    exit 1
+  fi
+  printf 'PASS TLS certificate directory: %s\n' "$directory_case"
+done
+
 printf '%s\n' 'All kubeconfig-targeting tests passed.'
