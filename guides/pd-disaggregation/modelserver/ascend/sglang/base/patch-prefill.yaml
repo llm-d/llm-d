@@ -26,7 +26,6 @@ spec:
             nodeSelector:
               kubernetes.io/arch: arm64
               kubernetes.io/os: linux
-            schedulerName: hami-scheduler
             terminationGracePeriodSeconds: 60
             containers:
             - name: modelserver
@@ -44,7 +43,7 @@ spec:
               - sglang.launch_server
               args:
               - --model-path
-              - $(MODEL_PATH)
+              - /models/model
               - --served-model-name
               - $(SERVED_MODEL_NAME)
               - --mem-fraction-static
@@ -54,14 +53,6 @@ spec:
               - --disable-radix-cache
               - --tp-size
               - $(TP_SIZE)
-              - --dp-size
-              - '1'
-              - --nnodes
-              - '1'
-              - --node-rank
-              - '0'
-              - --base-gpu-id
-              - '0'
               - --disaggregation-mode
               - prefill
               - --disaggregation-transfer-backend
@@ -95,8 +86,6 @@ spec:
                 value: '8000'
               - name: ASCEND_MF_STORE_PORT
                 value: '22222'
-              - name: MODEL_PATH
-                value: /models/model
               - name: KV_TRANSFER_BACKEND
                 value: ascend
               - name: POD_IP
