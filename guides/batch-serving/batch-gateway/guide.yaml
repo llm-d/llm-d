@@ -1,0 +1,146 @@
+name: batch-gateway
+
+env:
+  static:
+    REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
+    BG: ${REPO_ROOT}/guides/batch-serving/batch-gateway
+
+    NAMESPACE: llm-d-batch-gateway
+    BATCH_GATEWAY_VERSION: {default: 1.1.0, comment: "llm-d-batch-gateway chart release"}
+    ASYNC_VERSION: {default: v1.1.0, comment: "llm-d-async chart release"}
+
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, sim], comment: "optimized-baseline model server overlay; sim needs no GPU or HF token"}
+    INFRA_PROVIDER: {default: base, values: [base, gke], comment: "model server overlay variant"}
+    ACCELERATOR_VALUES: {default: ""}
+
+    MODEL: {default: Qwen/Qwen3-32B, comment: "served model name (goes in each request's body.model)"}
+
+    HF_TOKEN: {default: HF_TOKEN_PLACEHOLDER, sensitive: true}
+
+  source: ["${REPO_ROOT}/guides/env.sh"]
+
+prerequisites:
+  clone:
+    - skip_in: [ci]
+      run: |
+        export BRANCH=main
+        git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
+
+  namespace:
+    - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+
+  crds:
+    - run: |
+        # GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
+        kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+
+  hf_token:
+    - when: {ACCELERATOR_TYPE: [gpu]}
+      skip_in: [ci]
+      run: |
+        kubectl create secret generic llm-d-hf-token \
+          --from-literal="HF_TOKEN=${HF_TOKEN}" \
+          --namespace "${NAMESPACE}" \
+          --dry-run=client -o yaml | kubectl apply -f -
+
+deploy:
+  modelserver:
+    - run: |
+        kubectl apply -n ${NAMESPACE} \
+          -k ${REPO_ROOT}/guides/optimized-baseline/modelserver/${ACCELERATOR_TYPE}/vllm/${INFRA_PROVIDER}
+
+  accelerator_values:
+    - when: {ACCELERATOR_TYPE: [sim]}
+      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/optimized-baseline/router/sim.values.yaml"
+
+  router:
+    - run: |
+        helm upgrade --install llm-d-router \
+          ${ROUTER_STANDALONE_CHART} \
+          -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+          -f ${REPO_ROOT}/guides/optimized-baseline/router/optimized-baseline.values.yaml \
+          ${ACCELERATOR_VALUES} \
+          -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+
+  services:
+    - run: |
+        kubectl apply -n ${NAMESPACE} -k ${BG}/manifests/demo-services
+        kubectl -n ${NAMESPACE} rollout status deploy/postgres deploy/redis deploy/s3 --timeout=300s
+
+  secrets:
+    - run: |
+        kubectl create secret generic batch-gateway-secrets -n ${NAMESPACE} \
+          --from-literal=postgresql-url="postgresql://batchgateway:batchgateway@postgres:5432/batchgateway" \
+          --from-literal=redis-url="redis://redis:6379/0" \
+          --from-literal=s3-secret-access-key="batchgateway" \
+          --dry-run=client -o yaml | kubectl apply -f -
+
+  async:
+    - run: |
+        helm upgrade --install llm-d-async \
+          oci://ghcr.io/llm-d/charts/llm-d-async \
+          -f ${BG}/values/llm-d-async.yaml \
+          -n ${NAMESPACE} --version ${ASYNC_VERSION}
+
+  batch_gateway:
+    - run: |
+        helm upgrade --install batch-gateway \
+          oci://ghcr.io/llm-d/charts/batch-gateway \
+          -f ${BG}/values/batch-gateway.yaml \
+          -n ${NAMESPACE} --version ${BATCH_GATEWAY_VERSION}
+
+verify:
+  tests:
+    pods:
+      - run: |
+          kubectl -n ${NAMESPACE} rollout status deploy/llm-d-async deploy/batch-gateway-apiserver --timeout=300s
+          kubectl -n ${NAMESPACE} rollout status statefulset/batch-gateway-processor --timeout=300s
+          kubectl get pods -n ${NAMESPACE}
+
+    batch:
+      - run: |
+          kubectl port-forward --address 127.0.0.1 -n ${NAMESPACE} svc/batch-gateway-apiserver 8000:8000 &
+          PF_PID=$!
+          sleep 3
+          kill -0 ${PF_PID}
+
+          # Two requests, one per line
+          for i in 1 2; do
+            echo "{\"custom_id\": \"req-${i}\", \"method\": \"POST\", \"url\": \"/v1/chat/completions\", \"body\": {\"model\": \"${MODEL}\", \"messages\": [{\"role\": \"user\", \"content\": \"What is llm-d?\"}], \"max_tokens\": 32}}"
+          done > /tmp/batch-input.jsonl
+
+          FILE_ID=$(curl -sS -X POST 127.0.0.1:8000/v1/files \
+            -F purpose=batch -F file=@/tmp/batch-input.jsonl | jq -r .id)
+
+          BATCH_ID=$(curl -sS -X POST 127.0.0.1:8000/v1/batches -H 'Content-Type: application/json' \
+            -d "{\"input_file_id\": \"${FILE_ID}\", \"endpoint\": \"/v1/chat/completions\", \"completion_window\": \"24h\"}" | jq -r .id)
+
+          # Poll until the batch reaches a terminal status
+          for i in $(seq 1 60); do
+            STATUS=$(curl -sS 127.0.0.1:8000/v1/batches/${BATCH_ID} | jq -r .status)
+            echo "batch ${BATCH_ID}: ${STATUS}"
+            case "${STATUS}" in completed|failed|expired|cancelled) break ;; esac
+            sleep 5
+          done
+
+          # Prints the counts, and fails unless both requests completed
+          curl -sS 127.0.0.1:8000/v1/batches/${BATCH_ID} \
+            | jq -e '{status, request_counts} | select(.status == "completed" and .request_counts.completed == 2)'
+          # -> "status": "completed", "request_counts": {"total": 2, "completed": 2, "failed": 0}
+
+          OUTPUT_FILE_ID=$(curl -sS 127.0.0.1:8000/v1/batches/${BATCH_ID} | jq -r .output_file_id)
+          curl -sS 127.0.0.1:8000/v1/files/${OUTPUT_FILE_ID}/content | jq -c '{custom_id, status: .response.status_code}'
+
+          kill ${PF_PID:-} 2>/dev/null || true
+
+cleanup:
+  - run: |
+      helm uninstall batch-gateway -n ${NAMESPACE}
+      helm uninstall llm-d-async -n ${NAMESPACE}
+      kubectl delete secret batch-gateway-secrets -n ${NAMESPACE}
+      kubectl delete -n ${NAMESPACE} -k ${BG}/manifests/demo-services
+      helm uninstall llm-d-router -n ${NAMESPACE}
+      kubectl delete -n ${NAMESPACE} \
+        -k ${REPO_ROOT}/guides/optimized-baseline/modelserver/${ACCELERATOR_TYPE}/vllm/${INFRA_PROVIDER}
+  - skip_in: [ci]
+    run: kubectl delete namespace ${NAMESPACE}

@@ -1,0 +1,31 @@
+# Batch Gateway values for the guide: async dispatch through llm-d-async, with
+# files in the demo S3 service.
+global:
+  fileClient:
+    type: s3
+    s3:
+      region: us-east-1
+      bucket: batch-gateway
+      endpoint: http://s3:8333
+      accessKeyId: batchgateway
+      usePathStyle: true
+      autoCreateBucket: true
+
+apiserver:
+  config:
+    # Demo only: requests without a tenant header use the `default` tenant and
+    # the proxy-token check is off. Never enable this in production.
+    allowAnonymousTenant: true
+
+processor:
+  config:
+    dispatchMode: async
+    asyncDispatch:
+      transport: redis-sortedset
+      models:
+        # One entry per served model. requestQueueName must equal a queue_name
+        # in llm-d-async.yaml.
+        "Qwen/Qwen3-32B":
+          inferencePoolName: llm-d-router
+          requestQueueName: "batch-gateway:qwen3-32b:requests"
+          resultQueueName: "batch-gateway:qwen3-32b:results"
