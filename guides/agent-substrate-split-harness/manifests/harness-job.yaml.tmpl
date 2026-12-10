@@ -1,0 +1,83 @@
+# One Codex harness Job per task. The harness pod runs outside the sandbox:
+#   - `actor-proxy` (native sidecar) holds the pod certificate whose SPIFFE ID
+#     (spiffe://cluster.local/ns/${NAMESPACE}/sa/codex-harness) is on the
+#     atenet-router allowlist and forwards the exec-server WebSocket to the task's
+#     actor with `ate-target-actor` set.
+#   - `codex` runs the agent loop, keeps the conversation, and calls the llm-d
+#     Router. Shell and file tool calls go to the actor through the sidecar.
+# Rendered with envsubst for each task: TASK_ID, ACTOR, TASK_DIR, TASK_PROMPT, VERIFY_CMD.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codex-${TASK_ID}
+  labels:
+    app: codex-harness
+    llm-d.ai/guide: agent-substrate-split-harness
+    split-harness/task: "${TASK_ID}"
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: codex-harness
+        split-harness/task: "${TASK_ID}"
+    spec:
+      serviceAccountName: codex-harness
+      restartPolicy: Never
+      initContainers:
+        - name: actor-proxy
+          image: ${HARNESS_IMAGE}
+          restartPolicy: Always # native sidecar: stops when codex exits
+          command: ["/usr/local/bin/actor-proxy"]
+          env:
+            - name: TARGET_ACTOR
+              value: "${ATESPACE}/${ACTOR}"
+            - name: ROUTER_ADDR
+              value: atenet-router.ate-system.svc:443
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/actor-proxy", "healthcheck"]
+            periodSeconds: 1
+            failureThreshold: 30
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          volumeMounts:
+            - name: router-client
+              mountPath: /run/router-client
+              readOnly: true
+      containers:
+        - name: codex
+          image: ${HARNESS_IMAGE}
+          env:
+            - name: TASK_DIR
+              value: "${TASK_DIR}"
+            - name: TASK_PROMPT
+              value: "${TASK_PROMPT}"
+            - name: VERIFY_CMD
+              value: "${VERIFY_CMD}"
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - name: codex-config
+              mountPath: /etc/codex
+              readOnly: true
+      volumes:
+        - name: codex-config
+          configMap:
+            name: codex-harness-config
+        - name: router-client
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: router-ca.pem

@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-vllm-decode
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          args:
+            # gpt-oss-120b (MXFP4) fits on one 80 GB H100 at TP=1, so the two
+            # replicas need two GPUs. The harmony parsers (openai /
+            # openai_gptoss) map tool calls and reasoning directly onto Responses
+            # API output items, which is the only wire API Codex speaks.
+            # --max-model-len must match model_context_window in the harness
+            # config (harness/config.toml.tmpl).
+            - |
+              exec vllm serve \
+                openai/gpt-oss-120b \
+                --tensor-parallel-size=1 \
+                --kv-transfer-config \
+                '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"cpu_bytes_to_use":214748364800}}' \
+                --enable-auto-tool-choice \
+                --tool-call-parser=openai \
+                --reasoning-parser=openai_gptoss \
+                --max-model-len=131072 \
+                --shutdown-timeout=45
+          resources:
+            limits:
+              cpu: "16"
+              memory: 320Gi
+              nvidia.com/gpu: 1
+            requests:
+              cpu: "8"
+              memory: 280Gi
+              nvidia.com/gpu: 1

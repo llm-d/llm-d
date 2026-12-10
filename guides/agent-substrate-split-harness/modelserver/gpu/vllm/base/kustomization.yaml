@@ -1,0 +1,16 @@
+# Host-DRAM KV offloading overlay (2 x TP=1 openai/gpt-oss-120b), labeled for
+# this guide. Reuses tiered-prefix-cache's native CPU offloading model server and
+# swaps the model for gpt-oss-120b with the harmony (openai) tool-call and
+# reasoning parsers that the Codex harness relies on.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../tiered-prefix-cache/modelserver/gpu/vllm/native/cpu/base
+labels:
+  - pairs:
+      llm-d.ai/guide: agent-substrate-split-harness
+      llm-d.ai/model: gpt-oss-120b
+    includeSelectors: true
+    includeTemplates: true
+patches:
+  - path: patch-vllm.yaml

@@ -1,0 +1,37 @@
+# Worker pool for the Hands sandboxes. Each worker hosts one actor at a time;
+# an actor is a gVisor sandbox running only codex-exec-server, so workers are
+# small. Size replicas to the number of concurrently RUNNING actors (suspended
+# actors release their worker).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ATESPACE}
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: hands-workerpool
+  namespace: ${ATESPACE}
+  labels:
+    workload: split-harness-hands
+    llm-d.ai/guide: agent-substrate-split-harness
+spec:
+  replicas: ${HANDS_WORKER_REPLICAS}
+  sandboxClasses:
+    - name: gvisor
+  workerImage: ${SUBSTRATE_WORKER_IMAGE}
+  template:
+    nodeSelector:
+      pool: split-harness-hands
+    tolerations:
+      - key: ate.dev/sandboxClass
+        operator: Equal
+        value: split-harness-hands
+        effect: NoSchedule
+    resources:
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+      requests:
+        cpu: 10m
+        memory: 880Mi

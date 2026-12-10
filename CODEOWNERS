@@ -17,6 +17,7 @@
 # nightly automation (slash-test-nightly.yaml, notify-slack-nightly.py)
 # resolves guide owners from these entries.
 /guides/agent-substrate/                             @ahg-g @robertgshaw2-redhat @llm-d/llm-d-approvers
+/guides/agent-substrate-split-harness/               @capri-xiyue @llm-d/llm-d-approvers
 /guides/agentic-api/                                 @franciscojavierarceo @jtechapps @roytman @llm-d/llm-d-approvers
 /guides/batch-serving/asynchronous-processing/       @jtechapps @shimib @llm-d/llm-d-approvers
 /guides/batch-serving/batch-gateway/                 @acardace @aneeshkp @lioraron @wseaton @zdtsw @llm-d/llm-d-approvers
