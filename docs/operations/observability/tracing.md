@@ -275,6 +275,69 @@ If you only see generic `GET` spans, check that:
 - **Backend**: Use Google Cloud Trace on GKE, Jaeger with Elasticsearch/Cassandra storage, or Grafana Tempo for long-term retention
 - **Service names**: Set `OTEL_SERVICE_NAME` per container (e.g., `vllm-decode`, `vllm-prefill`, `routing-proxy`) to distinguish roles and environments
 
+### Sampling by Fairness ID
+
+A trace view of the requests of one router (EPP) fairness ID, a tenant or a session, shows only the sampled requests: with `samplerArg: "0.05"`, about 1 in 20 requests of each fairness ID. To trace every request, set `router.tracing.sampling.samplerArg="1.0"`. The model server's `parentbased_traceidratio` sampler follows the router's decision.
+
+To store fewer traces and still keep every request of a kept fairness ID, keep the router at `"1.0"` and add the `tail_sampling` processor to the collector config (the `otel-collector-config` ConfigMap, or `spec.config` of the `OpenTelemetryCollector` CR):
+
+```yaml
+processors:
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 100000
+    policies:
+      # About 1 in 10 fairness IDs, with all their requests.
+      # OTTL has no modulo operator: x - (x / 10) * 10 is the remainder.
+      - name: one-in-ten-fairness-ids
+        type: ottl_condition
+        ottl_condition:
+          error_mode: ignore
+          span:
+            - 'attributes["llm_d.epp.fairness.source"] != nil and attributes["llm_d.epp.fairness.source"] != "default" and FNV(attributes["llm_d.epp.fairness.id"]) - (FNV(attributes["llm_d.epp.fairness.id"]) / 10) * 10 == 0'
+      # About 1 in 10 requests without a fairness ID, which share "default-flow".
+      - name: one-in-ten-default-requests
+        type: and
+        and:
+          and_sub_policy:
+            - name: source-default
+              type: ottl_condition
+              ottl_condition:
+                error_mode: ignore
+                span:
+                  - 'attributes["llm_d.epp.fairness.source"] == "default"'
+            - name: ten-percent
+              type: probabilistic
+              probabilistic:
+                sampling_percentage: 10
+service:
+  pipelines:
+    traces:
+      processors: [filter/drop-metrics-scraping, tail_sampling, batch]
+```
+
+The first policy hashes `llm_d.epp.fairness.id`, so a fairness ID is kept or dropped with all its requests: whole sessions when the fairness ID is a session ID, and whole tenants when it is a tenant. Requests without a fairness ID have the source `default` and all share the fairness ID `default-flow`, so the second policy samples them per request. To keep 1 in N, replace both `10`s in the first policy's condition with N and set `sampling_percentage` to 100 / N.
+
+The collector decides `decision_wait` after the first span of a trace arrives. Every router span carries the fairness ID, so the decision does not wait for the response. Spans that arrive later, such as the router's `request` span and the model server's `llm_request` span of a long streaming response, follow the decision while the trace is among the last `num_traces` traces, so `num_traces` must hold the traces that arrive during the longest request.
+
+Tail sampling needs every span of a trace in one collector. The model server's spans do not carry the fairness ID, so with more than one collector replica, a first collector layer routes spans by trace ID with the `loadbalancing` exporter to the sampling collectors, here found through the DNS name `otel-sampler` (a headless Service):
+
+```yaml
+exporters:
+  loadbalancing:
+    routing_key: traceID
+    protocol:
+      otlp:
+        tls:
+          insecure: true
+    resolver:
+      dns:
+        hostname: otel-sampler
+        port: "4317"
+```
+
+Tail sampling can drop a trace after the router attached its exemplar to a metric (see the exemplar note in [Set Up the Monitoring Stack](./setup.md#step-3-install-distributed-tracing-optional)).
+
 ## Environment Variable Reference
 
 When tracing is enabled, these environment variables are set on model server and `routing-proxy` containers:
