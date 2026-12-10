@@ -53,7 +53,7 @@ router:
         schedulingProfiles:
           - name: default
             plugins:
-              # Every Codex session starts with the same ~10k-token prefix
+              # Every Codex session starts with the same ~5k-token prefix
               # (instructions and tool schemas), and ~94% of each request is
               # cached. Prefix-cache scoring alone pins every new session to
               # the replicas that already hold that prefix, and token-load
