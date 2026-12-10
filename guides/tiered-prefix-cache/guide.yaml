@@ -343,7 +343,13 @@ verify:
               BODY=$(jq -n --arg m "${MODEL}" --arg p "${P} Question: what is llm-d?" "{model: \$m, prompt: \$p, max_tokens: 16}")
               curl -sS -o /dev/null -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}"
               sleep 5
-              for ip in ${IPS}; do curl -sS -o /dev/null -w "flush_cache ${ip}: HTTP %{http_code}\n" -X POST "http://${ip}:8000/flush_cache"; done
+              # SGLang refuses the flush (HTTP 400) while requests run; the gate
+              # would then read the prefix from HBM, so a failed flush fails it.
+              for ip in ${IPS}; do
+                CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://${ip}:8000/flush_cache")
+                echo "flush_cache ${ip}: HTTP ${CODE}"
+                [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pods are idle" >&2; exit 1; }
+              done
               sleep 2
               OUT=$(curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}")
               CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
@@ -373,7 +379,9 @@ verify:
               req "${S}" 16 > /dev/null
               for i in $(seq 1 40); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
               sleep 15
-              curl -sS -o /dev/null -w "flush_cache: HTTP %{http_code}\n" -X POST "http://${IP}:8000/flush_cache"
+              CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://${IP}:8000/flush_cache")
+              echo "flush_cache: HTTP ${CODE}"
+              [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pod is idle" >&2; exit 1; }
               sleep 2
               OUT=$(req "${S}" 16)
               CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")

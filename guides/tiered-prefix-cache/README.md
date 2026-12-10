@@ -61,7 +61,7 @@ This guide includes configurations for the following accelerator and model serve
 
 - Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell.
 
-- For `VARIANT=fs`, a storage system that provides ReadWriteMany PVCs (see [Filesystem tier](#filesystem-tier)). For `VARIANT=nvme`, a node-local StorageClass on the GPU nodes' NVMe (see [NVMe tier](#nvme-tier)) and a cluster that admits privileged containers (the UMBP pool sidecar). For `HOST_TYPE=multi-host` on TPU v7, the [LeaderWorkerSet (LWS) controller](../../docs/infrastructure/model-server-orchestration.md).
+- For `VARIANT=fs`, a storage system that provides ReadWriteMany PVCs (see [Filesystem tier](#filesystem-tier)). For `VARIANT=nvme`, a node-local StorageClass on the GPU nodes' NVMe (see [NVMe tier](#nvme-tier)). For `CONNECTOR=umbp`, a cluster that admits privileged containers (the UMBP pool sidecar). For `HOST_TYPE=multi-host` on TPU v7, the [LeaderWorkerSet (LWS) controller](../../docs/infrastructure/model-server-orchestration.md).
 
 - For Intel XPU with `CONNECTOR=lmcache-connector`, use an image with [LMCache 0.5.8](https://github.com/LMCache/LMCache/releases/tag/v0.5.8) (see [Intel XPU LMCache MP](#intel-xpu-lmcache-mp)).
 
@@ -172,9 +172,9 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${HOST_TYPE}/${GU
 > XPU LMCache MP shares its CPU pool among all model pods on a node. If several pods share it, divide the node's capacity among them when setting `lruCapacityPerServer`; the router tracks each pod separately.
 >
 > For SGLang HiCache every TP rank holds the same tokens, so the capacity is the per-rank host pool the engine logs at startup (`Allocating kv hierarchical KV host pool: <tokens> tokens`; for DeepSeek-V4 the `deepseek_v4_c4` pool's `pages` × 256) divided by 64.
-> A UMBP pool is shared by the TP ranks; DeepSeek-V4's KV is the same on every rank and the linker stores it once per pod (~4.2 KB per token in FP8, the engine's `bytes_per_full_token`), and the UMBP rows divide the pool bytes by 64 tokens of that (the NVMe row counts the NVMe tier, where pages offloaded from DRAM end up).
+> A UMBP pool is shared by the TP ranks; DeepSeek-V4's KV is the same on every rank and the linker stores it once per pod (~4.2 KB per token in FP8, the engine's `bytes_per_full_token`; the pool measured ~3.4 KB per token, so 400 GB holds ~1.8M blocks), and the UMBP rows divide the pool bytes by 64 tokens of that (the NVMe row counts the NVMe tier, where pages offloaded from DRAM end up).
 >
-> The UMBP rows are upper bounds: the pool also stores the sliding-window and compressed-attention state of each cached prefix. On TPU the `page_first_fused` host layout stores 32 KiB per token per rank for Qwen3-32B (976,576 tokens per 32 GB rank), twice the fp8 device footprint, which is why the TPU rows hold fewer blocks than the tier bytes suggest.
+> The UMBP rows are conservative: they use the engine's per-token size, which is larger than what the pool stores per token. On TPU the `page_first_fused` host layout stores 32 KiB per token per rank for Qwen3-32B (976,576 tokens per 32 GB rank), twice the fp8 device footprint, which is why the TPU rows hold fewer blocks than the tier bytes suggest.
 >
 > For TPU, `tpu/v6` and `tpu/v7` size the host DRAM tier via `cpu_bytes_to_use` in `TPURaidenOffloadingConnector` (`tpu/v5p` uses `TPU_OFFLOAD_NUM_CPU_CHUNKS`). MooncakeStore uses one pool for all pods, so a per-pod value does not apply. The `multi-host` values are for `Qwen/Qwen3.5-397B-A17B-FP8` on TPU v7 (`2x2x2`, TP=16, EP, 256 GiB host tier per group).
 >
@@ -615,7 +615,13 @@ kubectl run umbp-gate --rm -i --restart=Never \
     BODY=$(jq -n --arg m "${MODEL}" --arg p "${P} Question: what is llm-d?" "{model: \$m, prompt: \$p, max_tokens: 16}")
     curl -sS -o /dev/null -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}"
     sleep 5
-    for ip in ${IPS}; do curl -sS -o /dev/null -w "flush_cache ${ip}: HTTP %{http_code}\n" -X POST "http://${ip}:8000/flush_cache"; done
+    # SGLang refuses the flush (HTTP 400) while requests run; the gate
+    # would then read the prefix from HBM, so a failed flush fails it.
+    for ip in ${IPS}; do
+      CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://${ip}:8000/flush_cache")
+      echo "flush_cache ${ip}: HTTP ${CODE}"
+      [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pods are idle" >&2; exit 1; }
+    done
     sleep 2
     OUT=$(curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}")
     CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
@@ -650,7 +656,9 @@ kubectl run nvme-spill-test --rm -i --restart=Never \
     req "${S}" 16 > /dev/null
     for i in $(seq 1 40); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
     sleep 15
-    curl -sS -o /dev/null -w "flush_cache: HTTP %{http_code}\n" -X POST "http://${IP}:8000/flush_cache"
+    CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://${IP}:8000/flush_cache")
+    echo "flush_cache: HTTP ${CODE}"
+    [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pod is idle" >&2; exit 1; }
     sleep 2
     OUT=$(req "${S}" 16)
     CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
