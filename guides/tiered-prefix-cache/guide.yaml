@@ -96,7 +96,7 @@ env:
     # gke: GKE overlays (ACCELERATOR_TYPE=gpu, tpu/*); amd-ci: AMD CI overlay (ACCELERATOR_TYPE=amd)
     INFRA_PROVIDER: {default: base, values: [base, gke, amd-ci]}
     HOST_TYPE: {default: single-host, values: [single-host, multi-host], comment: "multi-host: ACCELERATOR_TYPE=tpu/v7, MODEL_SERVER=vllm and VARIANT=cpu only"}
-    STORAGE_CLASS: {default: "", comment: "VARIANT=fs or nvme only: StorageClass of the shared (fs) or node-local (nvme) PVC, empty for the cluster default"}
+    STORAGE_CLASS: {default: "", comment: "VARIANT=fs only: StorageClass of the shared PVC, empty for the cluster default"}
 
     # ACCELERATOR_TYPE=xpu + CONNECTOR=lmcache-connector serves Qwen/Qwen3-8B,
     # ACCELERATOR_TYPE=tpu/v7 serves Qwen/Qwen3.5-397B-A17B-FP8, and
@@ -181,10 +181,6 @@ deploy:
       run: |
         # ReadWriteMany PVC for the filesystem tier, mounted at /mnt/files-storage
         envsubst < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml | kubectl apply -n ${NAMESPACE} -f -
-    - when: {VARIANT: [nvme], CONNECTOR: [umbp], INFRA_PROVIDER: [base]}
-      run: |
-        # ReadWriteOnce PVC on a node-local StorageClass for the UMBP SSD tier, mounted at /mnt/umbp-nvme
-        envsubst < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc-nvme.yaml | kubectl apply -n ${NAMESPACE} -f -
 
   mooncake:
     # skip_in ci: no nightly covers MooncakeStore (see the note above deploy:).
@@ -230,7 +226,9 @@ verify:
       - when: {VARIANT: [fs], CONNECTOR: [native, lmcache-connector]}
         run: kubectl get pvc llm-d-kv-cache-storage -n ${NAMESPACE}
       - when: {VARIANT: [nvme], CONNECTOR: [umbp]}
-        run: kubectl get pvc llm-d-kv-cache-nvme -n ${NAMESPACE}
+        run: |
+          # One node-local volume per model server pod, created and deleted with the pod
+          kubectl get pvc -n ${NAMESPACE} -l app.kubernetes.io/component=umbp-nvme
     model:
       - run: |
           # Fail fast if MODEL does not match the model the servers load (two
@@ -430,8 +428,6 @@ cleanup:
   storage:
     - when: {VARIANT: [fs], CONNECTOR: [native, lmcache-connector], INFRA_PROVIDER: [base, gke]}
       run: kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml --ignore-not-found=true
-    - when: {VARIANT: [nvme], CONNECTOR: [umbp], INFRA_PROVIDER: [base]}
-      run: kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc-nvme.yaml --ignore-not-found=true
   mooncake:
     - when: {CONNECTOR: [mooncake-store], VARIANT: [fs]}
       skip_in: [ci]

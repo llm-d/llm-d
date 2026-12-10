@@ -16,7 +16,10 @@ spec:
               until [ -s /run/umbp/gpus ]; do echo "waiting for the engine's GPU list in /run/umbp/gpus"; sleep 2; done
               export ROCR_VISIBLE_DEVICES="$(cat /run/umbp/gpus)"
               echo "UMBP pool: ROCR_VISIBLE_DEVICES=${ROCR_VISIBLE_DEVICES}"
-              # One segment-file directory per pod on the shared NVMe volume.
+              # The volume belongs to this pod. A restarted pool cannot read the
+              # segment files a previous pool process left (it keeps the NVMe
+              # index in memory), so start from an empty directory.
+              rm -rf "${UMBP_SSD_DIR}"
               mkdir -p "${UMBP_SSD_DIR}"
               # The standalone server serves one medium unless a backend policy
               # names several: DRAM first, offloaded to the NVMe tier once it is
@@ -63,12 +66,8 @@ spec:
               value: "65536"
             - name: UMBP_SSD_ENABLED
               value: "1"
-            - name: POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
             - name: UMBP_SSD_DIR
-              value: /mnt/umbp-nvme/$(POD_NAME)
+              value: /mnt/umbp-nvme/segments
             # 1 TB of segment files per pod. The policy's NVMe tier writes with
             # O_DIRECT, fdatasync and checksums (not tunable per policy).
             - name: UMBP_SSD_CAPACITY
@@ -93,8 +92,19 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 64Gi
-        # ReadWriteOnce node-local volume: every replica must land on the node
-        # that holds it, which the scheduler enforces once the first pod binds it.
+        # One node-local volume per pod, created with the pod and deleted with
+        # it (generic ephemeral volume), so replaced pods leave no segment files
+        # behind. Uses the default StorageClass: set storageClassName to a
+        # node-local provisioner (for example local-path) if that is not it.
         - name: umbp-nvme
-          persistentVolumeClaim:
-            claimName: llm-d-kv-cache-nvme
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  app.kubernetes.io/component: umbp-nvme
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                resources:
+                  requests:
+                    storage: 1Ti

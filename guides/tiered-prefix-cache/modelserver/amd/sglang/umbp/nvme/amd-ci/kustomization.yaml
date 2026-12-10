@@ -1,10 +1,11 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # CI-specific overlay for the AMD SGLang UMBP (DRAM + NVMe) lane: adds the
-# persistent model cache (RWX PVC `model-pvc`) and the NVMe PVC on the
-# cluster's node-local StorageClass.
+# persistent model cache (RWX PVC `model-pvc`) and puts each pod's NVMe volume
+# on the cluster's node-local StorageClass.
 resources:
   - ../base
-  - pvc.yaml
 components:
   - ../../../../../../../recipes/modelserver/components/model-cache
+patches:
+  - path: patch-nvme-storage.yaml

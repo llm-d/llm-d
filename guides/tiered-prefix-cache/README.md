@@ -97,7 +97,7 @@ export CONNECTOR=native # options: native, lmcache-connector, mooncake-store, um
 export VARIANT=cpu # options: cpu, fs, nvme; offload tier: cpu = CPU RAM, fs = CPU RAM + shared filesystem (fs: single-host only), nvme = CPU RAM + node-local NVMe (umbp only)
 export INFRA_PROVIDER=base # options: base, gke, amd-ci
 export HOST_TYPE=single-host # options: single-host, multi-host; multi-host: ACCELERATOR_TYPE=tpu/v7, MODEL_SERVER=vllm and VARIANT=cpu only
-export STORAGE_CLASS= # VARIANT=fs or nvme only: StorageClass of the shared (fs) or node-local (nvme) PVC, empty for the cluster default
+export STORAGE_CLASS= # VARIANT=fs only: StorageClass of the shared PVC, empty for the cluster default
 export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); xpu + lmcache-connector: Qwen/Qwen3-8B, tpu/v7: Qwen/Qwen3.5-397B-A17B-FP8, amd + sglang: deepseek-ai/DeepSeek-V4-Flash-0731
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
 ```
@@ -249,10 +249,6 @@ For `VARIANT=fs` with the `native` or `lmcache-connector` connector, **provision
 # only when VARIANT=fs and CONNECTOR=native or lmcache-connector and INFRA_PROVIDER=base or gke:
 # ReadWriteMany PVC for the filesystem tier, mounted at /mnt/files-storage
 envsubst < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml | kubectl apply -n ${NAMESPACE} -f -
-
-# only when VARIANT=nvme and CONNECTOR=umbp and INFRA_PROVIDER=base:
-# ReadWriteOnce PVC on a node-local StorageClass for the UMBP SSD tier, mounted at /mnt/umbp-nvme
-envsubst < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc-nvme.yaml | kubectl apply -n ${NAMESPACE} -f -
 ```
 <!-- guide:deploy.storage end -->
 
@@ -307,8 +303,9 @@ For `VARIANT=fs`, the [filesystem patch](./modelserver/xpu/vllm/lmcache-connecto
 
 #### NVMe tier
 
-For `CONNECTOR=umbp` with `VARIANT=nvme`, the UMBP pool adds an NVMe tier of segment files on a **node-local** volume, behind its DRAM tier (a backend policy: DRAM pages move to NVMe once DRAM is 60% full and are copied back on a read): `llm-d-kv-cache-nvme`, a ReadWriteOnce PVC mounted at `/mnt/umbp-nvme`, created by the `deploy.storage` block above with `STORAGE_CLASS` set to a node-local provisioner (for example `local-path`; the `amd-ci` overlay ships its own).
-Node-local means both replicas are scheduled onto the node that holds the volume, each writing its own directory; the tier is a cache (the pool evicts by capacity) and is not shared between nodes. On cloud VMs whose NVMe is wiped on stop/start, nothing needs to be preserved.
+For `CONNECTOR=umbp` with `VARIANT=nvme`, the UMBP pool adds an NVMe tier of segment files on a **node-local** volume, behind its DRAM tier (a backend policy: DRAM pages move to NVMe once DRAM is 60% full and are copied back on a read).
+Each model server pod gets its own ReadWriteOnce volume, mounted at `/mnt/umbp-nvme`, created and deleted with the pod (a generic ephemeral volume, so a replaced pod leaves no segment files behind). It uses the default StorageClass; the `amd-ci` overlay sets `local-path`, and other clusters set `storageClassName` in the [NVMe patch](./modelserver/amd/sglang/umbp/nvme/base/patch-sglang.yaml) to a node-local provisioner.
+The tier is a cache: the pool evicts by capacity, it starts empty when its pod starts, and it is not shared between pods or nodes. On cloud VMs whose NVMe is wiped on stop/start, nothing needs to be preserved.
 Sizing, endurance and the pool sidecar are described in [ROCm SGLang overlays](./modelserver/amd/sglang/README.md).
 
 #### MooncakeStore
@@ -441,7 +438,8 @@ For `VARIANT=fs`, **check that the shared PVC is `Bound`** first:
 kubectl get pvc llm-d-kv-cache-storage -n ${NAMESPACE}
 
 # only when VARIANT=nvme and CONNECTOR=umbp:
-kubectl get pvc llm-d-kv-cache-nvme -n ${NAMESPACE}
+# One node-local volume per model server pod, created and deleted with the pod
+kubectl get pvc -n ${NAMESPACE} -l app.kubernetes.io/component=umbp-nvme
 ```
 <!-- guide:verify.tests.pvc end -->
 
@@ -767,9 +765,6 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/
 ```bash
 # only when VARIANT=fs and CONNECTOR=native or lmcache-connector and INFRA_PROVIDER=base or gke:
 kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml --ignore-not-found=true
-
-# only when VARIANT=nvme and CONNECTOR=umbp and INFRA_PROVIDER=base:
-kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc-nvme.yaml --ignore-not-found=true
 ```
 <!-- guide:cleanup.storage end -->
 

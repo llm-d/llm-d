@@ -81,10 +81,10 @@ the sidecar writes `/run/umbp/policy.json` at startup and points `UMBP_BACKEND_P
   `UMBP_SSD_VERIFY_CRC` do not apply to it).
 
 The 4 GB DRAM tier (~1.2M tokens per pod) is small so that the verification's working set reaches NVMe; raise it to keep more of a
-working set in DRAM. The volume is `llm-d-kv-cache-nvme`, a `ReadWriteOnce` PVC on a node-local provisioner (the `amd-ci` leaf ships one
-on the `local-path` StorageClass; `base` applies [`manifests/pvc-nvme.yaml`](../../../manifests/pvc-nvme.yaml) with `STORAGE_CLASS`).
-Node-local means: every replica is scheduled onto the node that holds the volume (each pod writes its own directory), the tier is not
-shared between nodes, and on cloud VMs the drive is wiped on stop/start, which is fine for a cache. Size `UMBP_SSD_CAPACITY` for the
+working set in DRAM. Each pod gets its own `ReadWriteOnce` volume (a generic ephemeral volume, created and deleted with the pod) on
+the default StorageClass; the `amd-ci` leaf sets `local-path`, other clusters set `storageClassName` in `umbp/nvme/base` to a node-local
+provisioner. The pool clears its directory at startup: without a UMBP master a new pool process cannot read the segment files of an
+earlier one. The tier is not shared between pods or nodes, and on cloud VMs the drive is wiped on stop/start, which is fine for a cache. Size `UMBP_SSD_CAPACITY` for the
 host's NVMe endurance.
 
 ## Verifying
