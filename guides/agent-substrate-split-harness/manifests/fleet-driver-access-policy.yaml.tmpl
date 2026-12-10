@@ -1,0 +1,8 @@
+# Atespace access policy: lets the in-cluster fleet driver create, suspend, and
+# delete the task actors. Applied with `kubectl ate create access-policy -a <atespace> -f -`.
+metadata:
+  name: default
+bindings:
+  - role: editor
+    members:
+      - user:system:serviceaccount:${NAMESPACE}:split-harness-fleet-driver

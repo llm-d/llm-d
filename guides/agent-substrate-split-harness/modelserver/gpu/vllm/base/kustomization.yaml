@@ -1,4 +1,4 @@
-# Host-DRAM KV offloading overlay (2 x TP=1 openai/gpt-oss-120b), labeled for
+# Host-DRAM KV offloading overlay (4 x TP=1 openai/gpt-oss-120b), labeled for
 # this guide. Reuses tiered-prefix-cache's native CPU offloading model server and
 # swaps the model for gpt-oss-120b with the harmony (openai) tool-call and
 # reasoning parsers that the Codex harness relies on.

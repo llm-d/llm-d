@@ -1,0 +1,89 @@
+# In-cluster fleet driver. It creates and suspends Agent Substrate actors
+# through ate-api (ServiceAccount token, audience api.ate-system.svc), creates
+# one harness Job per task, reads Job logs to score tasks, and reads vLLM
+# metrics through the Kubernetes API pod proxy. It never talks to an actor
+# itself: the harness pods do.
+#
+# Also required (see the guide):
+#   - label the namespace ate.dev/api-access=true (ate-api NetworkPolicy);
+#   - grant system:serviceaccount:${NAMESPACE}:split-harness-fleet-driver the
+#     `editor` role in the atespace's access policy.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: split-harness-fleet-driver
+  labels:
+    app: split-harness-fleet-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: split-harness-fleet-driver
+rules:
+  - apiGroups: ["batch"]
+    resources: [jobs]
+    verbs: [create, get, list, watch, delete, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log, pods/proxy]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: split-harness-fleet-driver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: split-harness-fleet-driver
+subjects:
+  - kind: ServiceAccount
+    name: split-harness-fleet-driver
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: split-harness-fleet-driver
+  labels:
+    app: split-harness-fleet-driver
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: split-harness-fleet-driver
+  template:
+    metadata:
+      labels:
+        app: split-harness-fleet-driver
+    spec:
+      serviceAccountName: split-harness-fleet-driver
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: driver
+          image: ${DRIVER_IMAGE}
+          command: [sleep, infinity]
+          env:
+            - name: NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: ATESPACE
+              value: "${ATESPACE}"
+            - name: HARNESS_IMAGE
+              value: "${HARNESS_IMAGE}"
+            - name: ATE_ARGS
+              value: "--endpoint=api.ate-system.svc:443 --token-file=/var/run/ate/token"
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - name: ate-api
+              mountPath: /var/run/ate
+              readOnly: true
+      volumes:
+        - name: ate-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  path: token

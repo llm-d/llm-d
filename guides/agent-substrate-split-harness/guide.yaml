@@ -20,10 +20,12 @@ env:
     ROUTER_VALUES: {default: "${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"}
     EXTRA_HELM_ARGS: {default: ""}
 
-    # Agent Substrate: one actor (Hands sandbox) per task.
+    # Agent Substrate: one actor (Hands sandbox) per task. Workers cover only
+    # the tasks running at once: actors are suspended when their task ends.
     ATESPACE: {default: "split-harness"}
-    TASKS: {default: "100"}
-    HANDS_WORKER_REPLICAS: {default: "104"}
+    TASKS: {default: "1000"}
+    CONCURRENCY: {default: "200"}
+    HANDS_WORKER_REPLICAS: {default: "210"}
     # Keep the worker image at the Agent Substrate release installed on the cluster (v1.0.0 or later).
     SUBSTRATE_VERSION: {default: "v1.0.0"}
     SUBSTRATE_WORKER_IMAGE: {default: "ghcr.io/agent-substrate/substrate/ateworker-gvisor:${SUBSTRATE_VERSION}"}
@@ -73,7 +75,7 @@ deploy:
   modelserver:
     - run: |
         # tiered-prefix-cache's native Host-DRAM KV offloading model server with
-        # gpt-oss-120b (2 x TP=1) and the harmony tool-call and reasoning parsers.
+        # gpt-oss-120b (4 x TP=1) and the harmony tool-call and reasoning parsers.
         kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/
 
   wait:
@@ -91,11 +93,16 @@ deploy:
           -t "${IMAGE_REPO}/split-harness-hands:${CODEX_VERSION}" ${REPO_ROOT}/guides/${GUIDE_NAME}/hands
         docker build --platform linux/amd64 --build-arg CODEX_VERSION=${CODEX_VERSION} \
           -t "${IMAGE_REPO}/split-harness-harness:${CODEX_VERSION}" ${REPO_ROOT}/guides/${GUIDE_NAME}/harness
+        docker build --platform linux/amd64 --build-arg SUBSTRATE_VERSION=${SUBSTRATE_VERSION} \
+          -t "${IMAGE_REPO}/split-harness-driver:${SUBSTRATE_VERSION}" \
+          -f ${REPO_ROOT}/guides/${GUIDE_NAME}/driver/Dockerfile ${REPO_ROOT}/guides/${GUIDE_NAME}
         docker push "${IMAGE_REPO}/split-harness-hands:${CODEX_VERSION}"
         docker push "${IMAGE_REPO}/split-harness-harness:${CODEX_VERSION}"
+        docker push "${IMAGE_REPO}/split-harness-driver:${SUBSTRATE_VERSION}"
         # Digest references: <repository>@sha256:<digest>
         export HANDS_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_REPO}/split-harness-hands:${CODEX_VERSION}")"
         export HARNESS_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_REPO}/split-harness-harness:${CODEX_VERSION}")"
+        export DRIVER_IMAGE="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_REPO}/split-harness-driver:${SUBSTRATE_VERSION}")"
 
   router_allowlist:
     - skip_in: [ci]
@@ -125,7 +132,7 @@ deploy:
     - skip_in: [ci]
       run: |
         # Repeat the label for every node that will host Hands sandboxes
-        # (2 x c3-standard-22 for 100 tasks), then taint them all.
+        # (3 x c3-standard-22 for 210 workers), then taint them all.
         kubectl label nodes "<node-name>" pool=split-harness-hands
         kubectl taint nodes -l pool=split-harness-hands ate.dev/sandboxClass=split-harness-hands:NoSchedule
 
@@ -164,6 +171,29 @@ deploy:
         done
         echo "Golden snapshot: ${GOLDEN}"
 
+  driver:
+    - skip_in: [ci]
+      run: |
+        # The in-cluster driver calls ate-api with its ServiceAccount token:
+        # admit the namespace through ate-api's NetworkPolicy and make the
+        # driver an editor of the atespace.
+        kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
+        envsubst '${NAMESPACE}' \
+          < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/fleet-driver-access-policy.yaml.tmpl \
+          | kubectl ate create access-policy -a ${ATESPACE} -f -
+        envsubst '${ATESPACE} ${DRIVER_IMAGE} ${HARNESS_IMAGE}' \
+          < ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/fleet-driver.yaml.tmpl \
+          | kubectl apply -n ${NAMESPACE} -f -
+        kubectl wait --for=condition=Available deployment/split-harness-fleet-driver -n ${NAMESPACE} --timeout=180s
+
+  substrate_actors:
+    - skip_in: [ci]
+      run: |
+        # One actor per task. New actors are records only (ACTOR_STATE_SUSPENDED)
+        # and use no worker until their harness connects.
+        kubectl exec deploy/split-harness-fleet-driver -n ${NAMESPACE} -- \
+          python3 fleet_driver.py create-actors --tasks ${TASKS}
+
 verify:
   endpoint:
     standalone:
@@ -192,12 +222,13 @@ verify:
     fleet_run:
       - skip_in: [ci]
         run: |
-          # Create one actor and one Codex harness Job per task, wait for all of
-          # them, and score each task by the exit code of `pytest -q` run in its
+          # Run one Codex harness Job per task, at most CONCURRENCY at a time,
+          # and score each task by the exit code of `pytest -q` run in its
           # sandbox by an independent verification pass. Each actor is
-          # suspended as soon as its Job finishes, releasing its worker.
-          python3 ${REPO_ROOT}/guides/${GUIDE_NAME}/scripts/fleet_driver.py run \
-            --tasks ${TASKS} --harness-image ${HARNESS_IMAGE}
+          # suspended as soon as its Job finishes, releasing its worker for
+          # the next task. Prints vLLM metric deltas for the run.
+          kubectl exec deploy/split-harness-fleet-driver -n ${NAMESPACE} -- \
+            python3 fleet_driver.py run --tasks ${TASKS} --concurrency ${CONCURRENCY}
 
     resume_verify:
       - skip_in: [ci]
@@ -205,8 +236,36 @@ verify:
           # Every actor is now suspended. Run only the verification pass: each
           # harness Job resumes its actor from the actor's own snapshot, so the
           # tests pass only if the fixed repository survived the suspend.
-          python3 ${REPO_ROOT}/guides/${GUIDE_NAME}/scripts/fleet_driver.py verify \
-            --tasks ${TASKS} --harness-image ${HARNESS_IMAGE}
+          kubectl exec deploy/split-harness-fleet-driver -n ${NAMESPACE} -- \
+            python3 fleet_driver.py verify --tasks ${TASKS} --concurrency ${CONCURRENCY}
+
+    routing_baseline:
+      - skip_in: [ci]
+        run: |
+          # Repeat the run against a router that picks a model server at
+          # random (same Flow Control and session identity, no scorers), on a
+          # fresh set of actors so no task starts from an earlier run's work.
+          helm upgrade --install ${GUIDE_NAME} \
+              ${ROUTER_STANDALONE_CHART} \
+              -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+              -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.baseline-random.values.yaml \
+              ${EXTRA_HELM_ARGS} \
+              -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+          kubectl rollout status deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=300s
+          kubectl exec deploy/split-harness-fleet-driver -n ${NAMESPACE} -- \
+            python3 fleet_driver.py run --first $((TASKS + 1)) --tasks ${TASKS} --concurrency ${CONCURRENCY}
+
+    routing_restore:
+      - skip_in: [ci]
+        run: |
+          # Reinstall the guide's router (this restarts the EPP and resets its state).
+          helm upgrade --install ${GUIDE_NAME} \
+              ${ROUTER_STANDALONE_CHART} \
+              -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+              -f ${ROUTER_VALUES} \
+              ${EXTRA_HELM_ARGS} \
+              -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+          kubectl rollout status deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=300s
 
     metrics_rbac:
       - run: |
@@ -234,12 +293,14 @@ cleanup:
     run: |
       # Remove harness Jobs, task actors, the ActorTemplate, atespace, and WorkerPool if deployed.
       if kubectl ate get atespace ${ATESPACE} >/dev/null 2>&1; then
-        python3 ${REPO_ROOT}/guides/${GUIDE_NAME}/scripts/fleet_driver.py cleanup --tasks ${TASKS} || true
+        kubectl exec deploy/split-harness-fleet-driver -n ${NAMESPACE} -- \
+          python3 fleet_driver.py cleanup --tasks $((2 * TASKS)) || true
         kubectl ate delete actor-template -a ${ATESPACE} hands || true
         kubectl ate delete atespace ${ATESPACE} || true
       fi
       kubectl delete namespace ${ATESPACE} --ignore-not-found=true
   - run: |
+      kubectl delete -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/fleet-driver.yaml.tmpl -n ${NAMESPACE} --ignore-not-found=true
       kubectl delete configmap codex-harness-config -n ${NAMESPACE} --ignore-not-found=true
       kubectl delete -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/harness-serviceaccount.yaml -n ${NAMESPACE} --ignore-not-found=true
   - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
