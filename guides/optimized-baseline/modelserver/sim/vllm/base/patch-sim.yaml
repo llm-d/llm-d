@@ -13,15 +13,16 @@ spec:
             - "--port=8000"
             - "--mode=random"
             # Latency and KV-cache profile calibrated to the H100 80 GB TP=2 vLLM Qwen3-32B
-            # reference (peakPrefillThroughput ~15,928 tok/s, ~25 ms ITL). Omit --render-url
-            # to stay in simulated tokenization mode without a vLLM render sidecar.
+            # reference (~40 ms uncached 384-tok TTFT, peakPrefillThroughput ~15,928 tok/s,
+            # ~14 ms base ITL, ~3.5x under saturation). Omit --render-url to stay in
+            # simulated tokenization mode without a vLLM render sidecar.
             - "--latency-calculator=per-token"
-            - "--prefill-overhead=50ms"
+            - "--prefill-overhead=18ms"
             - "--prefill-time-per-token=60us"
-            - "--prefill-time-std-dev=15ms"
-            - "--inter-token-latency=25ms"
-            - "--inter-token-latency-std-dev=3ms"
-            - "--time-factor-under-load=2.5"
+            - "--prefill-time-std-dev=7ms"
+            - "--inter-token-latency=14ms"
+            - "--inter-token-latency-std-dev=2ms"
+            - "--time-factor-under-load=3.5"
             - "--enable-kvcache=true"
             - "--kv-cache-size=20000"
             - "--max-model-len=32768"
