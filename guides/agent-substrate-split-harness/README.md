@@ -407,6 +407,13 @@ Two settings mattered:
 
 The verification pass is scored on the **first** `pytest -q` it runs, so a verification session that edits files after seeing a failure gets no credit, and it is retried (up to three times) only when the model answers with text instead of running the command.
 
+## Limitations
+
+- **An actor holds its worker for the whole task, including while the model is thinking.** Most of a task's wall-clock time is spent waiting on the model, and a sandbox is busy only for the milliseconds its commands run. Suspending the actor between tool calls would free its worker, but Codex's exec-server client reconnects immediately: when the WebSocket drops, it starts session recovery at once (`request_recovery` in `codex-rs/exec-server/src/client_recovery.rs`, resuming the session within 50 s), and every `url` environment gets this reconnect strategy, with no option to defer it. The new connection makes `atenet-router` resume the actor within seconds, so a mid-task suspend only adds a snapshot and restore. This guide therefore sizes the worker pool to the number of concurrently running tasks and suspends each actor when its task finishes. Freeing workers during model turns would need Codex to defer reconnecting until the next tool call (an upstream change), or a proxy that keeps Codex's connection open and resumes the exec-server session itself on the next request.
+- **If the router cannot wake an actor within about 45 s** (for example, because the worker pool is exhausted), Codex abandons the exec-server session and opens a new one on the next tool call. Files in the sandbox survive, but processes started in the old session (such as interactive `write_stdin` sessions) are lost, and the tool call fails if no worker frees up within `connect_timeout_sec`.
+- **No `apply_patch` tool against vLLM.** Codex registers `apply_patch` only as a grammar-constrained custom tool, which vLLM's Responses API rejects. The model edits files through the shell instead (see [Validation](#validation)).
+- **Manual router allowlist.** Adding the harness's SPIFFE ID to `atenet-router` is a manual `ate-setup` step, and the allowlist admits every listed client to every actor: harness pods are not restricted to their own task's actor.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
