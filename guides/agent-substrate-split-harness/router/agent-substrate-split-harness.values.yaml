@@ -52,12 +52,19 @@ router:
         schedulingProfiles:
           - name: default
             plugins:
+              # Every Codex session starts with the same ~10k-token prefix
+              # (instructions and tool schemas). With the Hermes guide's
+              # weights (prefix 3, token-load 2) that shared prefix pins every
+              # new session to the first replica that cached it. Weight
+              # token-load above prefix-cache so first turns spread by
+              # in-flight load, and session affinity above both so later turns
+              # stay on the replica holding the session's own KV blocks.
               - pluginRef: prefix-cache-scorer
-                weight: 3
+                weight: 2
               - pluginRef: session-affinity-scorer
-                weight: 2
+                weight: 4
               - pluginRef: token-load-scorer
-                weight: 2
+                weight: 3
               - pluginRef: kv-cache-utilization-scorer
                 weight: 1
         flowControl:

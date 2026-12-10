@@ -27,7 +27,10 @@ BUGS = ["bug-01", "bug-02", "bug-03", "bug-04", "bug-05"]
 PROMPT = (
     "The repository in the current directory has a failing pytest suite. "
     "Run the tests, find the bug in the source under src/, fix it without "
-    "changing the tests, and re-run the tests until they all pass."
+    "changing the tests, and re-run the tests until they all pass. "
+    "There is no apply_patch tool: to edit a file, run apply_patch through the "
+    "shell tool with a heredoc, for example "
+    "apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: src/x.py\\n@@\\n-old\\n+new\\n*** End Patch\\nEOF"
 )
 VERIFY_CMD = "pytest -q"
 MARKER = "=== split-harness verify ==="
@@ -121,7 +124,9 @@ def score(a, job):
         if e.get("type") == "item.completed" and item.get("type") == "command_execution":
             if phase == "task":
                 commands += 1
-            elif VERIFY_CMD in (item.get("command") or ""):
+            elif VERIFY_CMD in (item.get("command") or "") and verified is None:
+                # Score the first run only: the verification session must not
+                # get credit for edits it makes after seeing a failure.
                 verified = item.get("exit_code")
     return {"job": job, "passed": verified == 0, "verify_exit": verified,
             "task_commands": commands, "usage": usage}

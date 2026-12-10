@@ -42,6 +42,13 @@ fi
 
 if [ -n "${VERIFY_CMD:-}" ]; then
   echo "=== split-harness verify ==="
-  run_codex "Run exactly this shell command once, in the current directory, and then stop without changing any files: ${VERIFY_CMD}" || status=$?
+  # The model occasionally answers with text instead of a tool call; retry
+  # until the command has actually run in the sandbox.
+  out="$(mktemp)"
+  for attempt in 1 2 3; do
+    run_codex "Run exactly this shell command once, in the current directory, and then stop without changing any files: ${VERIFY_CMD}" \
+      | tee "${out}" || status=$?
+    grep -q '"type":"command_execution"' "${out}" && break
+  done
 fi
 exit "${status}"

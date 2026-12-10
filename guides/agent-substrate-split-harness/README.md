@@ -49,7 +49,7 @@ flowchart LR
 1. **Brain: `llm-d` Router + `vLLM` (`gpt-oss-120b`)**
    - Codex speaks only the OpenAI **Responses API** (`/v1/responses`); support for `chat/completions` was removed. vLLM serves `/v1/responses` natively, and the router forwards it unchanged.
    - `gpt-oss-120b` (MXFP4) fits on one 80 GB H100 at `TP=1`. Its harmony parsers (`--tool-call-parser=openai`, `--reasoning-parser=openai_gptoss`) map tool calls and reasoning straight onto Responses API output items.
-   - Codex runs over plain HTTP and resends the whole conversation every turn (`supports_websockets = false`, so no `previous_response_id` and no state store such as [`agentic-api`](../agentic-api/README.md) are needed). Reuse comes from the KV cache instead: every request carries Codex's `session-id` header, which `agent-identity` and `session-affinity-scorer` use to route each turn of a session back to the replica holding its KV blocks, in HBM or offloaded to Host DRAM. `prefix-cache-scorer` and `token-load-scorer` place first turns and spread bursts, as in the Hermes guide.
+   - Codex runs over plain HTTP and resends the whole conversation every turn (`supports_websockets = false`, so no `previous_response_id` and no state store such as [`agentic-api`](../agentic-api/README.md) are needed). Reuse comes from the KV cache instead: every request carries Codex's `session-id` header, which `agent-identity` and `session-affinity-scorer` use to route each turn of a session back to the replica holding its KV blocks, in HBM or offloaded to Host DRAM. Unlike the Hermes guide, token-load outweighs prefix-cache scoring: every Codex session shares a ~10k-token prefix, which would otherwise pin all new sessions to one replica (see [Validation](#validation)).
 
 2. **Harness: Codex in a pod**
    - [`harness/config.toml.tmpl`](./harness/config.toml.tmpl) points Codex at the router and matches `model_context_window` to vLLM's `--max-model-len` (Codex assumes 272k tokens for models it does not know). It turns off the Codex tools that vLLM's Responses API does not accept (the `namespace`-typed multi-agent tools and the hosted `web_search` tool), and sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`: the Agent Substrate actor is the sandbox.
@@ -58,7 +58,7 @@ flowchart LR
 
 3. **actor-proxy: the harness's way into the sandbox**
    - `atenet-router` admits only mTLS clients whose pod certificate carries an allowlisted SPIFFE ID, and selects the actor from the `ate-target-actor` header. Codex's remote environment is a bare WebSocket URL and can do neither.
-   - [`actor-proxy`](./harness/actor-proxy/main.go) is a ~150-line Go reverse proxy that runs as a native sidecar in the harness pod. It listens on loopback, presents the pod certificate of the `codex-harness` ServiceAccount (`spiffe://cluster.local/ns/llm-d-split-harness/sa/codex-harness`), sets `ate-target-actor: <atespace>/<actor>`, and passes the WebSocket upgrade through. It does not parse the exec-server protocol.
+   - [`actor-proxy`](./harness/actor-proxy/main.go) is a ~130-line Go reverse proxy (standard library only) that runs as a native sidecar in the harness pod. It listens on loopback, presents the pod certificate of the `codex-harness` ServiceAccount (`spiffe://cluster.local/ns/llm-d-split-harness/sa/codex-harness`), sets `ate-target-actor: <atespace>/<actor>`, and passes the WebSocket upgrade through. It does not parse the exec-server protocol.
 
 4. **Hands: `codex-exec-server` in an Agent Substrate actor**
    - The [Hands image](./hands/Dockerfile) holds the task repositories, the toolchain (`python`, `pytest`, `git`, `ripgrep`), and the statically linked `codex-exec-server` from the Codex release, listening on `ws://0.0.0.0:80`. Its `/readyz` endpoint is the actor's wakeup probe, so the golden snapshot is taken with the server already running.
@@ -332,7 +332,7 @@ kubectl run curl-smoke --rm -i --restart=Never \
 
 ### Run 100 Bug-Fix Tasks
 
-Each task is one of five small Python repositories in [`hands/tasks/`](./hands/tasks/) with a planted bug and a failing `pytest` suite. [`scripts/fleet_driver.py`](./scripts/fleet_driver.py) creates one actor and one harness Job per task. A task passes when an **independent verification pass**, a fresh Codex session in the same sandbox, runs `pytest -q` and the command's own exit code, taken from Codex's `command_execution` event rather than from model text, is `0`.
+Each task is one of five small Python repositories in [`hands/tasks/`](./hands/tasks/) with a planted bug and a failing `pytest` suite. [`scripts/fleet_driver.py`](./scripts/fleet_driver.py) creates one actor and one harness Job per task. Its prompt tells the model to edit files by running `apply_patch` through the shell, because the `apply_patch` tool itself is not available against vLLM (see [Validation](#validation)). A task passes when an **independent verification pass**, a fresh Codex session in the same sandbox, runs `pytest -q` and the command's own exit code, taken from Codex's `command_execution` event rather than from model text, is `0`.
 
 <!-- guide:verify.tests.fleet_run start -->
 <!-- llm-d-cicd:skip start -->
@@ -390,7 +390,22 @@ done
 
 ## Validation
 
-RESULTS_PLACEHOLDER
+Measured on GKE `1.37.2` (us-east4) with Agent Substrate `v1.0.0`, the `llm-d` Router `v1.0.0`, vLLM `v0.34.0` serving `openai/gpt-oss-120b` (`2 × TP=1` on one `a3-highgpu-4g`, native Host-DRAM offloading, `max_model_len=131072`), Codex `0.175.0`, and 104 gVisor workers on `2 × c3-standard-22`. All 100 tasks start at once. Token counts are the `usage` Codex receives from the model server; per-replica figures are deltas of vLLM `:8000/metrics` over the run.
+
+| What | Result | How |
+| --- | --- | --- |
+| 100 concurrent bug-fix tasks | **98 / 100** passed, `3 m 00 s` wall clock for the fleet | `fleet_driver.py run`: each task's verification pass ran `pytest -q` in its sandbox and got exit code `0` |
+| Work survives suspend and resume | **98 / 98** previously passing tasks still pass | Every actor suspended after its task (memory + rootfs snapshot, worker released), then `fleet_driver.py verify` resumed each from its own snapshot |
+| Prefix reuse across turns | **94.1 %** of 5.72 M input tokens served from cache | Codex resends the whole conversation every turn; `session-id` affinity keeps it on the replica that holds it |
+| Load across replicas | `507` / `443` requests; HBM prefix-cache hit rate `94.7 %` / `93.4 %` | Router weights in this guide (token-load `3`, session affinity `4`, prefix-cache `2`) |
+| Sandbox isolation | `dmesg`: `Starting gVisor...`; `uname -r`: `4.19.0-gvisor`; `curl https://example.com` and `curl` to the `llm-d` Router: `Could not resolve host`; `0` credential variables in the environment | A one-off harness Job ran these commands in a fresh actor; output taken from Codex's `command_execution` event |
+
+Two settings mattered:
+
+- **Router weights.** With the Hermes guide's weights (prefix-cache `3`, session affinity `2`, token-load `2`), a run passed 99 / 100 tasks, but the second replica served **0** of its requests. Every Codex session begins with the same ~10k-token prefix (instructions and tool schemas), so prefix-cache scoring pinned every new session to the first replica that had cached it. Weighting token-load above prefix-cache spreads first turns by in-flight load; weighting session affinity highest keeps each session's later turns on its own replica, and the per-replica hit rate stays above 93 %.
+- **Editing files without the `apply_patch` tool.** Codex registers `apply_patch` only as a grammar-constrained custom tool for models it knows, and vLLM accepts only free-form custom tools, so `gpt-oss-120b` gets shell tools only. Without guidance it kept calling the missing `apply_patch` tool and passed **73 / 100** tasks. The fleet driver's prompt tells it to run `apply_patch` through the shell with a heredoc, which Codex intercepts and applies as a structured file change in the sandbox; that raised the pass rate to 98 – 99 / 100.
+
+The verification pass is scored on the **first** `pytest -q` it runs, so a verification session that edits files after seeing a failure gets no credit, and it is retried (up to three times) only when the model answers with text instead of running the command.
 
 ## Troubleshooting
 
@@ -400,7 +415,8 @@ RESULTS_PLACEHOLDER
 | `Failed to create unified exec process: ... No such file or directory` | Codex sent its local working directory as the remote `cwd` | Run `codex exec --cd <directory that exists in the sandbox>` (as `run-task.sh` does) |
 | `Selected environment 'hands' is unavailable` | The actor could not get a worker or wake in time | Size `HANDS_WORKER_REPLICAS` to the number of concurrently running tasks; keep `connect_timeout_sec` above the router's parking budget |
 | Golden snapshot `DENIED: Permission 'artifactregistry.repositories.downloadArtifacts'` | `atelet` pulls actor images with its own identity | Grant `roles/artifactregistry.reader` on the repository to the `ate-system/atelet` Workload Identity principal |
-| `unsupported call: apply_patch` in harness logs | Codex does not register `apply_patch` for models it does not know; `gpt-oss` sometimes calls it anyway | Harmless: the model falls back to shell edits |
+| `unsupported call: apply_patch` in harness logs, low pass rate | Codex does not register `apply_patch` for models it does not know, and vLLM rejects the grammar-constrained form; `gpt-oss` calls it anyway | Tell the model to run `apply_patch` through the shell with a heredoc (as `fleet_driver.py`'s prompt does); Codex applies it as a file change |
+| One `vLLM` replica gets almost all traffic | The shared Codex prefix dominates prefix-cache scoring | Keep token-load and session-affinity weights above prefix-cache (this guide's router values) |
 | `429 Too Many Requests` while vLLM downloads the model | Unauthenticated Hugging Face downloads are rate-limited | Set a real `HF_TOKEN` in `llm-d-hf-token` |
 
 ## Cleanup
