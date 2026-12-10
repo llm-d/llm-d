@@ -34,8 +34,6 @@ def test_guide_emit_sim_end_to_end() -> None:
         "ACCELERATOR_TYPE=cpu",
         "--var",
         "MODEL_SERVER=sim",
-        "--var",
-        "MODEL=Qwen/Qwen3-1.7B",
         "env",
         "prerequisites",
         "deploy.router_values",
@@ -48,7 +46,7 @@ def test_guide_emit_sim_end_to_end() -> None:
     )
     assert "export ACCELERATOR_TYPE=cpu" in out
     assert "export MODEL_SERVER=sim" in out
-    assert "export MODEL=Qwen/Qwen3-1.7B" in out
+    assert "export MODEL=Qwen/Qwen3-32B" in out
     # Simulator does not need a HuggingFace token secret.
     assert "llm-d-hf-token" not in out
     # Router layers lightweight simulator values.
@@ -109,14 +107,14 @@ def test_kustomize_render_sim_overlays(overlay_dir: Path) -> None:
     assert dep["spec"]["replicas"] == 2
     labels = dep["spec"]["template"]["metadata"]["labels"]
     assert labels["llm-d.ai/guide"] == "optimized-baseline"
-    assert labels["llm-d.ai/model"] == "Qwen3-1.7B"
+    assert labels["llm-d.ai/model"] == "Qwen3-32B"
     assert labels["llm-d.ai/accelerator-variant"] == "cpu"
 
     containers = dep["spec"]["template"]["spec"]["containers"]
     assert len(containers) == 1
     c = containers[0]
     assert c["image"].startswith("ghcr.io/llm-d/llm-d-inference-sim:")
-    assert "--model=Qwen/Qwen3-1.7B" in c["args"]
+    assert "--model=Qwen/Qwen3-32B" in c["args"]
     assert "--port=8000" in c["args"]
     assert "--latency-calculator=per-token" in c["args"]
     assert "--enable-kvcache=true" in c["args"]

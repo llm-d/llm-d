@@ -9,7 +9,7 @@ spec:
       containers:
         - name: modelserver
           args:
-            - "--model=Qwen/Qwen3-1.7B"
+            - "--model=Qwen/Qwen3-32B"
             - "--port=8000"
             - "--mode=random"
             # Latency and KV-cache profile calibrated to the H100 80 GB TP=2 vLLM Qwen3-32B
