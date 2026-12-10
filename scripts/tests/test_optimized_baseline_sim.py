@@ -1,4 +1,4 @@
-"""Contract tests for the optimized-baseline llm-d-inference-sim (MODEL_SERVER=sim) path."""
+"""Contract tests for the optimized-baseline llm-d-inference-sim (ACCELERATOR_TYPE=sim) path."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GUIDE_DIR = REPO_ROOT / "guides" / "optimized-baseline"
 GUIDE_PY = REPO_ROOT / "scripts" / "guide.py"
-SIM_BASE_DIR = GUIDE_DIR / "modelserver" / "cpu" / "sim" / "base"
-SIM_GKE_DIR = GUIDE_DIR / "modelserver" / "cpu" / "sim" / "gke"
+SIM_BASE_DIR = GUIDE_DIR / "modelserver" / "sim" / "vllm" / "base"
+SIM_GKE_DIR = GUIDE_DIR / "modelserver" / "sim" / "vllm" / "gke"
 SIM_ROUTER_VALUES = GUIDE_DIR / "router" / "sim.values.yaml"
 
 
@@ -31,12 +31,11 @@ def _emit(*args: str) -> str:
 def test_guide_emit_sim_end_to_end() -> None:
     out = _emit(
         "--var",
-        "ACCELERATOR_TYPE=cpu",
-        "--var",
-        "MODEL_SERVER=sim",
+        "ACCELERATOR_TYPE=sim",
         "env",
         "prerequisites",
         "deploy.router_values",
+        "deploy.accelerator_values",
         "deploy.standalone",
         "deploy.modelserver.standard",
         "verify.endpoint.standalone",
@@ -44,8 +43,8 @@ def test_guide_emit_sim_end_to_end() -> None:
         "cleanup.modelserver.standard",
         "cleanup.rest",
     )
-    assert "export ACCELERATOR_TYPE=cpu" in out
-    assert "export MODEL_SERVER=sim" in out
+    assert "export ACCELERATOR_TYPE=sim" in out
+    assert "export MODEL_SERVER=vllm" in out
     assert "export MODEL=Qwen/Qwen3-32B" in out
     # Simulator does not need a HuggingFace token secret.
     assert "llm-d-hf-token" not in out
@@ -60,10 +59,10 @@ def test_guide_emit_sim_end_to_end() -> None:
     assert "vllm:prefix_cache_" in out
 
 
-def test_env_sh_accepts_cpu_sim() -> None:
+def test_env_sh_accepts_sim_vllm() -> None:
     cmd = (
         f"export REPO_ROOT={REPO_ROOT} GUIDE_NAME=optimized-baseline "
-        "ACCELERATOR_TYPE=cpu MODEL_SERVER=sim && "
+        "ACCELERATOR_TYPE=sim MODEL_SERVER=vllm && "
         f"source {REPO_ROOT}/guides/env.sh"
     )
     proc = subprocess.run(
@@ -103,12 +102,12 @@ def test_kustomize_render_sim_overlays(overlay_dir: Path) -> None:
     assert len(deployments) == 1
     dep = deployments[0]
 
-    assert dep["metadata"]["name"] == "optimized-baseline-cpu-sim-decode"
+    assert dep["metadata"]["name"] == "optimized-baseline-sim-vllm-decode"
     assert dep["spec"]["replicas"] == 2
     labels = dep["spec"]["template"]["metadata"]["labels"]
     assert labels["llm-d.ai/guide"] == "optimized-baseline"
     assert labels["llm-d.ai/model"] == "Qwen3-32B"
-    assert labels["llm-d.ai/accelerator-variant"] == "cpu"
+    assert labels["llm-d.ai/accelerator-variant"] == "sim"
 
     containers = dep["spec"]["template"]["spec"]["containers"]
     assert len(containers) == 1

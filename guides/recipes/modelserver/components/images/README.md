@@ -21,8 +21,6 @@ This directory contains Kustomize Components that define the **default container
 │   └── release
 ├── cpu-sglang
 │   └── release
-├── cpu-sim
-│   └── release
 ├── cpu-vllm
 │   ├── nightly
 │   └── release
@@ -54,6 +52,8 @@ This directory contains Kustomize Components that define the **default container
 │   └── release
 ├── routing-sidecar
 │   ├── nightly
+│   └── release
+├── sim-vllm
 │   └── release
 ├── torch-tpu-vllm
 │   ├── nightly

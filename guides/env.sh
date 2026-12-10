@@ -62,7 +62,7 @@ if [[ -n "${GUIDE_NAME:-}" && -n "${ACCELERATOR_TYPE:-}" && -n "${MODEL_SERVER:-
       && [[ -d "${_llmd_guide_dir}/modelserver" ]] \
       && [[ ! -d "${_llmd_guide_dir}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}" ]]; then
     _llmd_engines=$(cd "${_llmd_guide_dir}/modelserver/${ACCELERATOR_TYPE}" 2>/dev/null \
-      && for d in vllm sglang trtllm atom sim vllmomni; do [[ -d "$d" ]] && printf '%s ' "$d"; done)
+      && for d in vllm sglang trtllm vllmomni; do [[ -d "$d" ]] && printf '%s ' "$d"; done)
     echo "error: ${GUIDE_NAME} does not support MODEL_SERVER=${MODEL_SERVER} on ACCELERATOR_TYPE=${ACCELERATOR_TYPE}." >&2
     if [[ -n "${_llmd_engines}" ]]; then
       echo "       supported MODEL_SERVER values on ${ACCELERATOR_TYPE}: ${_llmd_engines}" >&2
