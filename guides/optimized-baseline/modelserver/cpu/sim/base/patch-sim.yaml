@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          args:
+            - "--model=Qwen/Qwen3-1.7B"
+            - "--port=8000"
+            - "--mode=random"
+            # Latency and KV-cache profile calibrated to the H100 80 GB TP=2 vLLM Qwen3-32B
+            # reference (peakPrefillThroughput ~15,928 tok/s, ~25 ms ITL). Omit --render-url
+            # to stay in simulated tokenization mode without a vLLM render sidecar.
+            - "--latency-calculator=per-token"
+            - "--prefill-overhead=50ms"
+            - "--prefill-time-per-token=60us"
+            - "--prefill-time-std-dev=15ms"
+            - "--inter-token-latency=25ms"
+            - "--inter-token-latency-std-dev=3ms"
+            - "--time-factor-under-load=2.5"
+            - "--enable-kvcache=true"
+            - "--kv-cache-size=20000"
+            - "--max-model-len=32768"
+            - "--max-num-seqs=128"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          startupProbe:
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3

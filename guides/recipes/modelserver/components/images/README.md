@@ -21,6 +21,8 @@ This directory contains Kustomize Components that define the **default container
 │   └── release
 ├── cpu-sglang
 │   └── release
+├── cpu-sim
+│   └── release
 ├── cpu-vllm
 │   ├── nightly
 │   └── release
