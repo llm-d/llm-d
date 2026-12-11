@@ -35,7 +35,8 @@ Options:
 
 Environment Variables:
   MONITORING_NAMESPACE        Override default monitoring namespace
-  TRACING_NAMESPACE           Namespace of the Jaeger install to link exemplars to
+  TRACING_NAMESPACE           Namespace of the Jaeger (and optional Tempo) install to link
+                              exemplars to
                               (auto-detected when unset)
   JAEGER_UI_URL               Jaeger UI address the exemplar link opens in the browser
                               (default: http://localhost:16686, the documented port-forward)
@@ -267,6 +268,11 @@ detect_jaeger() {
   head -n1 <<<"$found"
 }
 
+# Tempo is installed next to Jaeger by install-otel-collector-jaeger.sh --tempo.
+tempo_installed() { # namespace
+  $KCMD get svc tempo -n "$1" &>/dev/null
+}
+
 # Grafana datasource wiring for metric-to-trace navigation.
 #
 # The EPP attaches the OpenTelemetry trace ID to its latency histograms as a
@@ -281,15 +287,18 @@ detect_jaeger() {
 # Tracing is an optional add-on, so 2 and 3 are wired only when Jaeger is found.
 #
 # Grafana's datasource link sends a TraceQL (Tempo) query that Jaeger answers
-# with "No data", so a URL link to the Jaeger UI goes first. "$$" stops
-# Grafana's provisioning from expanding ${__value.raw} to an empty string.
+# with "No data", so a URL link to the Jaeger UI goes first, and the datasource
+# link targets Tempo when it is installed next to Jaeger. "$$" stops Grafana's
+# provisioning from expanding ${__value.raw} to an empty string.
 #
-# Sets JAEGER_NAMESPACE, PROMETHEUS_JSONDATA and JAEGER_DATASOURCE for both a
-# fresh install and link_tracing_to_existing_release.
+# Sets JAEGER_NAMESPACE, PROMETHEUS_JSONDATA, JAEGER_DATASOURCE and
+# TEMPO_DATASOURCE for both a fresh install and link_tracing_to_existing_release.
 build_datasource_snippets() {
   JAEGER_NAMESPACE="$(detect_jaeger)"
   PROMETHEUS_JSONDATA=""
   JAEGER_DATASOURCE=""
+  TEMPO_DATASOURCE=""
+  local link_uid="jaeger"
 
   if [[ "$ENABLE_TLS" == "true" ]]; then
     PROMETHEUS_JSONDATA="          tlsSkipVerify: true"
@@ -297,12 +306,21 @@ build_datasource_snippets() {
 
   if [[ -n "$JAEGER_NAMESPACE" ]]; then
     log_info "🔗 Found Jaeger in ${JAEGER_NAMESPACE}, linking exemplars to traces"
+    if tempo_installed "$JAEGER_NAMESPACE"; then
+      log_info "🔗 Found Tempo in ${JAEGER_NAMESPACE}, adding it as a Grafana datasource"
+      link_uid="tempo"
+      TEMPO_DATASOURCE="      - name: Tempo
+        type: tempo
+        uid: tempo
+        url: http://tempo.${JAEGER_NAMESPACE}.svc.cluster.local:3200
+        access: proxy"
+    fi
     PROMETHEUS_JSONDATA="${PROMETHEUS_JSONDATA:+${PROMETHEUS_JSONDATA}\n}          exemplarTraceIdDestinations:
             - name: trace_id
               url: \"${JAEGER_UI_URL:-http://localhost:16686}/trace/\$\${__value.raw}\"
               urlDisplayLabel: Open in Jaeger UI
             - name: trace_id
-              datasourceUid: jaeger"
+              datasourceUid: ${link_uid}"
     JAEGER_DATASOURCE="      - name: Jaeger
         type: jaeger
         uid: jaeger
@@ -325,10 +343,6 @@ build_datasource_snippets() {
 link_tracing_to_existing_release() {
   local existing_values
   existing_values="$($HCMD get values "${RELEASE_NAME}" -n "${MONITORING_NAMESPACE}" 2>/dev/null || true)"
-  if grep -q "datasourceUid: jaeger" <<<"$existing_values"; then
-    log_info "🔗 Exemplar-to-trace links are already set up"
-    return 0
-  fi
 
   # Keep the TLS setting the release was installed with.
   if grep -q "tlsSkipVerify: true" <<<"$existing_values"; then
@@ -336,6 +350,13 @@ link_tracing_to_existing_release() {
   fi
   build_datasource_snippets
   [[ -n "$JAEGER_NAMESPACE" ]] || return 0
+
+  # A release linked before Tempo was installed still gets the Tempo datasource.
+  if grep -q "datasourceUid: " <<<"$existing_values" \
+    && { [[ -z "$TEMPO_DATASOURCE" ]] || grep -q "type: tempo" <<<"$existing_values"; }; then
+    log_info "🔗 Exemplar-to-trace links are already set up"
+    return 0
+  fi
 
   local chart_version
   chart_version="$($HCMD list -n "${MONITORING_NAMESPACE}" -f "^${RELEASE_NAME}\$" -o json 2>/dev/null \
@@ -363,6 +384,7 @@ grafana:
         isDefault: true
 $(echo -e "$PROMETHEUS_JSONDATA")
 $(echo -e "$JAEGER_DATASOURCE")
+$(if [[ -n "$TEMPO_DATASOURCE" ]]; then echo -e "$TEMPO_DATASOURCE"; fi)
 prometheus:
   prometheusSpec:
     enableFeatures:
@@ -603,6 +625,7 @@ grafana:
         isDefault: true
 $(if [[ -n "$PROMETHEUS_JSONDATA" ]]; then echo -e "$PROMETHEUS_JSONDATA"; fi)
 $(if [[ -n "$JAEGER_DATASOURCE" ]]; then echo -e "$JAEGER_DATASOURCE"; fi)
+$(if [[ -n "$TEMPO_DATASOURCE" ]]; then echo -e "$TEMPO_DATASOURCE"; fi)
 prometheus:
   service:
     type: ClusterIP
@@ -670,6 +693,7 @@ grafana:
         isDefault: true
 $(if [[ -n "$PROMETHEUS_JSONDATA" ]]; then echo -e "$PROMETHEUS_JSONDATA"; fi)
 $(if [[ -n "$JAEGER_DATASOURCE" ]]; then echo -e "$JAEGER_DATASOURCE"; fi)
+$(if [[ -n "$TEMPO_DATASOURCE" ]]; then echo -e "$TEMPO_DATASOURCE"; fi)
 prometheus:
   service:
     type: ClusterIP

@@ -1,0 +1,12 @@
+# Collector settings that install-otel-collector-jaeger.sh --tempo adds on top
+# of the config in otel-collector.yaml or otel-collector-operator.yaml, so that
+# every trace is exported to Tempo as well as to Jaeger.
+exporters:
+  otlp/tempo:
+    endpoint: "tempo:4317"
+    tls:
+      insecure: true
+service:
+  pipelines:
+    traces:
+      exporters: [otlp/jaeger, otlp/tempo]
