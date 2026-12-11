@@ -39,8 +39,6 @@ spec:
                 secretKeyRef:
                   name: llm-d-hf-token
                   key: HF_TOKEN
-            - name: SGLANG_USE_SGL_XPU
-              value: "1"
             - name: ONEAPI_DEVICE_SELECTOR
               value: level_zero:0
             - name: ZE_AFFINITY_MASK
