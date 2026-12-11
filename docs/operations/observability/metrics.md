@@ -144,6 +144,29 @@ optimized-baseline   1m
 </details>
 <!-- tabs:end -->
 
+### Metrics port authentication and pprof
+
+`--metrics-endpoint-auth` defaults to `true` and wraps the metrics endpoint in
+`WithAuthenticationAndAuthorization`, so a scraper must present a credential the
+Kubernetes API server accepts. That filter is installed only when the EPP runs
+against an API server, and
+[`monitoring.values.yaml`](../../../guides/recipes/router/features/monitoring.values.yaml)
+sets `router.monitoring.prometheus.auth.enabled: false`, which passes
+`--metrics-endpoint-auth=false`, so layering it in Step 2 turns the filter off as
+well. Under file discovery the metrics port is a plain `http.ServeMux` bound to
+every interface with no authentication and no TLS, whatever
+`--metrics-endpoint-auth` is set to. Restrict reachability at the network layer
+in both cases.
+
+`--enable-pprof` defaults to `true` and mounts the Go profiling handlers on the
+same port: `/debug/pprof/` and its `cmdline`, `profile`, `symbol`, `trace`,
+`heap`, `goroutine`, `allocs`, `threadcreate`, `block`, and `mutex` endpoints.
+`/debug/pprof/heap` returns a dump of the process heap and `/debug/pprof/cmdline`
+returns the EPP's full argument list; `/debug/pprof/profile` and
+`/debug/pprof/trace` sample for 30 seconds per request. Those handlers sit behind
+the same filter as `/metrics` on Kubernetes and behind nothing under file
+discovery. Pass `--enable-pprof=false` outside development.
+
 ## Step 3: Scrape Coordinator Metrics
 
 The coordinator serves `llm_d_coordinator_*` metrics on its own listener, separate from the serving port (`server.listen_addr`, default `:8080`). The metrics listener is configured by `server.metrics_port` in the coordinator config file: it defaults to `9090`, serves `/metrics` over plain HTTP unless `server.metrics_cert_dir` enables TLS on it, and is disabled when `server.metrics_port` is non-positive.
