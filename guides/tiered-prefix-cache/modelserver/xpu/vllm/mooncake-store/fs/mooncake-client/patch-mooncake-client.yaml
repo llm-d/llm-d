@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: mooncake-client
+spec:
+  template:
+    spec:
+      nodeSelector:
+        intel.feature.node.kubernetes.io/gpu: "true"
+      containers:
+        - name: mooncake-client
+          args:
+            - "--master_server_address=mooncake-master-store.mooncake.svc.cluster.local:50051"
+            - "--host=$(POD_IP)"
+            - "--port=50052"
+            - "--protocol=rdma"
+            # 100 GB DRAM per Intel node, the same CPU tier as the XPU native
+            # overlay; the SSD pool keeps the helper's 500 GB.
+            - "--global_segment_size=100GB"
+            - "--enable_offload=true"
+            - "--metadata_server=P2PHANDSHAKE"
+          env:
+            - name: MC_USE_TENT
+              value: "1"
+          resources:
+            requests:
+              cpu: "2"
+              memory: 102Gi
+            limits:
+              cpu: "4"
+              memory: 104Gi
+            claims:
+              - name: nic
+      resourceClaims:
+        - name: nic
+          resourceClaimTemplateName: mooncake-client-nic
