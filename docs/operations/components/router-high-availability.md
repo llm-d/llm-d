@@ -166,8 +166,8 @@ A replica that starts serving has the state it built itself and the state a sync
 | State | On a replica that starts serving |
 | --- | --- |
 | Model server endpoints and metrics | Complete. Every replica watches and scrapes on its own, and reports Ready only with the endpoint list loaded. |
-| Precise prefix index | A standby that has been running has its own copy. A new replica starts with what the model servers' replay buffers hold, so hit rates dip after a rollout or a scale-up. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery). |
-| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With a syncer, the replica also reads its peers' recent prefix hashes. |
+| Precise prefix index | A standby that has been running has its own copy. On vLLM, a new replica starts with what the model servers' replay buffers hold, so hit rates dip after a rollout or a scale-up; SGLang has no replay buffer, so a new replica indexes from live events only. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery). |
+| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With a syncer, the replica also reads its peers' recent prefix hashes: `redis-syncer` imports peer state in the background while idle, and `p2p-syncer` merges peer state on the request path. With `redis-syncer`, setting `crossReplicaStateTTL` on `approx-prefix-cache-producer` keeps published prefixes in Redis past `stateTTL` so an in-place container restart can recover the replaced process's window. |
 | In-flight load per endpoint | Counts the replica's own requests, plus its peers' with a syncer. The requests a stopped replica placed leave its peers' view `stateTTL` after its last publish, even when they still run on the model servers. |
 | Session bindings (`session_id`) | Not shared. A session that moves to another replica is bound again and can land on a different model server. |
 | Flow-control queues and fairness | Not shared. A draining replica answers its queued requests with a retryable `503`, a crashed replica's queued requests fail, and fairness accounting starts over on the replica that takes over. |
@@ -177,30 +177,32 @@ What that means for each mode:
 - **All-active.** The remaining replicas keep their own state. What only the stopped replica held goes with it: its session bindings, its queued requests and, `stateTTL` after its last publish, the values it shared through a syncer.
 - **Priority routing and GKE preferred backends.** A standby takes over with the state in the table. Without a syncer, a failover resets in-flight load, the approximate prefix index and session bindings.
 - **Leader election.** The new lease holder takes over the same way as a standby, after the lease expires.
-- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With a syncer, each new replica reads its peers' values as soon as it starts, provided an old replica is still publishing; replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
+- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With `redis-syncer`, each new replica imports peer state in the background as soon as it starts, provided an old replica is still publishing; with `p2p-syncer`, a new replica merges peer state once it receives requests. Replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
 
 When the syncer's transport fails, the replicas keep serving on local state. The table in [Share State Between Replicas](#share-state-between-replicas) says what each keeps of its peers' values.
 
 ## Keep Unready Replicas Out of Rotation
 
-The EPP serves gRPC health on `router.epp.grpcHealthPort` (9003), and the Kubernetes readiness probe reads the same port. A new replica reports serving once it has loaded the InferencePool's endpoints and the initial state of its other watches, so it takes requests only with a complete endpoint list. It reports `NOT_SERVING` as soon as it starts draining.
+The EPP serves gRPC health on `router.epp.grpcHealthPort` (9003), and the Kubernetes readiness probe reads the same port. A new replica reports serving once it has loaded the InferencePool's endpoints and the initial state of its other watches, and its `ext_proc` server is bound and serving. It reports `NOT_SERVING` as soon as it starts draining.
 
-In all-active service mode the proxies resolve the headless `<release>-epp-discovery` Service, which lists the Ready EPP pods, and spread `ext_proc` streams across them. Each proxy also health-checks each EPP pod:
+In all-active service mode the proxies resolve the headless `<release>-epp-discovery` Service, which lists the Ready EPP pods, and spread `ext_proc` streams across them. Envoy sets `dns_refresh_rate: 1s` and `ignore_health_on_host_removal: true` on that cluster, so a pod that leaves the headless Service exits rotation at the next DNS refresh without waiting for health checks to fail. Each proxy also health-checks each EPP pod:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `router.proxy.healthCheckInterval` | `10s` | Time between checks of one EPP pod. |
+| `router.proxy.healthCheckInterval` | `5s` | Time between checks of one EPP pod. |
 | `router.proxy.healthCheckTimeout` | `2s` | Time one check may take. |
-| `router.proxy.healthCheckUnhealthyThreshold` | `3` | Failed checks before a proxy stops using the pod. |
+| `router.proxy.healthCheckUnhealthyThreshold` | `2` | Failed checks before a proxy stops using the pod. |
 | `router.proxy.healthCheckHealthyThreshold` | `1` | Passing checks before a proxy uses it again. |
 
 **A deleted replica** sleeps 5 s (`preStop`), then starts draining on `SIGTERM`: its readiness fails, and it keeps answering `ext_proc` for `--drain-timeout`. Requests the replica had queued in flow control get a retryable `503`. See [Graceful Shutdown & Draining](../lifecycle/graceful-shutdown.md).
 
-Where the proxies health-check port 9003 (sidecar mode, all-active service mode and priority routing), they stop using a draining replica within 30 s, and the chart sets `--drain-timeout=45s` so the drain outlasts the checks; raise both together. In service mode with a single EPP or leader election, the proxies reach the EPP through its ClusterIP Service and check the `ext_proc` port (9002), which does not report the drain. There `--drain-timeout` keeps the EPP default of 30 s, and a proxy's open connection stays on the replica until it exits.
+Where the proxies health-check port 9003 (sidecar mode, all-active service mode and priority routing), they stop using a draining replica within 10 s (and in all-active service mode at the next 1 s DNS refresh after the pod leaves the headless Service). The chart sets `--drain-timeout=45s` so the drain outlasts the checks; raise both together.
+
+In service mode with a single EPP or leader election, the proxies reach the EPP through its ClusterIP Service and check the `ext_proc` port (9002), which does not report the drain. There `--drain-timeout` keeps the EPP default of 30 s, and a proxy's open connection stays on the replica until it exits.
 
 Keep `router.epp.terminationGracePeriodSeconds` (130 s by default) above the `preStop` sleep plus `--drain-timeout`. Otherwise the kubelet kills the EPP before its drain ends.
 
-**A crashed replica** stays in rotation until its health checks fail, up to 30 s with the defaults, and requests sent to it meanwhile can fail. Lower `healthCheckInterval` or `healthCheckUnhealthyThreshold` to shorten that window.
+**A crashed replica** stays in rotation until its health checks fail, up to 10 s with the defaults (or until the next DNS refresh in all-active service mode once Kubernetes removes the pod from the headless Service), and requests sent to it meanwhile can fail. Lower `healthCheckInterval` or `healthCheckUnhealthyThreshold` to shorten that window.
 
 ## Fail Open When No Replica Answers
 
@@ -220,7 +222,9 @@ How much the replicas dispatch together depends on the saturation detector:
 - `concurrency-detector` reads an `inflight-load-producer`. With a syncer, that load includes the other replicas' requests, about two `syncInterval`s late. Without one, each replica dispatches up to the full pool capacity.
 - To keep total dispatch within pool capacity whatever the syncer does, give each replica a fixed share: point `concurrency-detector` at a producer with `syncCrossReplicaState: false` and divide `maxConcurrency` by the number of replicas.
 
-`flowControl.crossReplica` publishes each replica's queued requests and bytes per priority band to its peers. Dispatch does not read those values. When priority and fairness must hold across all traffic, run one serving replica with priority routing. The router's [flow control README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/flowcontrol/README.md#multiple-active-replicas) has the configuration.
+`flowControl.crossReplica` publishes each replica's queued requests, bytes, and dispatched count per priority band to its peers. When configured, `peer-demand-holdback-policy` reads peer band demand to hold lower priority bands while a peer queues higher-priority work, `concurrency-detector` counts peer dispatched requests against concurrency capacity, and `llm_d_epp_flow_control_replicas_*` exports pool-wide summed gauges.
+
+Queues, per-replica queue caps, and intra-band fairness accounting remain per replica; when strict priority and fairness must hold across all traffic, run one serving replica with priority routing. The router's [flow control README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/flowcontrol/README.md#multiple-active-replicas) has the configuration.
 
 ## Survive Disruptions and Rollouts
 
