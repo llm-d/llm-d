@@ -261,7 +261,7 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 <!-- guide:deploy.accelerator_values[2] start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/sim.values.yaml"
+export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[2] end -->

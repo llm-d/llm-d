@@ -1,5 +1,5 @@
-## Lightweight router resource overrides for llm-d-inference-sim (MODEL_SERVER=sim).
-## Layer on top of: recipes/router/base.values.yaml and router/optimized-baseline.values.yaml.
+## Lightweight router resource overrides for llm-d-inference-sim (ACCELERATOR_TYPE=sim, MODEL_SERVER=vllm).
+## Layer on top of: recipes/router/base.values.yaml and a guide's router values file.
 ## Keeps EPP and Envoy requests small enough for Kind clusters and standard CI runners.
 
 router:

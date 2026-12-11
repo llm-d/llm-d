@@ -211,10 +211,14 @@ deploy:
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.values.yaml"
     # Simulator runs with lightweight EPP and Envoy resource requests suitable for Kind
-    # clusters and standard CI runners.
+    # clusters and standard CI runners. `skip_in: [ci]` prevents legacy README-scraping
+    # GPU nightlies from harvesting this export; note that `guide.py emit --context ci`
+    # also omits this step, so CI callers running `sim` must pass
+    # `-f guides/recipes/router/features/sim.values.yaml` explicitly or omit `--context ci`
+    # when emitting `deploy.accelerator_values`.
     - when: {ACCELERATOR_TYPE: [sim]}
       skip_in: [ci]
-      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/sim.values.yaml"
+      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
 
   standalone:
     - run: |

@@ -14,7 +14,7 @@ GUIDE_DIR = REPO_ROOT / "guides" / "optimized-baseline"
 GUIDE_PY = REPO_ROOT / "scripts" / "guide.py"
 SIM_BASE_DIR = GUIDE_DIR / "modelserver" / "sim" / "vllm" / "base"
 SIM_GKE_DIR = GUIDE_DIR / "modelserver" / "sim" / "vllm" / "gke"
-SIM_ROUTER_VALUES = GUIDE_DIR / "router" / "sim.values.yaml"
+SIM_ROUTER_VALUES = REPO_ROOT / "guides" / "recipes" / "router" / "features" / "sim.values.yaml"
 
 
 def _emit(*args: str) -> str:
@@ -49,7 +49,7 @@ def test_guide_emit_sim_end_to_end() -> None:
     # Simulator does not need a HuggingFace token secret.
     assert "llm-d-hf-token" not in out
     # Router layers lightweight simulator values.
-    assert 'router/sim.values.yaml"' in out
+    assert 'recipes/router/features/sim.values.yaml"' in out
     # Modelserver overlay uses standard ACCELERATOR_TYPE/MODEL_SERVER/INFRA_PROVIDER path.
     assert "modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/" in out
     # Monitoring cleanup is skipped when MONITORING=false (no Prometheus CRDs required).
@@ -57,6 +57,14 @@ def test_guide_emit_sim_end_to_end() -> None:
     # Verify steps remain present.
     assert "/v1/completions" in out
     assert "vllm:prefix_cache_" in out
+
+
+def test_secrets_allowlist_covers_all_non_sim_accelerators() -> None:
+    guide = yaml.safe_load((GUIDE_DIR / "guide.yaml").read_text(encoding="utf-8"))
+    declared = [str(v) for v in guide["env"]["static"]["ACCELERATOR_TYPE"]["values"]]
+    expected = [v for v in declared if v != "sim"]
+    allowlist = [str(v) for v in guide["prerequisites"]["secrets"][0]["when"]["ACCELERATOR_TYPE"]]
+    assert allowlist == expected
 
 
 def test_env_sh_accepts_sim_vllm() -> None:
