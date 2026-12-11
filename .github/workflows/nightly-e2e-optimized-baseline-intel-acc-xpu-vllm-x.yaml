@@ -47,11 +47,11 @@ on:
         required: false
         default: 'true'
         type: string
-#      update_badge:
-#        description: 'Update the badge on gh-pages ("true", "false")'
-#        required: false
-#        default: 'true'
-#        type: string
+      update_badge:
+        description: 'Update the badge on gh-pages ("true", "false")'
+        required: false
+        default: 'true'
+        type: string
       matrix_type:
         description: 'Will this workflow be part of a "nightly" (default) run or "release-X.Y.Z[rc]" run?'
         required: false
