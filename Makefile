@@ -17,9 +17,6 @@ NEW_TAG ?= sha256...
 # ARCH, options: ['amd64', 'arm64']
 ARCH ?= amd64
 
-# USE_SCCACHE: set to true to enable sccache (requires AWS credentials)
-USE_SCCACHE ?= false
-
 # MAX_JOBS: parallel compilation jobs (reduce to avoid OOM, e.g., MAX_JOBS=1)
 MAX_JOBS ?= 3
 
@@ -112,7 +109,6 @@ image-build: check-container-tool ## Build Docker image using $(CONTAINER_TOOL)
 		$(if $(HTTP_PROXY),--build-arg HTTP_PROXY=$(HTTP_PROXY)) \
 		$(if $(HTTPS_PROXY),--build-arg HTTPS_PROXY=$(HTTPS_PROXY)) \
 		$(if $(NO_PROXY),--build-arg NO_PROXY=$(NO_PROXY)) \
-		--build-arg USE_SCCACHE=$(USE_SCCACHE) \
 		--build-arg MAX_JOBS=$(MAX_JOBS) \
 		-t $(IMG) -f $(DOCKERFILE_PATH) $(BUILD_CONTEXT)
 
@@ -227,7 +223,6 @@ env:
 	@echo "IMAGE_BASE=$(IMAGE_BASE)"
 	@echo "VERSION=$(VERSION)"
 	@echo "ARCH=$(ARCH)"
-	@echo "USE_SCCACHE=$(USE_SCCACHE)"
 	@echo "IMG=$(IMG)"
 	@echo "CONTAINER_TOOL=$(CONTAINER_TOOL)"
 
