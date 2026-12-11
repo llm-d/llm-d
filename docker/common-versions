@@ -3,7 +3,7 @@
 # ============================================================================
 # Used by XPU: official prebuilt vLLM XPU image from Docker Hub.
 # The XPU image is a thin pass-through over this base; switch tags here to upgrade.
-VLLM_XPU_BASE_IMAGE=vllm/vllm-openai-xpu:v0.34.0
+VLLM_XPU_BASE_IMAGE=vllm/vllm-openai-xpu:v0.35.0
 
 # Used by XPU vLLM-Omni image builds.
 VLLM_OMNI_REPOSITORY=vllm-project/vllm-omni

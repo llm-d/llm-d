@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base
+  - configmap.yaml
+
+patches:
+  - path: patch-vllm.yaml
+  # MooncakeStore moves KV blocks between the XPU ranks' DRAM segments over
+  # RDMA, so the pod needs an RDMA NIC next to its 4 XPUs. Intel nodes expose
+  # NICs through DRA (dranet), not the rdma/ib device plugin the GPU overlay
+  # requests.
+  - target:
+      kind: ResourceClaimTemplate
+      name: xpu-vllm-tiered-prefix-cache-intel-claim-template-decode
+    patch: |-
+      - op: add
+        path: /spec/spec/devices/requests/-
+        value:
+          name: nic
+          exactly:
+            deviceClassName: dranet-rdma
+            allocationMode: ExactCount
+            count: 1
+            selectors:
+              - cel:
+                  expression: device.attributes["dra.net"].rdma == true
