@@ -112,7 +112,7 @@ def http_stream(url, body, timeout=600, headers=None):
                 error = event.get("error") if isinstance(event, dict) else None
                 if isinstance(error, dict):
                     message = error.get("message") or "model server returned an SSE error"
-                    return response.status, str(message), first
+                    return response.status, f"stream error: {message}", first
             return response.status, "", first
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode(errors="replace")[:300], None

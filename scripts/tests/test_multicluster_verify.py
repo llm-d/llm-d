@@ -65,19 +65,21 @@ def test_stream_reports_backend_error_with_http_status(hub):
     assert first is not None
 
     status, error, _ = verify.http_stream(url, {"stream": True}, timeout=5)
-    assert (status, error) == (200, "KV load failed")
+    assert (status, error) == (200, "stream error: KV load failed")
 
 
 @pytest.mark.parametrize(
     ("phase", "expected_error"),
-    [("batch", "HTTP 200: KV load failed"), ("session", "turn 1: HTTP 200 KV load failed")],
+    [
+        ("batch", "HTTP 200: stream error: KV load failed"),
+        ("session", "turn 1: HTTP 200 stream error: KV load failed"),
+    ],
 )
 def test_verification_fails_when_backend_streams_an_error(hub, phase, expected_error, monkeypatch, capsys):
     base, streams = hub
     served = {("a", "pod-a", 0): 1, ("b", "pod-b", 0): 1}
-    after_session = {**served, ("a", "pod-a", 0): 2}
     monkeypatch.setattr(verify, "ready_pods", lambda _kube, namespace, _selector: {f"pod-{namespace}": 0})
-    monkeypatch.setattr(verify, "snapshot", Mock(side_effect=[{}, served, served, after_session]))
+    monkeypatch.setattr(verify, "snapshot", Mock(side_effect=[{}, served, served]))
     args = [
         "verify.py", "--base-url", base, "--scorer", "latency",
         "--cluster", "a=a", "--cluster", "b=b", "--requests", "2", "--concurrency", "1",
