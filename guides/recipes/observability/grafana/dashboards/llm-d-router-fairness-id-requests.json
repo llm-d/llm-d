@@ -1,0 +1,1352 @@
+{
+  "uid": "llm-d-router-fairness-id-requests",
+  "title": "llm-d Router Fairness ID Requests",
+  "description": "Requests of one router fairness ID from Tempo traces: where each request's time went, and the router's decisions. Open it from the Router Fairness IDs dashboard.",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "links": [],
+  "liveNow": false,
+  "refresh": false,
+  "schemaVersion": 39,
+  "tags": [
+    "llm-d",
+    "llm-d-router"
+  ],
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "version": 1,
+  "weekStart": "",
+  "templating": {
+    "list": [
+      {
+        "hide": 0,
+        "includeAll": false,
+        "label": "datasource",
+        "multi": false,
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      },
+      {
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "definition": "label_values(llm_d_epp_request_total, namespace)",
+        "hide": 0,
+        "includeAll": true,
+        "allValue": ".*",
+        "label": "namespace",
+        "multi": true,
+        "name": "namespace",
+        "options": [],
+        "query": {
+          "qryType": 1,
+          "query": "label_values(llm_d_epp_request_total, namespace)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "name": "fairness_id",
+        "label": "Fairness ID",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      },
+      {
+        "name": "source",
+        "label": "Fairness ID source",
+        "type": "custom",
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "query": "header,derived_root,agent_identity,tenant_key,default",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "text": "All",
+            "value": "$__all",
+            "selected": true
+          },
+          {
+            "text": "header",
+            "value": "header",
+            "selected": false
+          },
+          {
+            "text": "derived_root",
+            "value": "derived_root",
+            "selected": false
+          },
+          {
+            "text": "agent_identity",
+            "value": "agent_identity",
+            "selected": false
+          },
+          {
+            "text": "tenant_key",
+            "value": "tenant_key",
+            "selected": false
+          },
+          {
+            "text": "default",
+            "value": "default",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "name": "trace",
+        "label": "Trace ID",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 60,
+      "type": "stat",
+      "title": "Requests (router count)",
+      "description": "Requests the router counted for this fairness ID in the time range, from its llm_d_epp_request_total metric. Empty for the over-limit row 'other'.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "P",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(last_over_time(llm_d_epp_request_total{fairness_id=\"$fairness_id\", fairness_id!=\"other\", namespace=~\"$namespace\"}[$__range]) - (last_over_time(llm_d_epp_request_total{fairness_id=\"$fairness_id\", fairness_id!=\"other\", namespace=~\"$namespace\"}[1w] offset $__range) or last_over_time(llm_d_epp_request_total{fairness_id=\"$fairness_id\", fairness_id!=\"other\", namespace=~\"$namespace\"}[$__range]) * 0))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "-",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 61,
+      "type": "stat",
+      "title": "Traced requests",
+      "description": "Requests of this fairness ID with a trace in Tempo. The search returns at most 1000 traces; at 1000 some requests are not shown, so pick a shorter time range.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "T",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 1000,
+          "spss": 10,
+          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && name = \"request\" }"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "Trace Service": {
+                "operation": "groupby",
+                "aggregations": []
+              },
+              "Duration": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "count"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "-",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "range",
+              "options": {
+                "from": 1000,
+                "to": 1000,
+                "result": {
+                  "text": "1000: search limit reached, pick a shorter time range"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 62,
+      "type": "stat",
+      "title": "Requests without a trace",
+      "description": "Router count minus traced requests. Traces are missing when sampling dropped them (the router's sampler, or tail sampling in the collector); no dashboard can show those. A difference also appears when the search limit is reached.",
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Mixed --"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "T",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 1000,
+          "spss": 10,
+          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && name = \"request\" }"
+        },
+        {
+          "refId": "P",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(last_over_time(llm_d_epp_request_total{fairness_id=\"$fairness_id\", fairness_id!=\"other\", namespace=~\"$namespace\"}[$__range]) - (last_over_time(llm_d_epp_request_total{fairness_id=\"$fairness_id\", fairness_id!=\"other\", namespace=~\"$namespace\"}[1w] offset $__range) or last_over_time(llm_d_epp_request_total{fairness_id=\"$fairness_id\", fairness_id!=\"other\", namespace=~\"$namespace\"}[$__range]) * 0))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "concatenate",
+          "options": {}
+        },
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "Trace Service": {
+                "operation": "groupby",
+                "aggregations": []
+              },
+              "Duration": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "count"
+                ]
+              },
+              "Value": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "max"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "Requests without a trace",
+            "binary": {
+              "left": "Value (max)",
+              "operator": "-",
+              "right": "Duration (count)"
+            }
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Requests without a trace"
+              ]
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "-",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 50,
+      "type": "barchart",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "title": "Where each request's time went, 1 = oldest (seconds)",
+      "description": "One bar per traced request. Router scheduling: the router's request_orchestration span (tokenize, filter, score, pick). Gateway and network: the router's request span minus scheduling minus vLLM's e2e time. vLLM preprocessing = vLLM TTFT - queue - prefill. Queue, prefill and decode come from vLLM's llm_request span. Without a vLLM span, everything after scheduling is one grey part. All parts are computed from durations, so clocks of different pods are not compared.",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 24,
+        "h": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 1000,
+          "spss": 10,
+          "query": "({ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && (name = \"request\" || name = \"request_orchestration\") }) || ({ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" } > { name = \"llm_request\" }) | select(span.gen_ai.latency.e2e, span.gen_ai.latency.time_to_first_token, span.gen_ai.latency.time_in_queue, span.gen_ai.latency.time_in_model_prefill, span.gen_ai.latency.time_in_model_decode)"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Name",
+                "desc": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "traceIdHidden": {
+                "operation": "groupby",
+                "aggregations": []
+              },
+              "Start time": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "min"
+                ]
+              },
+              "Name": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "distinctCount"
+                ]
+              },
+              "Duration": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "max",
+                  "first"
+                ]
+              },
+              "gen_ai.latency.e2e": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.latency.time_to_first_token": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.latency.time_in_queue": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.latency.time_in_model_prefill": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.latency.time_in_model_decode": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "Duration (max)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "Duration (first)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "Name (distinctCount)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "gen_ai.latency.e2e (firstNotNull)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "gen_ai.latency.time_to_first_token (firstNotNull)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "gen_ai.latency.time_in_queue (firstNotNull)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "gen_ai.latency.time_in_model_prefill (firstNotNull)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "gen_ai.latency.time_in_model_decode (firstNotNull)",
+                "destinationType": "number"
+              }
+            ]
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Start time (min)",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "index",
+            "alias": "i",
+            "index": {
+              "asPercentile": false
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "#",
+            "binary": {
+              "left": "i",
+              "operator": "+",
+              "right": "1"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "has_vllm",
+            "binary": {
+              "left": "Name (distinctCount)",
+              "operator": "-",
+              "right": "2"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "Router scheduling",
+            "binary": {
+              "left": "Duration (first)",
+              "operator": "/",
+              "right": "1000000000"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "e2e_s",
+            "binary": {
+              "left": "Duration (max)",
+              "operator": "/",
+              "right": "1000000000"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "after_scheduling",
+            "binary": {
+              "left": "e2e_s",
+              "operator": "-",
+              "right": "Router scheduling"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "gw_any",
+            "binary": {
+              "left": "after_scheduling",
+              "operator": "-",
+              "right": "gen_ai.latency.e2e (firstNotNull)"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "Gateway and network",
+            "binary": {
+              "left": "gw_any",
+              "operator": "*",
+              "right": "has_vllm"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "ttft_minus_queue",
+            "binary": {
+              "left": "gen_ai.latency.time_to_first_token (firstNotNull)",
+              "operator": "-",
+              "right": "gen_ai.latency.time_in_queue (firstNotNull)"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "vLLM preprocessing",
+            "binary": {
+              "left": "ttft_minus_queue",
+              "operator": "-",
+              "right": "gen_ai.latency.time_in_model_prefill (firstNotNull)"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "no_vllm",
+            "binary": {
+              "left": "1",
+              "operator": "-",
+              "right": "has_vllm"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "vLLM and network (no vLLM span)",
+            "binary": {
+              "left": "after_scheduling",
+              "operator": "*",
+              "right": "no_vllm"
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "#",
+                "destinationType": "string"
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "gen_ai.latency.time_in_queue (firstNotNull)": "vLLM queue",
+              "gen_ai.latency.time_in_model_prefill (firstNotNull)": "vLLM prefill",
+              "gen_ai.latency.time_in_model_decode (firstNotNull)": "vLLM decode"
+            }
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "#",
+                "Router scheduling",
+                "Gateway and network",
+                "vLLM preprocessing",
+                "vLLM queue",
+                "vLLM prefill",
+                "vLLM decode",
+                "vLLM and network (no vLLM span)"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "#": 0,
+              "Router scheduling": 1,
+              "Gateway and network": 2,
+              "vLLM preprocessing": 3,
+              "vLLM queue": 4,
+              "vLLM prefill": 5,
+              "vLLM decode": 6,
+              "vLLM and network (no vLLM span)": 7
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "fillOpacity": 85
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Router scheduling"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gateway and network"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#CCCCDC"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "vLLM preprocessing"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8AB8FF"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "vLLM queue"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F2495C"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "vLLM prefill"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "vLLM decode"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "vLLM and network (no vLLM span)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "#"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "orientation": "horizontal",
+        "stacking": "normal",
+        "xField": "#",
+        "showValue": "never",
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none",
+          "hideZeros": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "title": "Requests of $fairness_id, oldest first (click # to show the trace below)",
+      "description": "One row per traced request of the fairness ID; a turn when the fairness ID is a session ID. Pod is the router picker's target endpoint. Cache affinity is the prefix-cache-affinity filter's decision, a dash when that filter is not configured. TTFT (router) is the time from the router receiving the request to the first response bytes reaching the router, as in the router's TTFT metric; it is recorded for streaming responses only. E2E latency (router) is the router's request span: from the router receiving the request to the last response bytes passing the router. The token columns come from the router's request span. A dash means the trace has no value.",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 1000,
+          "spss": 10,
+          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && (name = \"request\" || name = \"pick_endpoints\" || span.llm_d.epp.filter.decision != nil) } | select(span.llm_d.epp.picker.target_endpoints, span.llm_d.epp.filter.decision, span.llm_d.epp.ttft_ms, span.gen_ai.usage.input_tokens, span.gen_ai.usage.output_tokens, span.gen_ai.usage.cache_read.input_tokens)"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "traceIdHidden": {
+                "operation": "groupby",
+                "aggregations": []
+              },
+              "Start time": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "first"
+                ]
+              },
+              "Duration": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "max"
+                ]
+              },
+              "llm_d.epp.picker.target_endpoints": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "llm_d.epp.filter.decision": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "llm_d.epp.ttft_ms": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.usage.input_tokens": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.usage.output_tokens": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              },
+              "gen_ai.usage.cache_read.input_tokens": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "Duration (max)",
+                "destinationType": "number"
+              }
+            ]
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Start time (first)",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "index",
+            "alias": "i",
+            "index": {
+              "asPercentile": false
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "#",
+            "binary": {
+              "left": "i",
+              "operator": "+",
+              "right": "1"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "E2E latency (router)",
+            "binary": {
+              "left": "Duration (max)",
+              "operator": "/",
+              "right": "1000000000"
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "i": true,
+              "Duration (max)": true
+            },
+            "indexByName": {
+              "#": 0,
+              "Start time (first)": 1,
+              "llm_d.epp.picker.target_endpoints (firstNotNull)": 2,
+              "llm_d.epp.filter.decision (firstNotNull)": 3,
+              "llm_d.epp.ttft_ms (firstNotNull)": 4,
+              "E2E latency (router)": 5,
+              "gen_ai.usage.input_tokens (firstNotNull)": 6,
+              "gen_ai.usage.output_tokens (firstNotNull)": 7,
+              "gen_ai.usage.cache_read.input_tokens (firstNotNull)": 8,
+              "traceIdHidden": 9
+            },
+            "renameByName": {
+              "Start time (first)": "Start",
+              "llm_d.epp.picker.target_endpoints (firstNotNull)": "Pod",
+              "llm_d.epp.filter.decision (firstNotNull)": "Cache affinity",
+              "llm_d.epp.ttft_ms (firstNotNull)": "TTFT (router)",
+              "gen_ai.usage.input_tokens (firstNotNull)": "Prompt tokens",
+              "gen_ai.usage.output_tokens (firstNotNull)": "Output tokens",
+              "gen_ai.usage.cache_read.input_tokens (firstNotNull)": "Cached tokens"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          },
+          "noValue": "-"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "#"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 50
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show this request's trace below",
+                    "url": "/d/llm-d-router-fairness-id-requests?${__url_time_range}&${namespace:queryparam}&${fairness_id:queryparam}&${source:queryparam}&var-trace=${__data.fields[\"traceIdHidden\"]}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pod"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 430
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^[^/]+/(.+)-rank-0$",
+                      "result": {
+                        "text": "$1",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^[^/]+/(.+)$",
+                      "result": {
+                        "text": "$1",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Start"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache affinity"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "TTFT (router)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "E2E latency (router)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prompt tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cached tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "TTFT (router)"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prompt tokens"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output tokens"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cached tokens"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "traceIdHidden"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      }
+    },
+    {
+      "id": 40,
+      "type": "traces",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "title": "Trace of the selected request (click # in the table)",
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "$trace"
+        }
+      ]
+    }
+  ]
+}

@@ -40,6 +40,7 @@ llm-d-failure-saturation-dashboard                1      30s
 llm-d-diagnostic-drilldown-dashboard              1      30s
 llm-d-router                                      1      30s
 llm-d-router-fairness-ids                         1      30s
+llm-d-router-fairness-id-requests                 1      30s
 llm-d-single-model-overview                       1      30s
 llm-d-performance-kv-cache                        1      30s
 llm-d-kv-cache-index                              1      30s
@@ -67,6 +68,7 @@ Or import individual dashboard JSON files manually from `guides/recipes/observab
 | `llm-d-coordinator.json` | llm-d Coordinator component metrics (`llm_d_coordinator_*`): request rates, error ratio, step errors, upstream calls, execution paths, and request latency |
 | `llm-d-router.json` | llm-d Router (EPP) metrics: inference pool, inference objective, and flow control |
 | `llm-d-router-fairness-ids.json` | One row per router (EPP) fairness ID, a tenant or a session: requests, TTFT, prompt, uncached and cached tokens, and errors |
+| `llm-d-router-fairness-id-requests.json` | The requests of one router (EPP) fairness ID from Tempo traces: where each request's time went, and its pod, prefix-cache affinity decision, TTFT, e2e latency and tokens, with a link to its trace |
 | `llm-d-single-model-overview.json` | One llm-d deployment on one page, picked by namespace: router latency and flow control, vLLM load, latency and throughput, prefix reuse, balance across pods, GPUs, speculative decoding, the KV offload tier, and the router's prefix index |
 | `llm-d-batch-gateway-apiserver.json` | Batch Gateway API server request rate, latency, and in-flight requests |
 | `llm-d-batch-gateway-processor.json` | Batch Gateway job throughput, queue wait, worker saturation, and token usage |
@@ -76,6 +78,12 @@ Or import individual dashboard JSON files manually from `guides/recipes/observab
 The three Batch Gateway dashboards are only useful if you deployed the [Batch Gateway guide](../../../guides/batch-serving/batch-gateway/README.md), and the Async Processor dashboard only if you deployed the [asynchronous processing guide](../../../guides/batch-serving/asynchronous-processing/README.md) with the chart's `ap.podMonitor.enabled=true`; each has a `namespace` variable to select the namespace it runs in.
 
 In the Router Fairness IDs dashboard, a row is whatever sets the fairness ID: a tenant or a session from the `x-llm-d-inference-fairness-id` header, a session from the `agent-identity` or `agent-lineage` plugin, or `<tenant>/<session>` with `requestHandler.composeFairnessIDs`. Requests without a fairness ID share the row `default-flow`, and requests over the EPP flag `--fairness-id-metric-label-limit` (default 1000) share the row `other`. The cached token columns need the model server to report cached tokens (vLLM `--enable-prompt-tokens-details`).
+
+The Router Fairness ID Requests dashboard opens from a fairness ID in the Router Fairness IDs dashboard. It reads the Tempo data source (uid `tempo`) that `install-prometheus-grafana.sh` adds when Tempo runs next to Jaeger (see [Trace Requests](./tracing.md)), so it needs router (EPP) tracing, and model server tracing for the vLLM parts of each bar.
+
+In the Router Fairness ID Requests dashboard, a row is one request, and one turn when the fairness ID is a session ID. Without a vLLM span, the time after router scheduling is one grey part of the bar. The Cache affinity column is the decision of the prefix-cache-affinity filter, the only filter that records one, and shows `-` when that filter is not configured. TTFT (router), the token columns and the cached tokens come from the `llm_d.epp.ttft_ms` and `gen_ai.usage.*` attributes of the router's request span.
+
+The boxes at the top of the Router Fairness ID Requests dashboard compare the router's request count in the time range with the traced requests: traces are missing when sampling dropped them, and a search returns at most 1000 traces, so a shorter time range shows all of them.
 
 The Single Model Overview dashboard reads one deployment: its `namespace` variable picks the namespace that holds the router (EPP) and the vLLM pods, and every panel is limited to it. With several EPPs in that namespace, as in the three-EPP layout of the [coordinator guide](../../../guides/coord-disaggregation/README.md), the **EPP scrape job** variable picks which ones the router panels read. The `cluster` variable only matters when the datasource holds several clusters under a `cluster` label.
 
