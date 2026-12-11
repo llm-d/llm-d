@@ -230,14 +230,26 @@ that bypass prefill, use unsupported roles or lack a valid snapshot retain
 the ordinary prediction path. No D-state feature is added to TPOT.
 
 For valid snapshots, compare P-only and pair-conditioned predictions on
-the same request and label without changing its route. For missing or
-stale snapshots, preserve P-only fallback, skip the joint estimate and
-record fallback reason and frequency; evaluate error and coverage on
-fallback requests with valid actual labels. On the fully observed test
-cohort, controlled masking should separately evaluate fallback sensitivity
-on an identical request mix. It is not evidence of actual runtime
-missingness. The archived experiments contain numeric D features
-but not per-signal freshness provenance, so this validation remains open.
+the same request and label without changing its route. For unavailable,
+stale or invalid snapshots, preserve P-only fallback, skip the joint
+estimate and record the fallback reason.
+
+For the runtime slice, define the eligible selected-pair cohort at the
+predispatch capture point, independently of D-signal availability and
+terminal outcome. Count each eligible request once, including failed,
+timed-out, cancelled and no-first-token requests. The fallback rate is the
+number of these requests taking the P-only fallback divided by the full
+eligible cohort size. Report native TTFT label availability (valid label
+count divided by request count) overall and separately for fallback and
+non-fallback requests. For each slice, compute prediction error and
+quantile coverage only on requests with a corresponding valid prediction
+and valid native TTFT label, and report the evaluated sample counts.
+
+On the fully observed test cohort, controlled masking should separately
+evaluate fallback sensitivity on an identical request mix. It is not evidence
+of actual runtime missingness. The archived experiments contain numeric D
+features but not per-signal freshness provenance, so this validation remains
+open.
 
 ### Phase 2: Joint P/D endpoint selection
 
@@ -348,10 +360,10 @@ failure must not introduce an additional admission rule or require a new service
   counts, MAE, MAPE, error distributions, pinball loss and coverage on an
   independent holdout by request length, load and D state. Evaluate applicable
   default p90 model/ensemble modes and calibration separately.
-- Test fresh zero versus absent, stale or invalid fields, actual fallback
-  frequency/quality and controlled masking on identical observed rows.
-  Confirm snapshot identity and selected-pair/label consistency, including
-  cancelled requests, model reload and rollback.
+- Test fresh zero versus absent, stale or invalid fields, runtime fallback
+  and native TTFT label availability accounting, and controlled masking on
+  identical observed rows. Confirm snapshot identity and selected-pair/label
+  consistency, including cancelled requests, model reload and rollback.
 - Test default-off and shadow-only routing equivalence, old and new service
   and artifact combinations, mixed endpoint roles and unchanged TPOT and
   non-P/D preprocessing. Measure shadow overhead and resource use.
