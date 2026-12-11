@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../recipes/modelserver/base/single-host/default
+
+namePrefix: tiered-prefix-cache-amd-sglang-
+
+components:
+  - ../../../../../recipes/modelserver/components/images/amd-sglang/rocm724-mi35x
+
+# TODO(#TBD): remove once the amd-sglang/rocm724-mi35x component moves to
+# SGLang v1.0.0, which adds the unified-cache external linker's config flag
+# and the DeepSeek-V4 linker pool group the MoRI UMBP lanes (CONNECTOR=umbp)
+# rely on. One image for all three AMD SGLang lanes keeps the HiCache and UMBP
+# results comparable.
+images:
+  - name: docker.io/lmsysorg/sglang
+    newTag: v1.0.0-rocm724-mi35x
+
+labels:
+  - pairs:
+      llm-d.ai/guide: tiered-prefix-cache
+      llm-d.ai/model: DeepSeek-V4-Flash-0731
+      llm-d.ai/accelerator-variant: gpu
+      llm-d.ai/accelerator-vendor: amd
+      llm-d.ai/engine-type: sglang
+    includeSelectors: true
+    includeTemplates: true
+patches:
+  # Named patch-decode.yaml because llm-d-infra's CI globs for
+  # patch-{vllm,decode}.yaml when applying decode_pods overrides.
+  - path: patch-decode.yaml

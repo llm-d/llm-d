@@ -1,0 +1,111 @@
+# The AMD SGLang lanes serve deepseek-ai/DeepSeek-V4-Flash-0731 (DeepSeek-V4:
+# compressed sparse attention + a 128-token sliding window, MoE with FP4
+# experts), two replicas at TP=2: SGLang's MoRI UMBP direct linker serves
+# MLA/DSA-class KV pools only, and the HiCache lane runs the same model so the
+# two offload tiers compare on one workload. Flags and environment follow the SGLang
+# DeepSeek-V4 cookbook's MI355X recipe (TP-only, target model only).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          command: ["sglang", "serve"]
+          # The connector overlays replace this list; keep them in sync.
+          args:
+            - "--model-path=deepseek-ai/DeepSeek-V4-Flash-0731"
+            - "--trust-remote-code"
+            - "--host=0.0.0.0"
+            - "--port=8000"
+            - "--tensor-parallel-size=2"
+            - "--attention-backend=dsv4"
+            # DeepSeek-V4 KV pages are 256 tokens; the router's prefix scorer
+            # hashes 64-token blocks independently of it.
+            - "--page-size=256"
+            - "--swa-full-tokens-ratio=0.1"
+            - "--kv-cache-dtype=fp8_e4m3"
+            - "--enforce-shared-experts-fusion"
+            - "--mem-fraction-static=0.86"
+            - "--chunked-prefill-size=16384"
+            - "--prefill-decode-interval=20"
+            # Checkpoint shards are read sequentially into the page cache by
+            # all ranks together instead of page-faulted through mmap: on a
+            # shared network model cache the latter runs at a few tens of MB/s.
+            - "--weight-loader-prefetch-checkpoints"
+            - "--enable-metrics"
+            # usage.prompt_tokens_details.cached_tokens on every response, so
+            # a client sees the prefix hit of each request.
+            - "--enable-cache-report"
+            - "--tool-call-parser=deepseekv4"
+            - "--reasoning-parser=deepseek-v4"
+            - "--uvicorn-access-log-exclude-prefixes=/metrics"
+            # The first long prefill of each shape compiles kernels.
+            - "--watchdog-timeout=3600"
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+                  optional: true
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            # DeepSeek-V4 cookbook, MI355X: FP8 unified KV with the Triton
+            # sparse-attention kernels, hipBLASLt GEMMs, FP8 AITER MoE.
+            - name: SGLANG_DSV4_UNIFIED_KV_FP8
+              value: "1"
+            - name: SGLANG_HACK_FLASHMLA_BACKEND
+              value: unified_kv_triton
+            - name: SGLANG_USE_ROCM700A
+              value: "0"
+            - name: TORCH_BLAS_PREFER_HIPBLASLT
+              value: "1"
+            - name: AITER_BF16_FP8_MOE_BOUND
+              value: "0"
+          # The 156 GB checkpoint is prefetched into the page cache, which the
+          # cgroup counts: keep the limit above it while loading.
+          resources:
+            limits:
+              cpu: "32"
+              memory: 300Gi
+              amd.com/gpu: 2
+            requests:
+              cpu: "16"
+              memory: 200Gi
+              amd.com/gpu: 2
+          volumeMounts:
+            - mountPath: /.config
+              name: metrics-volume
+            - mountPath: /dev/shm
+              name: dshm
+          startupProbe:
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 120
+          livenessProbe:
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 30
+            failureThreshold: 5
+          readinessProbe:
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+      volumes:
+        - name: metrics-volume
+          emptyDir: {}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 20Gi

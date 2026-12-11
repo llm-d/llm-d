@@ -22,11 +22,15 @@ support:
       engines: {vllm: validated, sglang: validated}
     amd:
       label: AMD GPU
-      notes: "2 replicas × TP=2 (4 GPUs) · `CONNECTOR`: `native`, `lmcache-connector`"
+      notes: >-
+        `INFRA_PROVIDER`: `base`, `amd-ci` ·
+        vLLM: 2 replicas × TP=2 (4 GPUs) · `CONNECTOR`: `native`, `lmcache-connector` ·
+        SGLang: serves `deepseek-ai/DeepSeek-V4-Flash-0731`, 2 replicas × TP=2 (4 GPUs) ·
+        `CONNECTOR=native` (HiCache) or `umbp` (MoRI UMBP pool; `VARIANT=cpu` DRAM, `VARIANT=nvme` DRAM + node-local NVMe)
       model: Qwen/Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
-      engines: {vllm: validated}
+      engines: {vllm: validated, sglang: validated}
     xpu:
       label: Intel XPU
       notes: "Intel B60 · 1 replica × TP=4 via DRA · `CONNECTOR`: `native`, `lmcache-connector` (LMCache MP: `Qwen/Qwen3-8B`, 1 XPU, server per node)"
@@ -87,16 +91,19 @@ env:
     # Offloading implementation and tier: the overlay is
     # modelserver/<ACCELERATOR_TYPE>/<MODEL_SERVER>/<CONNECTOR>/<VARIANT>/<INFRA_PROVIDER>/.
     # CONNECTOR and VARIANT are also the names the nightly E2E workflows override.
-    CONNECTOR: {default: native, values: [native, lmcache-connector, mooncake-store], comment: "offloading implementation (table above)"}
-    VARIANT: {default: cpu, values: [cpu, fs], comment: "offload tier: cpu = CPU RAM, fs = CPU RAM + shared filesystem (fs: single-host only)"}
+    CONNECTOR: {default: native, values: [native, lmcache-connector, mooncake-store, umbp], comment: "offloading implementation (table above)"}
+    VARIANT: {default: cpu, values: [cpu, fs, nvme], comment: "offload tier: cpu = CPU RAM, fs = CPU RAM + shared filesystem (fs: single-host only), nvme = CPU RAM + node-local NVMe (umbp only)"}
     # gke: GKE overlays (ACCELERATOR_TYPE=gpu, tpu/*); amd-ci: AMD CI overlay (ACCELERATOR_TYPE=amd)
     INFRA_PROVIDER: {default: base, values: [base, gke, amd-ci]}
     HOST_TYPE: {default: single-host, values: [single-host, multi-host], comment: "multi-host: ACCELERATOR_TYPE=tpu/v7, MODEL_SERVER=vllm and VARIANT=cpu only"}
     STORAGE_CLASS: {default: "", comment: "VARIANT=fs only: StorageClass of the shared PVC, empty for the cluster default"}
 
     # ACCELERATOR_TYPE=xpu + CONNECTOR=lmcache-connector serves Qwen/Qwen3-8B,
-    # and ACCELERATOR_TYPE=tpu/v7 serves Qwen/Qwen3.5-397B-A17B-FP8.
-    MODEL: {default: "Qwen/Qwen3-32B", comment: "set to the model your accelerator serves (table above); xpu + lmcache-connector: Qwen/Qwen3-8B, tpu/v7: Qwen/Qwen3.5-397B-A17B-FP8"}
+    # ACCELERATOR_TYPE=tpu/v7 serves Qwen/Qwen3.5-397B-A17B-FP8, and
+    # ACCELERATOR_TYPE=amd + MODEL_SERVER=sglang serves
+    # deepseek-ai/DeepSeek-V4-Flash-0731 (the UMBP direct linker needs an
+    # MLA/DSA-class model; the HiCache lane serves the same one).
+    MODEL: {default: "Qwen/Qwen3-32B", comment: "set to the model your accelerator serves (table above); xpu + lmcache-connector: Qwen/Qwen3-8B, tpu/v7: Qwen/Qwen3.5-397B-A17B-FP8, amd + sglang: deepseek-ai/DeepSeek-V4-Flash-0731"}
 
   source: ["${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE"]
 
@@ -218,6 +225,10 @@ verify:
     pvc:
       - when: {VARIANT: [fs], CONNECTOR: [native, lmcache-connector]}
         run: kubectl get pvc llm-d-kv-cache-storage -n ${NAMESPACE}
+      - when: {VARIANT: [nvme], CONNECTOR: [umbp]}
+        run: |
+          # One node-local volume per model server pod, created and deleted with the pod
+          kubectl get pvc -n ${NAMESPACE} -l app.kubernetes.io/component=umbp-nvme
     model:
       - run: |
           # Fail fast if MODEL does not match the model the servers load (two
@@ -300,6 +311,84 @@ verify:
             awk -v s="${STORED}" 'BEGIN {exit !(s > 0)}' \
               || { echo "no KV-cache blocks were written to the offload tier: the connector is not active" >&2; false; }
           fi
+    umbp_metrics:
+      - when: {CONNECTOR: [umbp]}
+        run: |
+          # The engine attaches to its pod's pool: the linker's topology line in
+          # the engine log, and one `registered GPU IPC` line per KV buffer of
+          # each TP rank in the pool log (the standalone pool serves no metrics).
+          for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].metadata.name}'); do
+            echo "== ${pod}"
+            kubectl logs -n ${NAMESPACE} ${pod} -c modelserver | grep -m 2 'UMBPDirectLinker topology' || true
+            echo "pool: $(kubectl logs -n ${NAMESPACE} ${pod} -c umbp-pool | grep -c 'registered GPU IPC') GPU buffers registered"
+          done
+    umbp_gate:
+      - when: {CONNECTOR: [umbp]}
+        run: |
+          # Gate: a prefix served from the pool. Send a prompt to one pod, empty
+          # every pod's HBM prefix cache (/flush_cache leaves the pools alone),
+          # send it again: its cached tokens can only come from the pool. A
+          # failed pool load aborts the request, so the answer must be non-empty.
+          IPS=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].status.podIP}')
+          kubectl run umbp-gate --rm -i --restart=Never \
+            --image=${CURL_TEST_IMAGE} \
+            --namespace="${NAMESPACE}" \
+            --env="IPS=${IPS}" \
+            --env="MODEL=${MODEL}" \
+            -- /bin/bash -c 'set -eo pipefail
+              IP=${IPS%% *}
+              P=$(for i in $(seq 1 100); do printf "Pages in the UMBP pool are loaded back instead of recomputed. "; done)
+              BODY=$(jq -n --arg m "${MODEL}" --arg p "${P} Question: what is llm-d?" "{model: \$m, prompt: \$p, max_tokens: 16}")
+              curl -sS -o /dev/null -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}"
+              sleep 5
+              # SGLang refuses the flush (HTTP 400) while requests run; the gate
+              # would then read the prefix from HBM, so a failed flush fails it.
+              for ip in ${IPS}; do
+                CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://${ip}:8000/flush_cache")
+                echo "flush_cache ${ip}: HTTP ${CODE}"
+                [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pods are idle" >&2; exit 1; }
+              done
+              sleep 2
+              OUT=$(curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}")
+              CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
+              TEXT=$(echo "${OUT}" | jq -r ".choices[0].text // empty")
+              echo "cached tokens after /flush_cache: ${CACHED}"
+              [ "${CACHED}" -gt 0 ] && [ -n "${TEXT}" ] \
+                || { echo "the prefix was not served from the UMBP pool" >&2; exit 1; }'
+    nvme_spill:
+      - when: {CONNECTOR: [umbp], VARIANT: [nvme]}
+        run: |
+          # Push a prefix out of the 4 GB DRAM tier and read it back from NVMe,
+          # all on one pod: prompt S, 40 distinct ~25k-token prompts (~3.4 GB of
+          # DeepSeek-V4-Flash KV, past the tier's 60% offload watermark),
+          # /flush_cache, S again. The pool logs one `[SsdPerf/tier] GET` line
+          # per NVMe read.
+          POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[0].metadata.name}')
+          kubectl run nvme-spill-test --rm -i --restart=Never \
+            --image=${CURL_TEST_IMAGE} \
+            --namespace="${NAMESPACE}" \
+            --env="IP=$(kubectl get pod ${POD} -n ${NAMESPACE} -o jsonpath='{.status.podIP}')" \
+            --env="MODEL=${MODEL}" \
+            -- /bin/bash -c 'set -eo pipefail
+              long() { for j in $(seq 1 1500); do printf "%s keeps its own context; pages that leave the DRAM tier move to NVMe. " "$1"; done; }
+              req() { jq -n --arg m "${MODEL}" --arg p "$1" --argjson n "$2" "{model: \$m, prompt: \$p, max_tokens: \$n}" \
+                | curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d @-; }
+              S="$(long "Session S") Question: what is llm-d?"
+              req "${S}" 16 > /dev/null
+              for i in $(seq 1 40); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
+              sleep 15
+              CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://${IP}:8000/flush_cache")
+              echo "flush_cache: HTTP ${CODE}"
+              [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pod is idle" >&2; exit 1; }
+              sleep 2
+              OUT=$(req "${S}" 16)
+              CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
+              TEXT=$(echo "${OUT}" | jq -r ".choices[0].text // empty")
+              echo "cached tokens of S after the spill: ${CACHED}"
+              [ "${CACHED}" -gt 0 ] && [ -n "${TEXT}" ] || { echo "S was not served from the pool" >&2; exit 1; }'
+          READS=$(kubectl logs -n ${NAMESPACE} ${POD} -c umbp-pool | grep -c 'SsdPerf/tier\] GET' || true)
+          echo "NVMe reads (pool log batches): ${READS}"
+          [ "${READS}" -gt 0 ] || { echo "S was not read from the NVMe tier" >&2; false; }
     shared_tier:
       - when: {MODEL_SERVER: [vllm], VARIANT: [fs], CONNECTOR: [native]}
         run: |

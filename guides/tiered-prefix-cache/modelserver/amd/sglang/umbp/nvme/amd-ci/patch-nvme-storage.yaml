@@ -1,0 +1,14 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    spec:
+      volumes:
+        # Node-local hostPath provisioner on the node's NVMe filesystem.
+        - name: umbp-nvme
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                storageClassName: local-path
