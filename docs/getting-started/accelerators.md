@@ -106,7 +106,7 @@ Without `cuda_copy`/`cuda_ipc`, UCX misdetects VRAM as host memory and the prefi
 
 ## Hygon BW1000 HCU
 
-Hygon BW1000 HCUs (64&nbsp;GiB, DTK) are supported for community-contributed paths. The device plugin must expose `hygon.com/hcunum` and pods must be scheduled by `hami-scheduler`.
+Hygon BW1000 HCUs (64&nbsp;GiB, DTK) are supported for community-contributed paths. The device plugin must expose `hygon.com/hcunum` and pods must be scheduled by `hami-scheduler`. The SGLang image comes from the [`hygon-sglang` release component](../../guides/recipes/modelserver/components/images/hygon-sglang/release/kustomization.yaml). Download it from <https://sourcefind.cn/#/service-list>; the download requires a mainland China IP address.
 
 P/D disaggregation uses SGLang with Mooncake over RoCE; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) Hygon overlay (`modelserver/hygon/sglang/`). That overlay serves `Qwen3-32B` as one `DisaggregatedSet` with a prefill and a decode role, each TP=4, with `--model-path Qwen/Qwen3-32B`, and needs the [HCU device plugin](https://github.com/HYGON-AI/k8s-hcu-device-plugin) `v3.0.2` or newer.
 
@@ -114,16 +114,17 @@ The [optimized baseline](../../guides/optimized-baseline/README.md) overlay (`mo
 
 ## MetaX C500X
 
-MetaX C500X GPUs are supported for community-contributed well-lit paths. The device plugin must expose `metax-tech.com/gpu`. The vLLM image is `cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.30.0-maca.ai3.9.0.1010-torch2.10-py310-ubuntu24.04-amd64`. Register and download it from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`).
+MetaX C500X GPUs are supported for community-contributed well-lit paths. The device plugin must expose `metax-tech.com/gpu`. The vLLM image comes from the [`metax-vllm` release component](../../guides/recipes/modelserver/components/images/metax-vllm/release/kustomization.yaml). Register and download it from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`).
 
 ## Enflame S60
 
-Enflame S60 GCUs are supported for a community optimized-baseline path. The engine is vLLM 0.20.2 from the TopsRider 3.8.107
-S60 image (`registry-egc.enflame-tech.com/enflame/topsrider3.8.107_image_s60:v1.0`). The Enflame DRA driver must publish DeviceClass `gcu.gcu-dra.enflame.com`.
+Enflame S60 GCUs are supported for a community optimized-baseline path. The vLLM image comes from the [`enflame-vllm` release component](../../guides/recipes/modelserver/components/images/enflame-vllm/release/kustomization.yaml). Download it from <https://egc.enflame-tech.com/#/containerDetail/TopsRider3.8.107_Image_S60> before use. The Enflame DRA driver must publish DeviceClass `gcu.gcu-dra.enflame.com`.
 
 ## Biren 166M
 
-Biren 166M GPUs are supported for community-contributed well-lit paths. The device plugin must expose `birentech.com/gpu`; the P/D overlay also requests InfiniBand through an RDMA device plugin (`rdma/ib`):
+Biren 166M GPUs are supported for community-contributed well-lit paths. The device plugin must expose `birentech.com/gpu`; the P/D overlay also requests InfiniBand through an RDMA device plugin (`rdma/ib`).
+The vLLM image comes from the [`biren-vllm` release component](../../guides/recipes/modelserver/components/images/biren-vllm/release/kustomization.yaml).
+Download it from <https://developers.birentech.com/resources/images/detail/?tag=26.11.rc1-py310-pt2.9.0-vllm0.16.0-br1xx&digest=sha256%3Afdbef043dea25d99f6baccadf765a761080f24eef7413c0f31f0c8baa1ac151e&listReturn=%2Fresources%2Fimages%2F%3Fseries%3Dbr1xx%26family%3Dinfer%26arch%3Dx86_64&slug=birensupa-smartinfer-vllm> before use.
 
 - [Optimized Baseline](../../guides/optimized-baseline/README.md) `modelserver/biren/vllm/` — co-located P+D, two `TP=8` replicas of Qwen3-32B.
 - [P/D Disaggregation](../../guides/pd-disaggregation/README.md) `modelserver/biren/vllm/` — 1P+1D `NixlConnector` over RDMA (`UCX_TLS=rc_v`).

@@ -71,13 +71,18 @@ The MThreads **SGLang** overlay colocates prefill and decode for
 `DeepSeek-V4-Flash-0731-FP8-mt` (`--tp 8 --ep 8`) on one 8-GPU node. See
 the [MThreads SGLang overlay](./modelserver/mthreads/sglang/).
 
-The MetaX overlay serves `deepseek-ai/DeepSeek-R1-Distill-Llama-70B` with vLLM on C500X. Its image, `cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.30.0-maca.ai3.9.0.1010-torch2.10-py310-ubuntu24.04-amd64`, is not anonymously pullable: register and download it from <https://developer.metax-tech.com/softnova/docker> before deploying. Set `ACCELERATOR_TYPE=metax` and `MODEL_SERVER=vllm`.
+The MetaX overlay serves `deepseek-ai/DeepSeek-R1-Distill-Llama-70B` with vLLM on C500X. Register and download the image as described in [MetaX C500X](../../docs/getting-started/accelerators.md#metax-c500x) before deploying. Set `ACCELERATOR_TYPE=metax` and `MODEL_SERVER=vllm`.
 
 The Enflame overlay serves `Qwen/Qwen3-32B` with vLLM. Cards are claimed through
 DRA (`gcu.gcu-dra.enflame.com`). It is recommended to use with HAMi-DRA. Set
-`ACCELERATOR_TYPE=enflame`, `MODEL_SERVER=vllm`, and `MODEL=Qwen/Qwen3-32B`. The
-image is TopsRider 3.8.107 (`vllm` 0.20.2), running float16 in eager mode, and the
-host `enflame` driver must be the matching 1.9.2401 build.
+`ACCELERATOR_TYPE=enflame`, `MODEL_SERVER=vllm`, and `MODEL=Qwen/Qwen3-32B`.
+Download the image as described in [Enflame S60](../../docs/getting-started/accelerators.md#enflame-s60)
+before deploying. It runs float16 in eager mode, and the host `enflame` driver
+must be the matching 1.9.2401 build.
+
+The Biren overlay serves `Qwen/Qwen3-32B` with vLLM on BR166M. Download the image as described in [Biren 166M](../../docs/getting-started/accelerators.md#biren-166m) before deploying. Set `ACCELERATOR_TYPE=biren` and `MODEL_SERVER=vllm`.
+
+The Hygon overlay serves `Qwen3-32B` with SGLang on BW1000. Download the image as described in [Hygon BW1000 HCU](../../docs/getting-started/accelerators.md#hygon-bw1000-hcu). Set `ACCELERATOR_TYPE=hygon` and `MODEL_SERVER=sglang`.
 
 ## Prerequisites
 
