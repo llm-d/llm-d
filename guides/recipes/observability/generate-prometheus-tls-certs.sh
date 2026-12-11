@@ -99,6 +99,7 @@ generate_certificates() {
 
   # Create certificate directory
   mkdir -p "${CERT_DIR}"
+  CERT_DIR="$(CDPATH= cd -- "${CERT_DIR}" && pwd)"
   cd "${CERT_DIR}"
 
   # Define the Prometheus service DNS names. Both the chart's Service and the
