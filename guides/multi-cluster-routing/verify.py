@@ -84,9 +84,9 @@ def http_json(url, timeout=10):
 
 
 def http_stream(url, body, timeout=600, headers=None):
-    """POST a streaming request and read it to the end.
+    """POST a streaming request and read it to completion or an error event.
 
-    Returns (status, error text, seconds to the first streamed chunk or None).
+    Returns (HTTP status, HTTP or SSE error text, seconds to the first streamed chunk or None).
     """
     request = urllib.request.Request(
         url, data=json.dumps(body).encode(), method="POST",
@@ -97,8 +97,22 @@ def http_stream(url, body, timeout=600, headers=None):
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             for line in response:
-                if first is None and line.startswith(b"data:"):
+                if not line.startswith(b"data:"):
+                    continue
+                if first is None:
                     first = time.perf_counter() - started
+                payload = line.removeprefix(b"data:").strip()
+                if payload == b"[DONE]":
+                    continue
+                # vLLM can send an error object after the HTTP 200 headers.
+                try:
+                    event = json.loads(payload)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                error = event.get("error") if isinstance(event, dict) else None
+                if isinstance(error, dict):
+                    message = error.get("message") or "model server returned an SSE error"
+                    return response.status, f"stream error: {message}", first
             return response.status, "", first
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode(errors="replace")[:300], None
@@ -238,7 +252,7 @@ def run_sessions(args, base, model, clusters, pods):
         for turn in range(args.turns):
             body = {"model": model, "messages": messages, "max_tokens": 32, "stream": True}
             status, error, _ = http_stream(f"{base}/v1/chat/completions", body, headers={"x-session-id": session_id})
-            if status != 200:
+            if status != 200 or error:
                 fail(f"session {session_id} turn {turn + 1}: HTTP {status} {error[:200]}")
             messages += [{"role": "assistant", "content": f"Step {turn + 1} done."}, {"role": "user", "content": "Continue."}]
         served = per_cluster(before, snapshot(clusters, pods, args.metrics_port))
@@ -355,9 +369,9 @@ def main():
     with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         results = list(pool.map(send, range(args.requests)))
     elapsed = time.time() - started
-    failed = [(status, error) for status, error, _ in results if status != 200]
+    failed = [(status, error) for status, error, _ in results if status != 200 or error]
     print(f"  {args.requests - len(failed)}/{args.requests} succeeded in {elapsed:.0f}s")
-    firsts = sorted(first for status, _, first in results if status == 200 and first is not None)
+    firsts = sorted(first for status, error, first in results if status == 200 and not error and first is not None)
     if firsts:
         print(f"  time to first token at this client: median {1000 * firsts[len(firsts) // 2]:.0f} ms, "
               f"p90 {1000 * firsts[int(len(firsts) * 0.9)]:.0f} ms")
