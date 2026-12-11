@@ -17,4 +17,4 @@ spec:
                     - --kv-connector=mooncake
                     - --mooncake-bootstrap-port=8998
                     - --zap-log-level=1
-                    - --secure-proxy=false
+                    - --secure-serving=false

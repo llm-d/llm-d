@@ -85,7 +85,7 @@ spec:
                     - --model-server-port=8200
                     - --kv-connector=nixlv2
                     - --zap-log-level=1
-                    - --secure-proxy=false
+                    - --secure-serving=false
                     - --moriio-write-mode
                     - --moriio-tp-size=8
                     - --moriio-parallel-dispatch
