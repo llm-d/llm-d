@@ -149,7 +149,9 @@ dataLayer:
     syncInterval: 20ms
 ```
 
-[`k8s-peer-discovery`](https://github.com/llm-d/llm-d-router/blob/main/docs/peer-discovery.md) lists the Ready Pods in the router's namespace that match `selector`, leaving out its own pod (by `POD_IP`). `namespace` must be the namespace the router runs in, or the EPP fails at startup. A new replica joins its peers once it is Ready. A draining replica is unready, so its peers stop sending to it, and it keeps sending its own values until it exits.
+[`k8s-peer-discovery`](https://github.com/llm-d/llm-d-router/blob/main/docs/peer-discovery.md) lists the Ready Pods in the router's namespace that match `selector`, leaving out its own pod (by `POD_IP`). `namespace` must be the namespace the router runs in, or the EPP fails at startup. By default, a new replica joins its peers once it is Ready; a draining replica is unready, so its peers stop sending to it while it keeps sending its own values until it exits.
+
+Set `includeNotReady: true` on `k8s-peer-discovery` to include `Running`, non-terminating pods with a `PodIP` before readiness probes pass. This lets leader-elected standbys or newly starting rollout replicas discover peers and import state while unready.
 
 Restrict the peer port to the EPP pods with a NetworkPolicy. See the [`p2p-syncer` README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/datalayer/cross_plugin/p2p/README.md) for connection limits and network partitions.
 
@@ -167,7 +169,7 @@ A replica that starts serving has the state it built itself and the state a sync
 | --- | --- |
 | Model server endpoints and metrics | Complete. Every replica watches and scrapes on its own, and reports Ready only with the endpoint list loaded. |
 | Precise prefix index | A standby that has been running has its own copy. On vLLM, a new replica starts with what the model servers' replay buffers hold, so hit rates dip after a rollout or a scale-up; SGLang has no replay buffer, so a new replica indexes from live events only. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery). |
-| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With a syncer, the replica also reads its peers' recent prefix hashes: `redis-syncer` imports peer state in the background while idle, and `p2p-syncer` merges peer state on the request path. With `redis-syncer`, setting `crossReplicaStateTTL` on `approx-prefix-cache-producer` keeps published prefixes in Redis past `stateTTL` so an in-place container restart can recover the replaced process's window. |
+| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With either `redis-syncer` or `p2p-syncer`, the background importer reads peer snapshots (`CrossReplicaPeerReader`) off the request path to populate idle standbys and newly started replicas, and retains imported prefix entries past `stateTTL` as long as a peer overlaps during startup or rollout. With `redis-syncer`, setting `crossReplicaStateTTL` on `approx-prefix-cache-producer` also keeps published prefixes in Redis past `stateTTL` so an in-place container restart can recover the replaced process's window. |
 | In-flight load per endpoint | Counts the replica's own requests, plus its peers' with a syncer. The requests a stopped replica placed leave its peers' view `stateTTL` after its last publish, even when they still run on the model servers. |
 | Session bindings (`session_id`) | Not shared. A session that moves to another replica is bound again and can land on a different model server. |
 | Flow-control queues and fairness | Not shared. A draining replica answers its queued requests with a retryable `503`, a crashed replica's queued requests fail, and fairness accounting starts over on the replica that takes over. |
@@ -176,8 +178,8 @@ What that means for each mode:
 
 - **All-active.** The remaining replicas keep their own state. What only the stopped replica held goes with it: its session bindings, its queued requests and, `stateTTL` after its last publish, the values it shared through a syncer.
 - **Priority routing and GKE preferred backends.** A standby takes over with the state in the table. Without a syncer, a failover resets in-flight load, the approximate prefix index and session bindings.
-- **Leader election.** The new lease holder takes over the same way as a standby, after the lease expires.
-- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With `redis-syncer`, each new replica imports peer state in the background as soon as it starts, provided an old replica is still publishing; with `p2p-syncer`, a new replica merges peer state once it receives requests. Replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
+- **Leader election.** The new lease holder takes over the same way as a standby, after the lease expires. With `p2p-syncer`, set `includeNotReady: true` on `k8s-peer-discovery` so unready standbys discover the active leader and import peer state before promotion.
+- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With `redis-syncer` or `p2p-syncer`, each new replica imports peer state off the request path while an old replica is still publishing (with `p2p-syncer`, set `includeNotReady: true` on `k8s-peer-discovery` to begin importing before readiness probes pass). Replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
 
 When the syncer's transport fails, the replicas keep serving on local state. The table in [Share State Between Replicas](#share-state-between-replicas) says what each keeps of its peers' values.
 
