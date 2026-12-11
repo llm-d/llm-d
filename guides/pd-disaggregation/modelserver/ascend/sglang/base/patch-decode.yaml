@@ -14,15 +14,6 @@ spec:
       leaderWorkerTemplate:
         workerTemplate:
           spec:
-            affinity:
-              nodeAffinity:
-                requiredDuringSchedulingIgnoredDuringExecution:
-                  nodeSelectorTerms:
-                  - matchFields:
-                    - key: metadata.name
-                      operator: In
-                      values:
-                      - REPLACE_ASCEND_NODE
             nodeSelector:
               kubernetes.io/arch: arm64
               kubernetes.io/os: linux
@@ -149,12 +140,6 @@ spec:
               - mountPath: /usr/local/Ascend/firmware
                 name: ascend-firmware
                 readOnly: true
-              - mountPath: /etc/ascend_install.info
-                name: ascend-install
-                readOnly: true
-              - mountPath: /var/queue_schedule
-                name: queue-schedule
-                readOnly: false
               - mountPath: /usr/local/sbin
                 name: ascend-sbin
                 readOnly: true
@@ -226,14 +211,6 @@ spec:
                 path: /usr/local/Ascend/firmware
                 type: Directory
               name: ascend-firmware
-            - hostPath:
-                path: /etc/ascend_install.info
-                type: File
-              name: ascend-install
-            - hostPath:
-                path: /var/queue_schedule
-                type: File
-              name: queue-schedule
             - hostPath:
                 path: /usr/local/sbin
                 type: Directory
