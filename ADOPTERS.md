@@ -35,6 +35,7 @@
 | User | Capital One | 2026 | [Capital One](https://www.capitalone.com/) | The Capital One model serving team are users of llm-d. |
 | User | Upwork | 2026 | [Upwork](https://www.upwork.com/) | The Upwork model serving team leverages llm-d for agentic coding and batch workloads. |
 | User | Vapi | 2026 | [Vapi](https://www.vapi.ai/) | The Vapi MLOps team is using llm-d to power their inference stack. |
+| User | Todea | 2026 | [Todea](https://todea.co.kr) | Todea, a Kubernetes consulting company in Seoul, benchmarked the llm-d router against other ways to route vLLM requests on Kubernetes and published the results. |
 
 ## Adopter Types
 
