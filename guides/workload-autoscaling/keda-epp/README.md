@@ -57,7 +57,7 @@ export SCALEDOBJECT_NAME=optimized-baseline-keda-epp
 export HPA_NAME=keda-hpa-optimized-baseline
 export EPP_SERVICE=optimized-baseline-epp
 export INFERENCE_POOL=optimized-baseline
-export SIGNAL=inflight # options: inflight, queue, saturation
+export SIGNAL=inflight # options: inflight, queue, saturation, queue-policy
 export ENV=existing # options: existing, ocp
 export OVERLAY_ROOT=${REPO_ROOT}/guides/workload-autoscaling/keda-epp/optimized-baseline
 ```
@@ -99,6 +99,16 @@ helm upgrade optimized-baseline \
   -f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml \
   -f ${OVERLAY_ROOT}/router.values.yaml \
   -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+
+# only when SIGNAL=queue-policy:
+helm upgrade optimized-baseline \
+  ${ROUTER_STANDALONE_CHART} \
+  -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+  -f ${REPO_ROOT}/guides/optimized-baseline/router/optimized-baseline.values.yaml \
+  -f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml \
+  -f ${OVERLAY_ROOT}/router.values.yaml \
+  -f ${OVERLAY_ROOT}/flow-control-policy.values.yaml \
+  -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
 <!-- guide:prerequisites.router end -->
 
@@ -113,6 +123,11 @@ kubectl get servicemonitor -n ${NAMESPACE}
 # only when SIGNAL=queue or saturation:
 kubectl logs deployment/optimized-baseline-epp -c epp -n ${NAMESPACE} | grep "Initializing Flow Control layer"
 kubectl get servicemonitor -n ${NAMESPACE}
+
+# only when SIGNAL=queue-policy:
+kubectl logs deployment/optimized-baseline-epp -c epp -n ${NAMESPACE} | grep "Initializing Flow Control layer"
+kubectl get servicemonitor -n ${NAMESPACE}
+kubectl get inferenceobjectives.llm-d.ai -n ${NAMESPACE}
 ```
 <!-- guide:prerequisites.confirm end -->
 
@@ -242,12 +257,14 @@ Pick one signal, set the matching environment variables, and apply the leaf over
 below. Do not apply two `ScaledObject`s to one Deployment.
 
 | `SIGNAL` | Leaf overlay | Use when |
-|---|---|---|
+| --- | --- | --- |
 | `inflight` (default, recommended) | `overlays/{k8s,ocp}/inflight` | Simplest path; no Flow Control; nightly-covered; scales on EPP in-flight requests, emitted by the stock optimized-baseline EPP. |
 | `queue` | `overlays/{k8s,ocp}/queue` | Requires Flow Control; mature; portable startup smoothing. |
 | `saturation` (experimental) | `overlays/{k8s,ocp}/saturation` | Requires Flow Control; scale before requests queue; validate thresholds first. |
+| `queue-policy` (experimental) | `overlays/{k8s,ocp}/queue-policy` | Queue depth shaped by a full flow-control policy (priority bands, per-band holdback ceilings, fairness, request TTL); per-band traffic; no nightly coverage yet; see the [queue-policy section](#queue-depth-autoscaling-with-a-flow-control-policy-queue-policy) below. |
 
-Signal background and the saturation-detector choice: [Scaling Signals](../../../docs/architecture/autoscaling/keda-epp.md#scaling-signals), [Saturation Detector](../../../docs/architecture/autoscaling/keda-epp.md#saturation-detector), and [Flow Control On vs. Off](../../../docs/architecture/autoscaling/keda-epp.md#flow-control-on-vs-off). The `queue` and `saturation` signals require EPP Flow Control; `inflight` does not. The `inflight` and `queue` signals have nightly end-to-end coverage; `saturation` does not, so validate it against your own load before production use.
+Signal background and the saturation-detector choice: [Scaling Signals](../../../docs/architecture/autoscaling/keda-epp.md#scaling-signals), [Saturation Detector](../../../docs/architecture/autoscaling/keda-epp.md#saturation-detector), and [Flow Control On vs. Off](../../../docs/architecture/autoscaling/keda-epp.md#flow-control-on-vs-off). The `queue`, `saturation`, and `queue-policy` signals require EPP Flow Control; `inflight` does not. The `inflight` and `queue` signals have nightly end-to-end coverage; `saturation` and
+`queue-policy` do not, so validate them against your own load before production use.
 
 > [!NOTE]
 > This guide is validated with vLLM model servers. The EPP demand signals are
@@ -260,14 +277,14 @@ The checked-in `ScaledObject` provides the following default configuration for
 this guide:
 
 | Parameter | Value |
-|---|---|
+| --- | --- |
 | Target Deployment | `optimized-baseline-nvidia-gpu-vllm-decode` |
 | Minimum replicas | 1 |
 | Maximum replicas | 8 (inflight / queue) / 10 (saturation) |
 | In-flight-request threshold | 16 (inflight) |
-| Queue-size threshold | 1 (queue) |
+| Queue-size threshold | 1 (queue, queue-policy) |
 | Pool-saturation threshold | 0.7 (saturation) |
-| Running-request threshold | 16 (queue) |
+| Running-request threshold | 16 (queue; deliberately absent in queue-policy — the policy-held queue is the signal) |
 | Polling interval | 15s |
 | Cooldown period | 300s |
 | Scale-up stabilization window | 300s |
@@ -392,6 +409,157 @@ Saturation signal (experimental):
   kubectl kustomize ${OVERLAY_ROOT}/overlays/ocp/saturation | envsubst '$NAMESPACE $MODEL $TARGET_DEPLOYMENT $EPP_SERVICE $INFERENCE_POOL $SCALEDOBJECT_NAME $HPA_NAME' | kubectl apply -f -
 ```
 <!-- guide:deploy.apply_ocp_saturation end -->
+
+## Queue-Depth Autoscaling with a Flow-Control Policy (queue-policy)
+
+> [!NOTE]
+> `queue-policy` is **experimental**: it has no nightly end-to-end coverage
+> yet. It was verified on a GPU cluster end to end (see the benchmark
+> scenario's evidence thread), but validate it against your own load before
+> production use. It moves to stable once nightly coverage exists.
+
+The `queue-policy` overlay pairs the queue signal with a full EPP flow-control
+policy, so the queue depth the scaler reads is *policy-shaped*: the policy
+decides which requests enter the queue, so the policy sets the meaning of the
+queue depth as a scaling signal.
+
+**What changes vs the plain `queue` overlay** — the router runs
+[`optimized-baseline/flow-control-policy.values.yaml`](optimized-baseline/flow-control-policy.values.yaml)
+on top of `router.values.yaml`:
+
+- three priority bands (100 / 0 / -10) with per-band admission limits
+  (`maxRequests` 500/200/50), per-band round-robin fairness and FCFS ordering;
+- a `priority-holdback-policy` (`flowControl.usageLimitPolicyPluginRef`) with
+  explicit ceilings `{100: 0.95, 0: 0.70, -10: 0.30}`: as pool utilization
+  rises, each band's admission ceiling drops to its fraction, so
+  lower-priority traffic *waits in the queue* rather than being rejected or
+  degrading the premium tier — and that held backlog is exactly what the
+  queue trigger scales on;
+- `defaultRequestTTL: 180s` (3 minutes), the queue-wait budget — set it above
+  the time a new pod needs to start (selection rule below);
+- the ScaledObject keeps a single `epp-queue-size` trigger, filtered to the
+  paying classes (`priority!="-10"`): premium (100) and standard (0) demand
+  buys capacity; the sheddable band (-10 — negative priorities are sheddable
+  by design) waits for capacity the paying classes already paid for. Without
+  the filter, any class — including free traffic — can grow the summed queue
+  and spend GPUs. The plain `queue` overlay also races a running-requests
+  trigger; here the policy-held backlog is the capacity signal. Pool
+  saturation is a documented alternative
+  (`overlays/{k8s,ocp}/saturation`), not shipped in this sample.
+
+**Prerequisites** (in addition to the `queue` path's):
+
+```bash
+# InferenceObjective CRD (once per cluster):
+kubectl apply -f https://github.com/llm-d/llm-d-router/releases/latest/download/manifests.yaml
+```
+
+<!-- guide:prerequisites.router start -->
+```bash
+# only when SIGNAL=queue or saturation:
+helm upgrade optimized-baseline \
+  ${ROUTER_STANDALONE_CHART} \
+  -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+  -f ${REPO_ROOT}/guides/optimized-baseline/router/optimized-baseline.values.yaml \
+  -f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml \
+  -f ${OVERLAY_ROOT}/router.values.yaml \
+  -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+
+# only when SIGNAL=queue-policy:
+helm upgrade optimized-baseline \
+  ${ROUTER_STANDALONE_CHART} \
+  -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+  -f ${REPO_ROOT}/guides/optimized-baseline/router/optimized-baseline.values.yaml \
+  -f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml \
+  -f ${OVERLAY_ROOT}/router.values.yaml \
+  -f ${OVERLAY_ROOT}/flow-control-policy.values.yaml \
+  -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+```
+<!-- guide:prerequisites.router end -->
+
+One targetable class per band, so the `x-llm-d-inference-objective` header
+resolves to a band:
+
+<!-- guide:prerequisites.objectives start -->
+```bash
+# only when SIGNAL=queue-policy:
+envsubst '${INFERENCE_POOL}' < ${OVERLAY_ROOT}/objectives.yaml | kubectl apply -n ${NAMESPACE} -f -
+```
+<!-- guide:prerequisites.objectives end -->
+
+**Apply** (generic Kubernetes shown; OpenShift uses
+`overlays/ocp/queue-policy`, same variables):
+
+<!-- guide:deploy.apply_k8s_queue_policy start -->
+```bash
+# only when SIGNAL=queue-policy and ENV=existing:
+: "${NAMESPACE:?}" "${MODEL:?}" "${TARGET_DEPLOYMENT:?}" "${EPP_SERVICE:?}" "${INFERENCE_POOL:?}" "${SCALEDOBJECT_NAME:?}" "${HPA_NAME:?}" && \
+  kubectl kustomize ${OVERLAY_ROOT}/overlays/k8s/queue-policy | envsubst '$NAMESPACE $MODEL $TARGET_DEPLOYMENT $EPP_SERVICE $INFERENCE_POOL $SCALEDOBJECT_NAME $HPA_NAME' | kubectl apply -f -
+```
+<!-- guide:deploy.apply_k8s_queue_policy end -->
+
+<!-- guide:deploy.apply_ocp_queue_policy start -->
+```bash
+# only when SIGNAL=queue-policy and ENV=ocp:
+: "${NAMESPACE:?}" "${MODEL:?}" "${TARGET_DEPLOYMENT:?}" "${EPP_SERVICE:?}" "${INFERENCE_POOL:?}" "${SCALEDOBJECT_NAME:?}" "${HPA_NAME:?}" && \
+  kubectl kustomize ${OVERLAY_ROOT}/overlays/ocp/queue-policy | envsubst '$NAMESPACE $MODEL $TARGET_DEPLOYMENT $EPP_SERVICE $INFERENCE_POOL $SCALEDOBJECT_NAME $HPA_NAME' | kubectl apply -f -
+```
+<!-- guide:deploy.apply_ocp_queue_policy end -->
+
+**Driving per-band traffic** — `llm-d-benchmark`'s `--per-band-traffic` launches
+one load instance per band, each sending the `x-llm-d-inference-objective`
+header of its class (premium/standard/best-effort), so one run exercises all
+three bands concurrently and reports one result set per class:
+
+```bash
+llmdbenchmark --spec guides/keda-epp-queue-policy standup -p <namespace>
+llmdbenchmark --spec guides/keda-epp-queue-policy run -p <namespace> \
+  --harness inference-perf --workload sanity_random.yaml --per-band-traffic
+```
+
+See [llm-d-benchmark: Per-Band
+Traffic](https://github.com/llm-d/llm-d-benchmark/blob/main/docs/run.md#per-band-traffic-flow-control)
+and the scenario file,
+[`config/scenarios/guides/keda-epp-queue-policy.yaml`](https://github.com/llm-d/llm-d-benchmark/blob/main/config/scenarios/guides/keda-epp-queue-policy.yaml).
+
+> [!WARNING]
+> **Trust boundary**: the `x-llm-d-inference-objective` header lets a client
+> self-assert its traffic class. In production, a trusted gateway must assert
+> it (and strip any client-supplied `x-llm-d-*` headers) — see the warning in
+> the [flow-control guide](../../flow-control/README.md#use-cases).
+
+**Selection rules** (all sample values come from public upstream material —
+the flow-control guide, the priority-holdback plugin README, and this guide's
+documented thresholds):
+
+- **TTL**: set the waiting time above the time a new pod needs to start. A pod
+  does not serve the moment the scaler decides: the scaler polls (15s), the
+  scale-up policy releases one pod per 180s, and the pod then loads its model.
+  Add these together for your fleet and keep the TTL above that span — a
+  request that outlives its TTL is rejected while the help it waited for is
+  still on the way. The sample is 180s (3 minutes); a pod that loads a large
+  model needs longer, so measure your own span and raise the value. Keep the
+  TTL under the client/gateway deadline.
+- **Ceilings**: each maps a priority to the fraction of a saturated pool that
+  the priority may still admit into. Ceilings must be in [0, 1] and
+  monotonically non-increasing from highest to lowest priority. The sample
+  adapts the priority-holdback README's explicit-domain example to this
+  guide's bands.
+- **Queue threshold**: the per-replica queued-request budget. The shipped 1
+  (the guide default) treats any queued request as capacity demand — with
+  holdback, held backlog is exactly the signal that more capacity would lift
+  the ceilings and drain the queue. Raise it if normal-burst queuing should
+  not buy GPUs; the 300s scale-up stabilization window damps overshoot.
+- **Class filter**: the trigger reads the paying classes only
+  (`priority!="-10"`). Three traps come with it. A band's `maxRequests`
+  admission cap bounds the queue depth that band can ever show — keep the
+  threshold below the cap of any band the trigger reads. When requests are
+  shed or time out at the rate they arrive, the queue plateaus below the
+  threshold while the class still misses its SLO — the per-band 429 and
+  timeout counts are the direct signal. And the blast radius: with the
+  filter on, best-effort-only load never scales the fleet. A stricter
+  variant names one class (`priority="100"`); then only premium demand buys
+  capacity.
 
 ## Verify KEDA Metric Evaluation
 
@@ -597,6 +765,15 @@ kubectl kustomize ${OVERLAY_ROOT}/overlays/ocp/queue | envsubst '$NAMESPACE $MOD
 
 # only when SIGNAL=saturation and ENV=ocp:
 kubectl kustomize ${OVERLAY_ROOT}/overlays/ocp/saturation | envsubst '$NAMESPACE $MODEL $TARGET_DEPLOYMENT $EPP_SERVICE $INFERENCE_POOL $SCALEDOBJECT_NAME $HPA_NAME' | kubectl delete --ignore-not-found=true -f -
+
+# only when SIGNAL=queue-policy and ENV=existing:
+kubectl kustomize ${OVERLAY_ROOT}/overlays/k8s/queue-policy | envsubst '$NAMESPACE $MODEL $TARGET_DEPLOYMENT $EPP_SERVICE $INFERENCE_POOL $SCALEDOBJECT_NAME $HPA_NAME' | kubectl delete --ignore-not-found=true -f -
+
+# only when SIGNAL=queue-policy and ENV=ocp:
+kubectl kustomize ${OVERLAY_ROOT}/overlays/ocp/queue-policy | envsubst '$NAMESPACE $MODEL $TARGET_DEPLOYMENT $EPP_SERVICE $INFERENCE_POOL $SCALEDOBJECT_NAME $HPA_NAME' | kubectl delete --ignore-not-found=true -f -
+
+# only when SIGNAL=queue-policy:
+kubectl delete inferenceobjective -l llm-d.ai/guide=keda-epp -n ${NAMESPACE} --ignore-not-found=true
 ```
 <!-- guide:cleanup end -->
 
