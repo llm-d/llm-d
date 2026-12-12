@@ -66,16 +66,17 @@ spec:
         unsafeSsl: "false"
       authenticationRef:
         name: prometheus-auth
-    # Offered requests/s at the router, flow control off: admitted plus shed for
-    # lack of endpoints.
+    # Classified decode demand, flow control off: exclude HTTP 400/404 refusals.
+    # Retain capacity failures and unresolved dispatched requests.
     - type: prometheus
       name: lam
       metricType: AverageValue
       metadata:
         serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
         query: |
-          sum(rate(llm_d_epp_request_total{namespace="llm-d-pd-disaggregation",
-                                           job="pd-disaggregation-epp"}[1m]))
+          sum(rate(llm_d_epp_scaling_request_total{namespace="llm-d-pd-disaggregation",
+                                                   job="pd-disaggregation-epp",
+                                                   classification=~"retained|capacity|unknown"}[1m]))
           + (sum(rate(llm_d_epp_request_error_total{namespace="llm-d-pd-disaggregation",
                                                     job="pd-disaggregation-epp",
                                                     error_code="ServiceUnavailable"}[1m])) or vector(0))
