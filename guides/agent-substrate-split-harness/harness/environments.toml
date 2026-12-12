@@ -1,0 +1,16 @@
+# Codex execution environments, rendered into $CODEX_HOME/environments.toml.
+# Shell and file-system tool calls run in the "hands" environment: the
+# exec-server inside the Agent Substrate actor, reached through the actor-proxy
+# sidecar on loopback. include_local = false keeps Codex from running tools in
+# the harness pod itself.
+default = "hands"
+include_local = false
+
+[[environments]]
+id = "hands"
+url = "ws://127.0.0.1:8765"
+# The first connection of a task resumes its suspended actor; atenet-router
+# parks the request (up to 60 s by default) until a worker is free and the
+# exec-server answers its wakeup probe. Wait longer than that before giving up.
+connect_timeout_sec = 120
+initialize_timeout_sec = 120

@@ -1,0 +1,61 @@
+## Random-routing baseline for the agent-substrate-split-harness guide.
+## Layer on top of: recipes/router/base.values.yaml (instead of
+## agent-substrate-split-harness.values.yaml)
+##
+## Identical to agent-substrate-split-harness.values.yaml (same `session-id`
+## agent identity and Flow Control) except that the scheduling profile picks a
+## model server at random and uses no scorers. It exists only so the effect of
+## the guide's routing can be measured; see "Measure the Routing Effect" in the
+## README.
+
+router:
+  extraServicePorts:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+  epp:
+    replicas: 1
+    flags:
+      allow-experimental-plugins: true
+    pluginsConfigFile: "split-harness-plugins.yaml"
+    pluginsCustomConfig:
+      split-harness-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        featureGates:
+          - flowControl
+        plugins:
+          - type: agent-identity
+            parameters:
+              additionalSessionHeaders:
+                - session-id
+          - type: inflight-load-producer
+          - type: random-picker
+          - type: round-robin-fairness-policy
+          - type: fcfs-ordering-policy
+          - type: concurrency-detector
+            parameters:
+              maxConcurrency: 128
+              concurrencyMode: requests
+              headroom: 0.0
+        schedulingProfiles:
+          - name: default
+            plugins:
+              - pluginRef: random-picker
+        flowControl:
+          enableEviction: true
+          maxBytes: "10Gi"
+          maxRequests: "2k"
+          defaultRequestTTL: "120s"
+          saturationDetector:
+            pluginRef: concurrency-detector
+          priorityBands:
+            - priority: 0
+              maxRequests: "2k"
+              fairnessPolicyRef: round-robin-fairness-policy
+              orderingPolicyRef: fcfs-ordering-policy
+  modelServers:
+    matchLabels:
+      llm-d.ai/guide: "agent-substrate-split-harness"
+      llm-d.ai/role: "decode"

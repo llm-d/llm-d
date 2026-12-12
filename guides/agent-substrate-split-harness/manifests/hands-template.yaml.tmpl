@@ -1,0 +1,29 @@
+# ActorTemplate (protojson-shaped ateapi.ActorTemplate) for the Hands sandbox.
+# Applied with `kubectl ate create actor-template -f -`.
+#
+# The actor runs only codex-exec-server. There is no model endpoint, API key, or
+# other credential in it, and no EgressPolicy is created for it, so Agent
+# Substrate's default-deny egress blocks every outbound connection. The harness
+# reaches it inbound through atenet-router.
+metadata:
+  atespace: ${ATESPACE}
+  name: hands
+workerSelector:
+  matchLabels:
+    workload: split-harness-hands
+containers:
+  - name: exec-server
+    image: ${HANDS_IMAGE}
+    # The image's ENTRYPOINT is `codex-exec-server --listen ws://0.0.0.0:80`.
+    wakeupProbe:
+      httpGet:
+        path: /readyz
+        port: 80
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 1073741824 # 1Gi
+snapshotConfig:
+  # Memory fidelity keeps the exec-server process, its sessions, and the
+  # repository working tree across suspend and resume.
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY

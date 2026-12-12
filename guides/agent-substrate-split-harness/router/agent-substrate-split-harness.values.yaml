@@ -1,0 +1,92 @@
+# llm-d Router values for the split-harness guide.
+#
+# Same scoring stack as the agent-substrate (Hermes) guide, keyed on the
+# `session-id` header that the Codex harness sends on every Responses API
+# request (one Codex session = one bug-fix task = one Agent Substrate actor).
+# Session affinity steers each turn of a session back to the replica holding its
+# KV blocks in HBM or Host DRAM; prefix-cache and in-flight token-load scoring
+# place first turns and absorb bursts.
+router:
+  extraServicePorts:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+  epp:
+    replicas: 1
+    flags:
+      allow-experimental-plugins: true
+    pluginsConfigFile: "split-harness-plugins.yaml"
+    pluginsCustomConfig:
+      split-harness-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        featureGates:
+          - flowControl
+        plugins:
+          - type: agent-identity
+            parameters:
+              additionalSessionHeaders:
+                - session-id
+          - type: approx-prefix-cache-producer
+          - type: inflight-load-producer
+          - type: session-affinity-scorer
+            parameters:
+              strategy: session_id
+              sessionIdConfig:
+                sources:
+                  - header: session-id
+                  - attribute: agent-identity
+                evictionTtlSeconds: 900
+                evictionSweepSeconds: 30
+          - type: prefix-cache-scorer
+          - type: token-load-scorer
+          - type: active-request-scorer
+          - type: kv-cache-utilization-scorer
+          - type: round-robin-fairness-policy
+          - type: fcfs-ordering-policy
+          - type: concurrency-detector
+            parameters:
+              maxConcurrency: 128
+              concurrencyMode: requests
+              headroom: 0.0
+        schedulingProfiles:
+          - name: default
+            plugins:
+              # Every Codex session starts with the same ~5k-token prefix
+              # (instructions and tool schemas), and ~94% of each request is
+              # cached. Prefix-cache scoring alone pins every new session to
+              # the replicas that already hold that prefix, and token-load
+              # (in-flight *uncached* tokens) barely separates them, so
+              # replicas that join later get no traffic. active-request
+              # (in-flight requests per replica) spreads first turns by load;
+              # session affinity, weighted highest, keeps a session's later
+              # turns on the replica that holds its own KV blocks.
+              - pluginRef: session-affinity-scorer
+                weight: 4
+              - pluginRef: active-request-scorer
+                weight: 3
+              - pluginRef: prefix-cache-scorer
+                weight: 2
+              - pluginRef: token-load-scorer
+                weight: 1
+              - pluginRef: kv-cache-utilization-scorer
+                weight: 1
+        flowControl:
+          enableEviction: true
+          maxBytes: "10Gi"
+          maxRequests: "2k"
+          # A Codex turn can wait behind a long reasoning burst; keep queued
+          # requests well within Codex's own stream timeouts.
+          defaultRequestTTL: "120s"
+          saturationDetector:
+            pluginRef: concurrency-detector
+          priorityBands:
+            - priority: 0
+              maxRequests: "2k"
+              fairnessPolicyRef: round-robin-fairness-policy
+              orderingPolicyRef: fcfs-ordering-policy
+  modelServers:
+    matchLabels:
+      llm-d.ai/guide: "agent-substrate-split-harness"
+      llm-d.ai/role: "decode"

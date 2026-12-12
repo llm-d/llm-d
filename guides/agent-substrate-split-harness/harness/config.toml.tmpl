@@ -1,0 +1,37 @@
+# Codex harness configuration, rendered into $CODEX_HOME/config.toml.
+#
+# Codex speaks only the Responses API (wire_api = "responses"). It talks to the
+# llm-d Router over plain HTTP; every request carries the whole conversation
+# and the `session-id` header, which the router uses for session affinity.
+model = "${MODEL_NAME}"
+model_provider = "llmd"
+
+# Codex assumes a 272k context for models it does not know. Match vLLM's
+# --max-model-len so Codex compacts the conversation before the server rejects it.
+model_context_window = ${MODEL_CONTEXT_WINDOW}
+model_auto_compact_token_limit = ${MODEL_AUTO_COMPACT_TOKEN_LIMIT}
+
+# The Agent Substrate actor is the sandbox: commands run in a gVisor sandbox
+# with no credentials and no egress, so Codex's own approval and OS-sandbox
+# layers are turned off for this unattended harness.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+# vLLM's Responses API accepts `function` tools only. Turn off the Codex tools
+# that are sent as other tool types (the `namespace`-typed multi-agent tools and
+# the hosted `web_search` tool) or that need OpenAI-hosted services.
+web_search = "disabled"
+
+[features]
+goals = false
+image_generation = false
+
+[agents]
+enabled = false
+
+[model_providers.llmd]
+name = "llm-d"
+base_url = "${LLMD_BASE_URL}"
+wire_api = "responses"
+# Stateless HTTP: no previous_response_id, so no agentic-api state store is needed.
+supports_websockets = false
