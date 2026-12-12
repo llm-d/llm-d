@@ -1,0 +1,94 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Wires the routing sidecar's InferencePool SSRF allowlist on a DisaggregatedSet
+# decode role:
+#   - Mounts a projected service account token in routing-proxy only, keeping
+#     automountServiceAccountToken: false for the model server container.
+#   - Exposes POD_NAMESPACE on routing-proxy so args can pass
+#     --inference-pool=$(POD_NAMESPACE)/<pool>.
+#   - Creates a Role and RoleBinding granting list/watch on inferencepools and
+#     pods to the decode role's ServiceAccount.
+#
+# Each base or overlay still passes --enable-ssrf-protection=true and
+# --inference-pool=$(POD_NAMESPACE)/<pool> in routing-proxy args: strategic
+# merge patches replace the entire args list instead of appending, and child
+# overlays that override args (such as cks-mooncake) run after base components.
+components:
+  - ../disaggregatedset-schema
+
+resources:
+  - rbac.yaml
+
+patches:
+  - target:
+      kind: DisaggregatedSet
+    patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: any
+      spec:
+        roles:
+          - name: decode
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    initContainers:
+                      - name: routing-proxy
+                        env:
+                          - name: POD_NAMESPACE
+                            valueFrom:
+                              fieldRef:
+                                fieldPath: metadata.namespace
+                        volumeMounts:
+                          # Only the sidecar gets a service account token; the pod keeps
+                          # automountServiceAccountToken off for the model server.
+                          - name: sidecar-sa-token
+                            mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                            readOnly: true
+                    volumes:
+                      - name: sidecar-sa-token
+                        projected:
+                          sources:
+                            - serviceAccountToken:
+                                path: token
+                                expirationSeconds: 3600
+                            - configMap:
+                                name: kube-root-ca.crt
+                                items:
+                                  - key: ca.crt
+                                    path: ca.crt
+                            - downwardAPI:
+                                items:
+                                  - path: namespace
+                                    fieldRef:
+                                      fieldPath: metadata.namespace
+
+replacements:
+  - source:
+      kind: DisaggregatedSet
+      fieldPath: spec.roles.[name=decode].spec.leaderWorkerTemplate.workerTemplate.spec.serviceAccountName
+    targets:
+      - select:
+          kind: RoleBinding
+          name: REPLACE-sidecar-allowlist
+        fieldPaths:
+          - subjects.[kind=ServiceAccount].name
+      - select:
+          kind: Role
+          name: REPLACE-sidecar-allowlist
+        fieldPaths:
+          - metadata.name
+        options:
+          delimiter: "-"
+          index: 0
+      - select:
+          kind: RoleBinding
+          name: REPLACE-sidecar-allowlist
+        fieldPaths:
+          - metadata.name
+          - roleRef.name
+        options:
+          delimiter: "-"
+          index: 0
