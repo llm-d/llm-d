@@ -32,6 +32,8 @@ spec:
                 --device=xpu \
                 --dtype=float16 \
                 --tensor-parallel-size=1 \
+                --tool-call-parser=qwen \
+                --reasoning-parser=qwen3 \
                 --enable-metrics \
                 --page-size=64 \
                 --kv-events-config '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@Qwen/Qwen3-0.6B"}'

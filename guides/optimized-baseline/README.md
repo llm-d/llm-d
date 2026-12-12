@@ -48,6 +48,7 @@ This guide includes configurations for the following accelerator and model serve
 | Google TPU v7 (dynamic slicing) | `tpu/v7-dynamic-slice` | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | 🟡 community | — | — | — | GKE dynamic slicing + Kueue · one sub-slice per replica (`TPU_SLICE_TOPOLOGY`: `2x2x1`, `2x2x2`); see [below](#2-deploy-the-model-server) |
 | Rebellions NPU | `npu` | `openai/gpt-oss-120b` | 🟡 community | — | — | — | RBLN-CR series · 2 replicas × 1 NPU via DRA |
 | CPU | `cpu` | `Qwen/Qwen3-1.7B` | 🟡 community | 🟡 community | — | — | x86 with AMX or AVX512-BF16 (Sapphire Rapids+, GCP C3, AMD Zen 4+) · 2 replicas × 64 cores / 64 GiB (CPUs without AMX/AVX512-BF16, e.g. Cascade/Ice Lake, need `--dtype=float32` for the bf16 model) · SGLang serves the gated `meta-llama/Llama-3.2-3B-Instruct` and needs AMX |
+| Simulator (CPU-only) | `sim` | `Qwen/Qwen3-32B` | 🟡 community | — | — | — | `llm-d-inference-sim` · H100 TP=2 latency profile · 2 replicas × 100m CPU / 128 MiB · no GPU or HF token required |
 | Iluvatar GPU | `iluvatar` | `deepseek-ai/DeepSeek-V4-Flash` | 🟡 community | — | — | — | BI-V150 (dual-die) · 1 replica × 4 GPUs |
 | MetaX GPU | `metax` | `deepseek-ai/DeepSeek-R1-Distill-Llama-70B` | 🟡 community | — | — | — | 2 replicas × TP=8 (16 GPUs) |
 | Biren GPU | `biren` | `Qwen/Qwen3-32B` | 🟡 community | — | — | — | BR166M · 2 replicas × TP=8 (16 GPUs) |
@@ -71,11 +72,18 @@ The MThreads **SGLang** overlay colocates prefill and decode for
 `DeepSeek-V4-Flash-0731-FP8-mt` (`--tp 8 --ep 8`) on one 8-GPU node. See
 the [MThreads SGLang overlay](./modelserver/mthreads/sglang/).
 
+The MetaX overlay serves `deepseek-ai/DeepSeek-R1-Distill-Llama-70B` with vLLM on C500X. Register and download the image as described in [MetaX C500X](../../docs/getting-started/accelerators.md#metax-c500x) before deploying. Set `ACCELERATOR_TYPE=metax` and `MODEL_SERVER=vllm`.
+
 The Enflame overlay serves `Qwen/Qwen3-32B` with vLLM. Cards are claimed through
 DRA (`gcu.gcu-dra.enflame.com`). It is recommended to use with HAMi-DRA. Set
-`ACCELERATOR_TYPE=enflame`, `MODEL_SERVER=vllm`, and `MODEL=Qwen/Qwen3-32B`. The
-image is TopsRider 3.8.107 (`vllm` 0.20.2), running float16 in eager mode, and the
-host `enflame` driver must be the matching 1.9.2401 build.
+`ACCELERATOR_TYPE=enflame`, `MODEL_SERVER=vllm`, and `MODEL=Qwen/Qwen3-32B`.
+Download the image as described in [Enflame S60](../../docs/getting-started/accelerators.md#enflame-s60)
+before deploying. It runs float16 in eager mode, and the host `enflame` driver
+must be the matching 1.9.2401 build.
+
+The Biren overlay serves `Qwen/Qwen3-32B` with vLLM on BR166M. Download the image as described in [Biren 166M](../../docs/getting-started/accelerators.md#biren-166m) before deploying. Set `ACCELERATOR_TYPE=biren` and `MODEL_SERVER=vllm`.
+
+The Hygon overlay serves `Qwen3-32B` with SGLang on BW1000. Download the image as described in [Hygon BW1000 HCU](../../docs/getting-started/accelerators.md#hygon-bw1000-hcu). Set `ACCELERATOR_TYPE=hygon` and `MODEL_SERVER=sglang`.
 
 ## Prerequisites
 
@@ -123,7 +131,7 @@ export GUIDE_NAME=optimized-baseline
 export NAMESPACE=llm-d-optimized-baseline
 export MONITORING=false # options: false, true
 export MONITORING_VALUES=
-export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, npu, cpu, iluvatar, metax, biren, enflame, mthreads, hygon
+export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, npu, cpu, sim, iluvatar, metax, biren, enflame, mthreads, hygon
 export MODEL_SERVER=vllm # options: vllm, sglang, trtllm, atom
 export INFRA_PROVIDER=base # options: base, gke, amd-ci
 export TPU_SLICE_TOPOLOGY=2x2x1 # options: 2x2x1, 2x2x2
@@ -152,6 +160,10 @@ kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -
 **Create the `llm-d-hf-token` secret** in your target namespace with the key [`HF_TOKEN`](../../helpers/hf-token.md) matching a valid HuggingFace token to pull models:
 
 <!-- guide:prerequisites.secrets start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,amd,xpu,tpu/v5p,tpu/v6,tpu/v7,tpu/v7-dynamic-slice,npu,cpu,iluvatar,metax,biren,enflame,mthreads,hygon">
+<summary><b>NVIDIA GPU / AMD GPU / Intel XPU / Google TPU v5p / Google TPU v6e / Google TPU v7 / Google TPU v7 (dynamic slicing) / Rebellions NPU / CPU / Iluvatar GPU / MetaX GPU / Biren GPU / Enflame GCU / Moore Threads GPU / Hygon HCU</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl create secret generic llm-d-hf-token \
@@ -160,6 +172,9 @@ kubectl create secret generic llm-d-hf-token \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.secrets end -->
 
 ## Installation Instructions
@@ -247,6 +262,16 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[1] end -->
+
+**(Simulator only) Layer the lightweight simulator router values**, which size EPP and Envoy for Kind clusters and standard CI runners:
+
+<!-- guide:deploy.accelerator_values[2] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.accelerator_values[2] end -->
 
 **Deploy the router** in **one** of two modes: Standalone Mode (the default, used by every other guide) or Gateway Mode, which fronts the `InferencePool` with a Kubernetes Gateway–managed proxy. The Verification section below has matching steps for each mode:
 
@@ -606,6 +631,7 @@ kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/docs/infrastructure/providers/gke
 ```bash
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
+# only when MONITORING=true:
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
 ```
 <!-- llm-d-cicd:skip start -->

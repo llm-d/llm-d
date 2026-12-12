@@ -53,6 +53,8 @@ This directory contains Kustomize Components that define the **default container
 ├── routing-sidecar
 │   ├── nightly
 │   └── release
+├── sim-vllm
+│   └── release
 ├── torch-tpu-vllm
 │   ├── nightly
 │   └── release
