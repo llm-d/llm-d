@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# CONNECTOR=native, cluster-agnostic: 1P1D (TP=8, DCP=8 per engine, MoRI-IO WRITE) with vLLM's native
+# CPU KV offloading (OffloadingConnector) on prefill; no privileged container. The recommended
+# deployment with the AMD MORI UMBP pool is ../../umbp/base. Needs two MI355X nodes (amdgpu >= 7.2.3)
+# with RDMA-capable NICs reachable by MoRI-IO; see ../amd-ci for a worked cluster overlay.
+resources:
+  - ../../common
+components:
+  - ../../components/offloading-cpu

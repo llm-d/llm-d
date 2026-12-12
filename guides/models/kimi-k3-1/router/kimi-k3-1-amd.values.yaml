@@ -33,7 +33,8 @@ router:
         # spans 8 of them, so prefix hits and offload chunks are 9,216 tokens:
         #   GPU: 2,015 blocks (GPU_MEMORY_UTILIZATION=0.85: 18,575,992 tokens)
         #   CPU: 9,299 blocks (KV_OFFLOAD_CPU_BYTES=1.5e12: cpu_num_chunks in
-        #        vllm:kv_offload_config_info, one block per chunk; about 6.2 per GB)
+        #        vllm:kv_offload_config_info, one block per chunk; about 6.2 per GB).
+        #        The UMBP pool (CONNECTOR=umbp) holds about the same number at 1.5 TB.
         # Recompute if you change either, or the TP/DCP size; without offloading use 2015.
         # With one prefill engine the index changes no routing decision; it matters with
         # several. maxPrefixTokensToMatch follows MAX_MODEL_LEN.

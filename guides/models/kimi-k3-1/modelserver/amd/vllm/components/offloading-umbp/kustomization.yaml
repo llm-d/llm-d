@@ -1,0 +1,179 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# AMD MORI UMBP as the prefill's host-memory KV tier, standalone mode: the KV connector becomes
+# MultiConnector[UMBPStoreConnector (standalone), MoRIIOConnector (WRITE-mode producer)] and a
+# privileged `umbp-pool` sidecar runs `umbp_standalone_server` with the DRAM pool. The engine
+# attaches over the Unix socket on the shared /run/umbp volume and exports its KV buffers to the
+# server through HIP IPC; the server runs the HBM <-> DRAM copies and keeps the pool across engine
+# restarts. The sidecar must see every GPU the engine uses with the same HIP ordinals: the device
+# plugin cannot share one GPU allocation between two containers, so it runs privileged (all
+# /dev/dri nodes; the prefill pod owns all 8 GPUs of its node, so no narrowing is needed). For a
+# cluster that does not allow privileged pods, ../offloading-cpu (CONNECTOR=native) runs vLLM's
+# own OffloadingConnector inside the engine.
+#
+# Pool memory is anonymous memory of the sidecar process (UMBP_DRAM_CAPACITY bytes, transparent
+# 2 MiB pages via UMBP_HOST_USE_THP, prefaulted at start), counted against the sidecar's limit.
+# The engine container keeps its 1700Gi limit for the checkpoint prefetch (page cache, reclaimable)
+# but requests only 300Gi, so the two containers' requests (1820Gi) fit a prefill node sized for the
+# native path. Watermarks 0.99/0.97 give the same usable capacity as the native pool's LRU (server
+# default 0.95/0.90).
+#
+# Startup order: the pool is built after the engine has loaded its weights. The pinned pool and the
+# page-cached checkpoint (1.5 TB + 1.56 TB) do not fit in a node's RAM together, so a pool pinned
+# first would force a cold checkpoint read from network storage on every start. The sidecar waits
+# for the engine's UMBP_WEIGHTS_MARKER (UMBP_WAIT_FOR_WEIGHTS_S, 0 = do not wait), then frees only
+# what the pool lacks: it compacts memory and reclaims page cache through the root cgroup's
+# memory.reclaim until /proc/buddyinfo shows pool + margin free in blocks of 2 MiB or more on every
+# NUMA node (free bytes alone are fragmented by the remaining cache, and the prefault interleaves
+# the pool over the nodes, so the node with the least large blocks sets its pace). The margin covers
+# what the engine still allocates after its weights are loaded (profiling run, KV transfer
+# registration). A privileged container sees the host cgroup tree when the pod runs in the host
+# cgroup namespace; otherwise it falls back to dropping all clean cache. The rest of the checkpoint
+# stays cached for the next start. Without this, every 2 MiB fault of the prefault reclaims and
+# compacts synchronously in the server's single prefault thread (THP `defrag=madvise`) and a 1.5 TB
+# pool takes over an hour instead of about a minute. The native OffloadingConnector is not affected
+# (4 KiB pinned pages, allocated after the weights load). Reclaim and compaction are node-wide and
+# compaction moves host pages that are registered with a GPU, which stalls that process's GPU queues
+# until the driver has re-validated them; the prefill pod owns all GPUs of its node, so only its own
+# engine (then in its profiling run) is affected. UMBP_RECLAIM_PAGE_CACHE=0 skips it.
+#
+# The server exposes Prometheus metrics on :9092 (mori_umbp_backend_bytes_total{op=commit|resolve|evict},
+# mori_umbp_client_capacity_*); the engine's connector counters are vllm:umbp_transfer_* on :8000.
+patches:
+  - target:
+      kind: DisaggregatedSet
+    patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: any
+      spec:
+        roles:
+          - name: prefill
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    containers:
+                      - name: modelserver
+                        env:
+                          - name: OFFLOADING_MODE
+                            value: "umbp"
+                          # Informational here: the sidecar's UMBP_DRAM_CAPACITY sizes the pool.
+                          - name: KV_OFFLOAD_CPU_BYTES
+                            value: "1500000000000"
+                          - name: MORI_UMBP_LOG_LEVEL
+                            value: "info"
+                        resources:
+                          requests:
+                            memory: 300Gi
+                        volumeMounts:
+                          - mountPath: /run/umbp
+                            name: umbp-run
+                      - name: umbp-pool
+                        # Same image as the engine (MORI and its UMBP server ship in it). The `images:`
+                        # override in ../../common reaches the engine container only: keep this digest
+                        # equal to it.
+                        image: docker.io/vllm/vllm-openai-rocm@sha256:b600bb42f82e3ce0102eb10a8deb80d83b7f4f300da19e65271b828e1925b6d2
+                        command: ["/bin/bash", "-c"]
+                        args:
+                          - |
+                            set -euo pipefail
+                            echo "UMBP pool: capacity ${UMBP_DRAM_CAPACITY} B, watermarks ${UMBP_DRAM_HIGH_WM}/${UMBP_DRAM_LOW_WM}, THP ${UMBP_HOST_USE_THP}"
+                            rocm-smi --showuniqueid 2>/dev/null | grep -i "unique id" || true
+                            meminfo() { awk '/^(MemFree|Cached):/ {printf "%s %.0f GB ", $1, $2 / 1e6}' /proc/meminfo; }
+                            t=0
+                            while [ ! -e "${UMBP_WEIGHTS_MARKER}" ] && [ "${t}" -lt "${UMBP_WAIT_FOR_WEIGHTS_S}" ]; do
+                              [ $((t % 60)) -eq 0 ] && echo "waiting for the engine's weights (${UMBP_WEIGHTS_MARKER}), ${t}s"
+                              sleep 5; t=$((t + 5))
+                            done
+                            [ -e "${UMBP_WEIGHTS_MARKER}" ] && echo "engine weights loaded after ${t}s" || echo "building the pool without the weights marker after ${t}s"
+                            # Free memory in blocks of 2 MiB or more (buddy orders >= 9): what the THP prefault can use.
+                            # The pool is interleaved over the NUMA nodes, so count the node with the least of it times
+                            # the number of nodes; the per-node figures go to the log.
+                            hugefree() {
+                              awk '{ n = $2; sub(",", "", n); for (k = 9; k + 5 <= NF; k++) s[n] += $(k + 5) * 2 ^ k }
+                                   END { m = -1; c = 0; for (n in s) { c++; if (m < 0 || s[n] < m) m = s[n] }; printf "%.0f\n", m * c * 4096 }' /proc/buddyinfo
+                            }
+                            hugefree_nodes() {
+                              awk '{ n = $2; sub(",", "", n); for (k = 9; k + 5 <= NF; k++) s[n] += $(k + 5) * 2 ^ k }
+                                   END { for (n in s) printf "node%s=%.0fGB ", n, s[n] * 4096 / 1e9 }' /proc/buddyinfo
+                            }
+                            if [ "${UMBP_RECLAIM_PAGE_CACHE}" = "1" ]; then
+                              target=$((UMBP_DRAM_CAPACITY + UMBP_RECLAIM_MARGIN_BYTES))
+                              # Free bytes are not enough: the remaining cache pages fragment them. Compact, count the
+                              # 2 MiB blocks, reclaim the deficit, repeat.
+                              for round in 1 2 3 4 5 6 7 8; do
+                                echo 1 > /proc/sys/vm/compact_memory || true
+                                hf=$(hugefree)
+                                echo "page cache reclaim ${round}: $((hf / 1000000000)) GB usable in 2 MiB blocks ($(hugefree_nodes)), target $((target / 1000000000)) GB; $(meminfo)"
+                                [ "${hf}" -ge "${target}" ] && break
+                                sync
+                                echo $((target - hf)) > /sys/fs/cgroup/memory.reclaim 2>/dev/null || true
+                              done
+                              if [ "$(hugefree)" -lt "${target}" ]; then
+                                echo "memory.reclaim left too few 2 MiB blocks; dropping all clean page cache"
+                                sync
+                                echo 1 > /proc/sys/vm/drop_caches || echo "drop_caches failed (/proc/sys read-only?); the pool prefault may be slow"
+                                echo 1 > /proc/sys/vm/compact_memory || true
+                              fi
+                              echo "page cache reclaim: done, $(( $(hugefree) / 1000000000 )) GB usable in 2 MiB blocks ($(hugefree_nodes)); $(meminfo)"
+                            fi
+                            exec umbp_standalone_server unix:///run/umbp/pool.sock
+                        env:
+                          - name: UMBP_DRAM_CAPACITY
+                            value: "1500000000000"
+                          - name: UMBP_DRAM_HIGH_WM
+                            value: "0.99"
+                          - name: UMBP_DRAM_LOW_WM
+                            value: "0.97"
+                          # DRAM only: the server enables a 32 GiB SSD tier by default.
+                          - name: UMBP_SSD_ENABLED
+                            value: "0"
+                          # Transparent 2 MiB pages (THP `madvise` on the nodes is enough); hugetlbfs needs a
+                          # reservation most nodes do not have.
+                          - name: UMBP_HOST_USE_THP
+                            value: "1"
+                          - name: UMBP_DRAM_USE_HUGEPAGES
+                            value: "0"
+                          # Startup order and page-cache reclaim (see above). The marker path matches the engine's.
+                          - name: UMBP_WEIGHTS_MARKER
+                            value: "/run/umbp/weights-loaded"
+                          - name: UMBP_WAIT_FOR_WEIGHTS_S
+                            value: "3600"
+                          - name: UMBP_RECLAIM_PAGE_CACHE
+                            value: "1"
+                          # Large-block free RAM kept above the pool size when reclaiming (192 GiB): the engine
+                          # allocates about 70 GiB more host memory after its weights are loaded, and the
+                          # per-NUMA-node balance is never exact.
+                          - name: UMBP_RECLAIM_MARGIN_BYTES
+                            value: "206158430208"
+                          - name: UMBP_STANDALONE_METRICS_PORT
+                            value: "9092"
+                          - name: MORI_UMBP_LOG_LEVEL
+                            value: "info"
+                        ports:
+                          - containerPort: 9092
+                            name: umbp-metrics
+                            protocol: TCP
+                        securityContext:
+                          privileged: true
+                        resources:
+                          limits:
+                            cpu: "32"
+                            memory: 1520Gi
+                          requests:
+                            cpu: "16"
+                            memory: 1520Gi
+                        volumeMounts:
+                          - mountPath: /run/umbp
+                            name: umbp-run
+                          - mountPath: /dev/shm
+                            name: umbp-shm
+                    volumes:
+                      - name: umbp-run
+                        emptyDir: {}
+                      - name: umbp-shm
+                        emptyDir:
+                          medium: Memory
+                          sizeLimit: 32Gi

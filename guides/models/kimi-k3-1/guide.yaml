@@ -34,8 +34,8 @@ support:
         2 nodes / 16 GPUs: 1P (TP=8, DCP=8) + 1D (TP=8, DCP=8), one `DisaggregatedSet` ·
         MoRI-IO KV transfer (WRITE mode, serial dispatch) over RDMA ·
         fp8 KV with an MXFP4 indexer cache, fp32 KDA state, 1M context (18.6M tokens on prefill, 30.9M on decode) ·
-        needs amdgpu >= 7.2.3 · native CPU KV offloading on prefill (1.5 TB pinned host-memory pool) ·
-        `INFRA_PROVIDER`: `base`, `amd-ci`
+        needs amdgpu >= 7.2.3 · 1.5 TB host-memory KV pool on prefill: `CONNECTOR=umbp` (AMD MORI UMBP standalone server sidecar, default)
+        or `native` (vLLM `OffloadingConnector`) · `INFRA_PROVIDER`: `base`, `amd-ci`
       model: moonshotai/Kimi-K3.1-Pro
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -56,9 +56,13 @@ env:
 
     ACCELERATOR_TYPE: {default: gpu, values: [gpu, tpu, amd]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang]}
-    # amd only: the overlay is modelserver/amd/vllm/<INFRA_PROVIDER>/. base: cluster-agnostic; amd-ci: the llm-d
+    # amd only: the overlay is modelserver/amd/vllm/<CONNECTOR>/<INFRA_PROVIDER>/. base: cluster-agnostic; amd-ci: the llm-d
     # AMD CI cluster (8 Pollara AI NICs per node via amd-host-device-nad, weights on a pre-filled PVC).
     INFRA_PROVIDER: {default: base, values: [base, amd-ci]}
+    # amd only: the host-memory KV pool of the prefill engine. umbp: the AMD MORI UMBP pool server in a privileged
+    # umbp-pool sidecar (modelserver/amd/vllm/components/offloading-umbp); native: vLLM's OffloadingConnector inside
+    # the engine, no extra privileges (components/offloading-cpu).
+    CONNECTOR: {default: umbp, values: [umbp, native], comment: "amd only: umbp = AMD MORI UMBP pool server sidecar (privileged), native = vLLM OffloadingConnector"}
 
     MODEL: {default: "moonshotai/Kimi-K3.1-Pro", comment: "the served model name"}
     # GCS bucket holding the moonshotai/ copy that hydrates the model volume.
@@ -211,7 +215,7 @@ deploy:
     - when: {ACCELERATOR_TYPE: [amd]}
       run: |
         kubectl apply -n ${NAMESPACE} \
-          -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+          -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${CONNECTOR}/${INFRA_PROVIDER}/
 
   monitoring:
     - when: {MONITORING: ["true"]}
@@ -260,13 +264,49 @@ verify:
                   -H "Content-Type: application/json" \
                   -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P} Question: what is llm-d?\", \"max_tokens\": 16}"
               done'
+    offload_metrics:
+      - when: {ACCELERATOR_TYPE: [amd]}
+        run: |
+          # Offload counters of the prefill engine, read through the Kubernetes API
+          # server proxy: bytes stored to and loaded from the host-memory pool and the
+          # prompt tokens served from each cache tier (pool hits are source="host" with
+          # CONNECTOR=native and source="external_unspecified" with CONNECTOR=umbp).
+          # With CONNECTOR=umbp the pool server's counters on :9092 follow; its commit
+          # bytes are the real writes (the connector's store bytes also count blocks the
+          # pool already held).
+          POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill -o jsonpath='{.items[0].metadata.name}')
+          echo "== ${POD}"
+          kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:8000/proxy/metrics" \
+            | grep -E '^vllm:(kv_offload_(store|load)_bytes_total|umbp_transfer_bytes_total|prompt_tokens_cached_by_source_total)' || true
+          if [ "${CONNECTOR}" = umbp ]; then
+            echo "== ${POD} (umbp-pool)"
+            kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:9092/proxy/metrics" \
+              | grep -E '^mori_umbp_(backend_bytes_total|client_capacity_(total|used)_bytes)' || true
+          fi
+    offload_gate:
+      - when: {ACCELERATOR_TYPE: [amd]}
+        run: |
+          # Gate: every block the prefill computes is written to the pool, so after the
+          # requests above the bytes stored must be above zero (CONNECTOR=umbp: the
+          # pool server's commits; native: the connector's store counter).
+          POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill -o jsonpath='{.items[0].metadata.name}')
+          if [ "${CONNECTOR}" = umbp ]; then
+            STORED=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:9092/proxy/metrics" \
+              | awk '/^mori_umbp_backend_bytes_total\{[^}]*op="commit"/ {s += $NF} END {print s + 0}')
+          else
+            STORED=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:8000/proxy/metrics" \
+              | awk '/^vllm:kv_offload_store_bytes_total/ {s += $NF} END {print s + 0}')
+          fi
+          echo "bytes written to the host-memory pool (CONNECTOR=${CONNECTOR}): ${STORED}"
+          awk -v s="${STORED}" 'BEGIN {exit !(s > 0)}' \
+            || { echo "no KV-cache blocks were written to the pool: the ${CONNECTOR} connector is not active" >&2; false; }
 
 cleanup:
   modelserver:
     - when: {ACCELERATOR_TYPE: [gpu, tpu]}
       run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/
     - when: {ACCELERATOR_TYPE: [amd]}
-      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${CONNECTOR}/${INFRA_PROVIDER}/
   rest:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
     - when: {MONITORING: ["true"]}
