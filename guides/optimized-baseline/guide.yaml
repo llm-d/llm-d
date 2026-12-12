@@ -78,6 +78,14 @@ support:
         - {name: base, label: "Kubernetes (base)"}
         - {name: gke, label: "GKE"}
       engines: {vllm: community, sglang: community}
+    sim:
+      label: Simulator (CPU-only)
+      notes: "`llm-d-inference-sim` · H100 TP=2 latency profile · 2 replicas × 100m CPU / 128 MiB · no GPU or HF token required"
+      model: Qwen/Qwen3-32B
+      providers:
+        - {name: base, label: "Kubernetes (base)"}
+        - {name: gke, label: "GKE"}
+      engines: {vllm: community}
     iluvatar:
       label: Iluvatar GPU
       notes: "BI-V150 (dual-die) · 1 replica × 4 GPUs"
@@ -131,7 +139,7 @@ env:
     MONITORING: {default: "false", values: ["false", "true"]}
     MONITORING_VALUES: {default: ""}
 
-    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, iluvatar, metax, biren, enflame, mthreads, hygon]}
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, sim, iluvatar, metax, biren, enflame, mthreads, hygon]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang, trtllm, atom]}
     # gke: GKE overlays (ACCELERATOR_TYPE=gpu, tpu/*, cpu); amd-ci: AMD CI overlay (ACCELERATOR_TYPE=amd)
     INFRA_PROVIDER: {default: base, values: [base, gke, amd-ci]}
@@ -155,7 +163,8 @@ prerequisites:
   namespace:
     - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
   secrets:
-    - skip_in: [ci]
+    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, iluvatar, metax, biren, enflame, mthreads, hygon]}
+      skip_in: [ci]
       run: |
         kubectl create secret generic llm-d-hf-token \
           --from-literal="HF_TOKEN=${HF_TOKEN}" \
@@ -201,6 +210,11 @@ deploy:
     - when: {ACCELERATOR_TYPE: ["tpu/v7"], MODEL_SERVER: [vllm]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.values.yaml"
+    # Simulator runs with lightweight EPP and Envoy resource requests suitable for Kind
+    # clusters and standard CI runners.
+    - when: {ACCELERATOR_TYPE: [sim]}
+      skip_in: [ci]
+      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/sim.values.yaml"
 
   standalone:
     - run: |
@@ -295,6 +309,7 @@ cleanup:
           kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/docs/infrastructure/providers/gke/dynamic-slicing/kueue-localqueue.yaml --ignore-not-found=true
   rest:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
-    - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+    - when: {MONITORING: ["true"]}
+      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
     - skip_in: [ci]
       run: kubectl delete namespace ${NAMESPACE}

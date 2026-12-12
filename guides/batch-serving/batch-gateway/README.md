@@ -1,6 +1,16 @@
 # Batch Gateway
 
-[Batch Gateway](https://github.com/llm-d/llm-d-batch-gateway) provides an OpenAI-compatible Batch API for submitting, tracking, and managing large-scale batch inference jobs. The Batch Processor sends requests to an inference gateway over HTTP by default. It can optionally dispatch through [llm-d-async](https://github.com/llm-d/llm-d-async) for queue-based processing.
+[Batch Gateway](https://github.com/llm-d/llm-d-batch-gateway) provides an OpenAI-compatible Batch API for submitting, tracking, and managing large-scale batch inference jobs. In this guide the Batch Processor queues every inference request on [llm-d-async](https://github.com/llm-d/llm-d-async), which dispatches it to the llm-d Router.
+
+```text
+Tier: 3 (Validated)
+Reference environment: GKE, llm-d-inference-sim serving Qwen/Qwen3-32B
+(ACCELERATOR_TYPE=sim), Batch Gateway 1.1.0, llm-d-async v1.1.0, with the demo
+PostgreSQL, Redis and S3 services from this guide.
+Gaps to Tier 4: no benchmark workload has been run against this guide.
+```
+
+See [Guides: Definition and Policy](../../GUIDES-POLICY.md) for what the tiers mean.
 
 ## Overview
 
@@ -9,7 +19,7 @@
 - You have **offline inference workloads** (such as evaluations, embeddings, dataset processing) that don't need real-time responses.
 - You want to **utilize idle accelerator capacity** for batch work while protecting interactive traffic from interference.
 - Your clients expect an **OpenAI-compatible Batch API** (`/v1/batches`, `/v1/files`) for job submission, tracking and management.
-- You need **multi-tenant isolation** — each tenant's jobs, files, and results are separated.
+- You need **multi-tenant isolation**: each tenant's jobs, files, and results are separated.
 
 For queue-based dispatch of individual requests through llm-d-async, see the [Asynchronous Processing](../asynchronous-processing/README.md) guide. For components, data flow, and the processing pipeline, see the [Batch Gateway Architecture](../../../docs/architecture/batch/batch-gateway.md).
 
@@ -17,130 +27,186 @@ For queue-based dispatch of individual requests through llm-d-async, see the [As
 
 - **Process large-scale batch jobs**: Accept up to 50,000 JSONL request lines per input file by default. Set `apiserver.config.fileAPI.maxLineCount` to change the limit.
 - **Provide an OpenAI-compatible Batch API**: Full schema parity with OpenAI's `/v1/batches` and `/v1/files` endpoints.
-- **Optimize resource utilization**: Built-in AIMD concurrency control adjusts dispatch to backend responses. For metrics-driven dispatch gates, use the optional llm-d-async integration.
+- **Gate batch traffic on serving load**: llm-d-async holds queued requests behind its [dispatch gates](https://github.com/llm-d/llm-d-async/blob/main/docs/dispatch-gates.md), so batch work uses capacity that interactive traffic leaves idle.
 - **Multi-tenant isolation**: Jobs, files, and results are scoped to a tenant identified by a trusted request header.
 
-### Components
+## What You Get
 
-1. **API Server** — REST API server for batch job submission, management, tracking, and file management.
-2. **Batch Processor** — Pulls jobs from a priority queue, builds per-model execution plans, dispatches inference requests to the llm-d Router, and writes results to output files.
-3. **Garbage Collector** — Cleans up expired jobs and files.
+```text
+client -> Batch Gateway API server -> PostgreSQL (jobs, files, job queue)
+                                   -> S3 (input and output files)
+          Batch Processor -> Redis request queue -> llm-d-async -> llm-d Router -> model server
+          Batch Processor <- Redis result queue  <- llm-d-async
+```
 
-### Storage Layer
+| Component | Deployed from | Role |
+| --------- | ------------- | ---- |
+| Model server | [optimized-baseline](../../optimized-baseline/README.md) overlay | Serves `Qwen/Qwen3-32B` on GPUs, or `llm-d-inference-sim` with `ACCELERATOR_TYPE=sim` |
+| llm-d Router | `llm-d-router-standalone` chart | Schedules each request onto a model server |
+| llm-d-async | `llm-d-async` chart | Reads the request queue, dispatches to the router, writes results back |
+| Batch Gateway | `batch-gateway` chart | API server, Batch Processor and garbage collector |
+| PostgreSQL, Redis, S3 | [`manifests/demo-services`](./manifests/demo-services) | Job metadata, async queues and file storage |
 
-PostgreSQL stores job and file metadata, the job priority queue, events, and status. Select file storage separately; async inference queues are used only when `dispatchMode=async`:
-
-| Function | Available backends |
-| -------- | ------------------ |
-| Job and file metadata, job priority queue, events, status | PostgreSQL |
-| Input and output files | Shared filesystem (RWX PVC), S3-compatible storage, GCS |
-| Async inference request queue (`dispatchMode=async`) | Redis/Valkey sorted set by default, or experimental PostgreSQL SQL transport |
-| Async inference result queue (`dispatchMode=async`) | Redis/Valkey list by default, or experimental PostgreSQL SQL transport |
+The demo services are single replicas without persistence. They make the guide run on any cluster, and they are not for production: see [Production storage](#production-storage).
 
 ## Prerequisites
 
-Before installing Batch Gateway, ensure you have:
+1. **Kubernetes and Helm**: A cluster that meets the requirements of the [optimized baseline](../../optimized-baseline/README.md) for your accelerator, and Helm 3.0 or later. `ACCELERATOR_TYPE=sim` needs no accelerator.
+2. **Client tools**: `kubectl`, `curl` and `jq`.
 
-1. **Kubernetes and Helm**: A cluster that meets the requirements of the llm-d inference stack you deploy, and Helm 3.0 or later.
-2. **llm-d Inference Stack**: An existing [optimized baseline](../../optimized-baseline/README.md) or another llm-d Router deployment.
-3. **PostgreSQL 12 or later**: Required for job and file metadata, the job priority queue, events, and status. The Batch Gateway chart does not install PostgreSQL.
-4. **File storage**: Use a shared `ReadWriteMany` PVC, S3-compatible storage, or GCS. See the component's [GCS storage guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/gcs-storage.md) for native GCS setup.
-5. **Optional async queue**: Redis 6 or Valkey 8 is needed for the default `redis-sortedset` transport. The experimental SQL transport uses PostgreSQL and requires Batch Gateway v1.1.0 plus llm-d-async v1.1.0 or later.
+### Get the guide
+
+<!-- guide:prerequisites.clone start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+export BRANCH=main
+git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:prerequisites.clone end -->
+
+### Set the environment
+
+<!-- guide:env.static start -->
+```bash
+export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
+export BG=${REPO_ROOT}/guides/batch-serving/batch-gateway
+export NAMESPACE=llm-d-batch-gateway
+export BATCH_GATEWAY_VERSION=1.1.0 # llm-d-batch-gateway chart release
+export ASYNC_VERSION=v1.1.0 # llm-d-async chart release
+export ACCELERATOR_TYPE=gpu # options: gpu, sim; optimized-baseline model server overlay; sim needs no GPU or HF token
+export INFRA_PROVIDER=base # options: base, gke; model server overlay variant
+export ACCELERATOR_VALUES=
+export MODEL=Qwen/Qwen3-32B # served model name (goes in each request's body.model)
+```
+<!-- llm-d-cicd:skip start -->
+```bash
+export HF_TOKEN=HF_TOKEN_PLACEHOLDER
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:env.static end -->
+
+<!-- guide:env.source start -->
+```bash
+source ${REPO_ROOT}/guides/env.sh
+```
+<!-- guide:env.source end -->
+
+### Create the namespace
+
+<!-- guide:prerequisites.namespace start -->
+```bash
+kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+```
+<!-- guide:prerequisites.namespace end -->
+
+### Install the InferencePool CRDs
+
+<!-- guide:prerequisites.crds start -->
+```bash
+# GAIE_URL is automatically calculated from GAIE_VERSION at ${REPO_ROOT}/guides/env.sh
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/${GAIE_URL}/v1-manifests.yaml
+```
+<!-- guide:prerequisites.crds end -->
+
+### Create the Hugging Face token Secret
+
+Skip this step with `ACCELERATOR_TYPE=sim`.
+
+<!-- guide:prerequisites.hf_token start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+# only when ACCELERATOR_TYPE=gpu:
+kubectl create secret generic llm-d-hf-token \
+  --from-literal="HF_TOKEN=${HF_TOKEN}" \
+  --namespace "${NAMESPACE}" \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:prerequisites.hf_token end -->
 
 ### Tenant identity and authentication
 
 By default, the API server requires the `X-MaaS-Username` tenant header and the `X-Gateway-Token` proxy token, and returns `401` when either is missing or invalid. The API server does not authenticate end-user credentials; production deployments need a trusted authentication proxy to set both headers. The proxy token is the `apiserver-proxy-token` key in the Secret named by `global.secretName`.
 
-For this local demo, the install command enables `apiserver.config.allowAnonymousTenant` so requests without a tenant header use the `default` tenant and the proxy-token check is disabled. Never enable this field in production. See the component's [security guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/security.md).
+This guide's [`values/batch-gateway.yaml`](./values/batch-gateway.yaml) enables `apiserver.config.allowAnonymousTenant`, so requests without a tenant header use the `default` tenant and the proxy-token check is disabled. Never enable this field in production. See the component's [security guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/security.md).
 
-For a production deployment with authentication, authorization, and TLS, follow the component's [Kubernetes deployment guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/deploy-k8s.md).
+For a production deployment with authentication, authorization, and TLS, follow the component's [Kubernetes deployment guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/deploy-k8s.md) (Istio + Kuadrant + cert-manager).
 
-### Get the guide
+## Deploy
 
-The observability steps below apply alert rules and dashboards from a local clone of the [llm-d repository](https://github.com/llm-d/llm-d). Set the branch and clone the repo (if you already have a checkout, skip this and run the remaining commands from inside it):
+### 1. Deploy the model server
 
+The model server comes from the optimized baseline. Its overlays serve `Qwen/Qwen3-32B` on NVIDIA GPUs (`ACCELERATOR_TYPE=gpu`) or with `llm-d-inference-sim` (`ACCELERATOR_TYPE=sim`).
+
+<!-- guide:deploy.modelserver start -->
 ```bash
-export BRANCH=main
-git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANCH}
-export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/optimized-baseline/modelserver/${ACCELERATOR_TYPE}/vllm/${INFRA_PROVIDER}
 ```
+<!-- guide:deploy.modelserver end -->
 
-## Installation
+### 2. Deploy the llm-d Router
 
-### Step 1: Create the Namespace
-
+<!-- guide:deploy.accelerator_values start -->
 ```bash
-export NAMESPACE=batch-gateway
-kubectl create namespace ${NAMESPACE}
+# only when ACCELERATOR_TYPE=sim:
+export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/optimized-baseline/router/sim.values.yaml"
 ```
+<!-- guide:deploy.accelerator_values end -->
 
-### Step 2: Create the Secrets
+<!-- guide:deploy.router start -->
+```bash
+helm upgrade --install llm-d-router \
+  ${ROUTER_STANDALONE_CHART} \
+  -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
+  -f ${REPO_ROOT}/guides/optimized-baseline/router/optimized-baseline.values.yaml \
+  ${ACCELERATOR_VALUES} \
+  -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+```
+<!-- guide:deploy.router end -->
 
-The chart expects an existing PostgreSQL database and does not install one. Replace the example URL with the address and credentials for your PostgreSQL service:
+The release name `llm-d-router` is fixed: llm-d-async reaches the router at its Service, `llm-d-router-epp`.
 
+### 3. Deploy PostgreSQL, Redis and S3
+
+<!-- guide:deploy.services start -->
+```bash
+kubectl apply -n ${NAMESPACE} -k ${BG}/manifests/demo-services
+kubectl -n ${NAMESPACE} rollout status deploy/postgres deploy/redis deploy/s3 --timeout=300s
+```
+<!-- guide:deploy.services end -->
+
+### 4. Create the Batch Gateway Secret
+
+Batch Gateway and llm-d-async read their connection settings from one Secret. The keys are fixed: `postgresql-url`, `redis-url` and `s3-secret-access-key`.
+
+<!-- guide:deploy.secrets start -->
 ```bash
 kubectl create secret generic batch-gateway-secrets -n ${NAMESPACE} \
-  --from-literal=postgresql-url="postgresql://user:password@postgresql.postgresql.svc.cluster.local:5432/batchgateway"
+  --from-literal=postgresql-url="postgresql://batchgateway:batchgateway@postgres:5432/batchgateway" \
+  --from-literal=redis-url="redis://redis:6379/0" \
+  --from-literal=s3-secret-access-key="batchgateway" \
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
+<!-- guide:deploy.secrets end -->
 
-For async dispatch with the default Redis transport, also add a `redis-url` key to this Secret. The experimental SQL transport uses the PostgreSQL URL and does not need Redis. The default synchronous dispatch mode needs neither async queue.
+### 5. Deploy llm-d-async
 
-This guide uses the filesystem backend, so it does not need object-store credentials. For S3, set `global.fileClient.type=s3`, provide the bucket, region, and access key ID, and add `s3-secret-access-key` to the Secret. Native GCS uses Application Default Credentials; see the [GCS storage guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/gcs-storage.md).
+[`values/llm-d-async.yaml`](./values/llm-d-async.yaml) configures one Redis sorted-set queue, `batch-gateway:qwen3-32b:requests`, in front of the router.
 
-### Step 3: Configure the llm-d Router URL
-
-The default synchronous install sends requests directly to the inference gateway. This is configured via the `processor.config.globalInferenceGateway.url` Helm value, or per-model via `processor.config.modelGateways`. Async dispatch uses the model entries in [Enable Async Dispatch](#enable-async-dispatch) instead.
-
-**Single gateway** (all models route to one endpoint). With the [optimized baseline](../../optimized-baseline/README.md) in Standalone mode, that is its llm-d Router Service; in Gateway mode, use the Gateway address instead:
-
+<!-- guide:deploy.async start -->
 ```bash
-export INFERENCE_GW_URL="http://optimized-baseline-epp.llm-d-optimized-baseline.svc.cluster.local:80"
+helm upgrade --install llm-d-async \
+  oci://ghcr.io/llm-d/charts/llm-d-async \
+  -f ${BG}/values/llm-d-async.yaml \
+  -n ${NAMESPACE} --version ${ASYNC_VERSION}
 ```
+<!-- guide:deploy.async end -->
 
-**Per-model gateways** (different endpoints per model): see the [Helm chart README](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md) for `modelGateways` configuration.
+### 6. Deploy Batch Gateway
 
-### Step 4: Create the File Storage PVC
-
-This guide uses the filesystem storage backend (`global.fileClient.type` defaults to `fs`). The API server, processor, and garbage collector share the same PVC, so it must support `ReadWriteMany` (RWX). Create the PVC referenced by the deploy step:
-
-```bash
-kubectl apply -n ${NAMESPACE} -f - <<EOF
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: batch-gateway-pvc
-spec:
-  accessModes:
-    - ReadWriteMany
-  resources:
-    requests:
-      storage: 10Gi  # example size, tune to your workload
-EOF
-```
-
-> **Note**: `ReadWriteMany` requires an RWX-capable storage class (e.g. NFS, CephFS). If your cluster only provides `ReadWriteOnce`, use S3-compatible or GCS object storage instead.
-
-### Step 5: Deploy
-
-**From the v1.1.0 release chart:**
-
-```bash
-helm install batch-gateway oci://ghcr.io/llm-d/charts/batch-gateway \
-  --version 1.1.0 \
-  -n ${NAMESPACE} \
-  --set processor.config.globalInferenceGateway.url="${INFERENCE_GW_URL}" \
-  --set apiserver.config.allowAnonymousTenant=true \
-  --set "apiserver.config.batchAPI.passThroughHeaders={Authorization}" \
-  --set global.fileClient.fs.pvcName="batch-gateway-pvc"
-```
-
-This uses the Batch Gateway v1.1.0 chart and its release-pinned images. `apiserver.config.allowAnonymousTenant` is only for this local demo.
-
-> **Note**: `passThroughHeaders` should include any authentication headers (e.g., `Authorization`) that the llm-d Router expects. The processor forwards these headers when dispatching individual inference requests.
-
-## Enable Async Dispatch
-
-The chart defaults to `processor.config.dispatchMode: sync`, which sends inference requests directly to the gateway over HTTP. Async dispatch instead publishes each request to llm-d-async:
+[`values/batch-gateway.yaml`](./values/batch-gateway.yaml) sets `processor.config.dispatchMode: async` and maps the model to that queue:
 
 ```yaml
 processor:
@@ -149,104 +215,108 @@ processor:
     asyncDispatch:
       transport: redis-sortedset
       models:
-        my-model:
-          inferencePoolName: my-inference-pool
-          requestQueueName: batch-gateway:my-model:requests
-          resultQueueName: batch-gateway:my-model:results
+        "Qwen/Qwen3-32B":
+          inferencePoolName: llm-d-router
+          requestQueueName: "batch-gateway:qwen3-32b:requests"
+          resultQueueName: "batch-gateway:qwen3-32b:results"
 ```
 
-Add `redis-url` to the Secret and deploy llm-d-async v1.1.0 or later with `ap.transport: redis-sortedset`. Its `ap.transportConfig.queues[].queue_name` must match each model's `requestQueueName`; Batch Gateway carries the per-processor result route on each request. For the SQL transport, set `transport: sql` on both components and use the existing `postgresql-url` Secret key. See the component chart's [async transport guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md#async-inference-queue-transport) for queue and dispatch-gate settings.
-
-Audio transcription, audio translation, and image-edit batches also require async dispatch. Enable those paths with `global.extraEndpoints`, then use the llm-d-async `s3_multipart` transform for `s3://` and inline `data:` media. Signed GCS audio uses the `gcs_file_multipart` transform, `processor.config.asyncDispatch.gcsSignedURLHosts`, and `processor.config.asyncDispatch.models.<model>.provider`. Both transforms are in llm-d-async v1.1.0. See the component chart's [media endpoint guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md#media-endpoints).
-
-## Detailed Deployment Guide
-
-For a production deployment with authentication, authorization, and TLS on Kubernetes, see the [Kubernetes deployment guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/deploy-k8s.md) (Istio + Kuadrant + cert-manager).
-
-## Verification
-
-1. Check that all pods are running:
-
-   ```bash
-   kubectl get pods -n ${NAMESPACE}
-   ```
-
-   You should see pods for `apiserver`, `processor`, and `gc`, all in `Running` state.
-
-2. Verify health endpoints:
-
-   ```bash
-   kubectl port-forward -n ${NAMESPACE} svc/batch-gateway-apiserver 8081:8081 &
-   curl http://localhost:8081/health
-   ```
-
-## Usage
-
-The examples below talk to the API server on port `8000`. Port-forward it first (the health check in the previous section uses a separate port, `8081`):
-
+<!-- guide:deploy.batch_gateway start -->
 ```bash
-kubectl port-forward -n ${NAMESPACE} svc/batch-gateway-apiserver 8000:8000 &
+helm upgrade --install batch-gateway \
+  oci://ghcr.io/llm-d/charts/batch-gateway \
+  -f ${BG}/values/batch-gateway.yaml \
+  -n ${NAMESPACE} --version ${BATCH_GATEWAY_VERSION}
 ```
+<!-- guide:deploy.batch_gateway end -->
 
-### Upload an Input File
+## Verify
 
-Prepare a JSONL input file with one request per line (see the [OpenAI Batch API format](https://platform.openai.com/docs/api-reference/batch)):
+Wait for the pods:
 
-```json
-{"custom_id": "req-001", "method": "POST", "url": "/v1/chat/completions", "body": {"model": "my-model", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 100}}
-{"custom_id": "req-002", "method": "POST", "url": "/v1/chat/completions", "body": {"model": "my-model", "messages": [{"role": "user", "content": "What is llm-d?"}], "max_tokens": 200}}
-```
-
-Upload the file:
-
+<!-- guide:verify.tests.pods start -->
 ```bash
-curl -X POST http://localhost:8000/v1/files \
-  -F "purpose=batch" \
-  -F "file=@batch_input.jsonl"
+kubectl -n ${NAMESPACE} rollout status deploy/llm-d-async deploy/batch-gateway-apiserver --timeout=300s
+kubectl -n ${NAMESPACE} rollout status statefulset/batch-gateway-processor --timeout=300s
+kubectl get pods -n ${NAMESPACE}
 ```
+<!-- guide:verify.tests.pods end -->
 
-### Create a Batch Job
+Upload an input file, create a batch, wait for it, and read the results:
 
+<!-- guide:verify.tests.batch start -->
 ```bash
-curl -X POST http://localhost:8000/v1/batches \
-  -H "Content-Type: application/json" \
-  -d '{
-    "input_file_id": "<file-id-from-upload>",
-    "endpoint": "/v1/chat/completions",
-    "completion_window": "24h"
-  }'
+kubectl port-forward --address 127.0.0.1 -n ${NAMESPACE} svc/batch-gateway-apiserver 8000:8000 &
+PF_PID=$!
+sleep 3
+kill -0 ${PF_PID}
+
+# Two requests, one per line
+for i in 1 2; do
+  echo "{\"custom_id\": \"req-${i}\", \"method\": \"POST\", \"url\": \"/v1/chat/completions\", \"body\": {\"model\": \"${MODEL}\", \"messages\": [{\"role\": \"user\", \"content\": \"What is llm-d?\"}], \"max_tokens\": 32}}"
+done > /tmp/batch-input.jsonl
+
+FILE_ID=$(curl -sS -X POST 127.0.0.1:8000/v1/files \
+  -F purpose=batch -F file=@/tmp/batch-input.jsonl | jq -r .id)
+
+BATCH_ID=$(curl -sS -X POST 127.0.0.1:8000/v1/batches -H 'Content-Type: application/json' \
+  -d "{\"input_file_id\": \"${FILE_ID}\", \"endpoint\": \"/v1/chat/completions\", \"completion_window\": \"24h\"}" | jq -r .id)
+
+# Poll until the batch reaches a terminal status
+for i in $(seq 1 60); do
+  STATUS=$(curl -sS 127.0.0.1:8000/v1/batches/${BATCH_ID} | jq -r .status)
+  echo "batch ${BATCH_ID}: ${STATUS}"
+  case "${STATUS}" in completed|failed|expired|cancelled) break ;; esac
+  sleep 5
+done
+
+# Prints the counts, and fails unless both requests completed
+curl -sS 127.0.0.1:8000/v1/batches/${BATCH_ID} \
+  | jq -e '{status, request_counts} | select(.status == "completed" and .request_counts.completed == 2)'
+# -> "status": "completed", "request_counts": {"total": 2, "completed": 2, "failed": 0}
+
+OUTPUT_FILE_ID=$(curl -sS 127.0.0.1:8000/v1/batches/${BATCH_ID} | jq -r .output_file_id)
+curl -sS 127.0.0.1:8000/v1/files/${OUTPUT_FILE_ID}/content | jq -c '{custom_id, status: .response.status_code}'
+
+kill ${PF_PID:-} 2>/dev/null || true
 ```
+<!-- guide:verify.tests.batch end -->
 
-### Monitor Job Status
+Each input line is one request in the [OpenAI Batch API format](https://platform.openai.com/docs/api-reference/batch). Batch status can be `validating`, `in_progress`, `cancelling`, `finalizing`, `completed`, `failed`, `expired`, or `cancelled`. `cancelling` is non-terminal; poll until `cancelled`.
 
-```bash
-curl http://localhost:8000/v1/batches/<batch-id> | jq '{status, request_counts}'
-```
+## Tuning
 
-Batch status can be `validating`, `in_progress`, `cancelling`, `finalizing`, `completed`, `failed`, `expired`, or `cancelled`. `cancelling` is non-terminal; poll until `cancelled`.
+### Serve more models
 
-### Download Results
+Add one entry per model under `processor.config.asyncDispatch.models` and one queue per entry under `ap.transportConfig.queues`. `requestQueueName` must equal the queue's `queue_name`, and `igw_base_url` names the router that serves the model. Each request carries its own path and the result queue of the processor that submitted it, so one queue serves chat completions, completions and embeddings.
 
-Once the job status is `completed`, retrieve the output file:
+### Gate dispatch on serving load
 
-```bash
-# Get the output file ID
-OUTPUT_FILE_ID=$(curl -s \
-  http://localhost:8000/v1/batches/<batch-id> | jq -r '.output_file_id')
+Dispatch gates (`gate_type` and `gate_params`) belong to the llm-d-async queue, not to the Batch Gateway chart. See the component chart's [async transport guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md#async-inference-queue-transport) and the llm-d-async [dispatch gate reference](https://github.com/llm-d/llm-d-async/blob/main/docs/dispatch-gates.md).
 
-# Download the results
-curl http://localhost:8000/v1/files/${OUTPUT_FILE_ID}/content > results.jsonl
-```
+### Media endpoints
+
+Audio transcription, audio translation, and image-edit batches need `global.extraEndpoints` and an llm-d-async request transform. See the component chart's [media endpoint guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/charts/batch-gateway/README.md#media-endpoints).
+
+### Production storage
+
+| Function | Demo | Production |
+| -------- | ---- | ---------- |
+| Job and file metadata, job queue, events | `postgres` Deployment | PostgreSQL 12 or later; set `postgresql-url` in the Secret |
+| Async request and result queues | `redis` Deployment | Redis 6 or Valkey 8; set `redis-url` in the Secret |
+| Input and output files | `s3` Deployment (SeaweedFS) | S3-compatible storage, GCS, or a `ReadWriteMany` PVC; set `global.fileClient` |
+
+Native GCS uses Application Default Credentials; see the component's [GCS storage guide](https://github.com/llm-d/llm-d-batch-gateway/blob/main/docs/guides/gcs-storage.md).
 
 ## Enable Monitoring
 
-Optional. Requires Prometheus and Grafana — see [Observability Setup](../../../docs/operations/observability/setup.md).
+Optional. Requires Prometheus and Grafana; see [Observability Setup](../../../docs/operations/observability/setup.md).
 
 1. Enable metrics scraping in the chart, so Prometheus discovers the three components:
 
    ```bash
    helm upgrade batch-gateway oci://ghcr.io/llm-d/charts/batch-gateway \
-     --version 1.1.0 \
+     --version ${BATCH_GATEWAY_VERSION} \
      -n ${NAMESPACE} --reuse-values \
      --set processor.podMonitor.enabled=true \
      --set gc.podMonitor.enabled=true \
@@ -262,7 +332,7 @@ Optional. Requires Prometheus and Grafana — see [Observability Setup](../../..
    kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/observability/alerts/batch-gateway-alerting-rules.yaml
    ```
 
-   These are scoped to `namespace="batch-gateway"`. If you changed `${NAMESPACE}`, edit the matchers first — see [Alerting](../../../docs/operations/observability/alerting.md#batch-gateway-batch-gatewayrules).
+   These are scoped to `namespace="batch-gateway"`. Edit the matchers to your `${NAMESPACE}` first; see [Alerting](../../../docs/operations/observability/alerting.md#batch-gateway-batch-gatewayrules).
 
 3. Load the dashboards:
 
@@ -282,17 +352,24 @@ For what the metrics mean and how to query them, see the [Batch Gateway metric r
 
 ## Cleanup
 
+<!-- guide:cleanup start -->
 ```bash
 helm uninstall batch-gateway -n ${NAMESPACE}
+helm uninstall llm-d-async -n ${NAMESPACE}
+kubectl delete secret batch-gateway-secrets -n ${NAMESPACE}
+kubectl delete -n ${NAMESPACE} -k ${BG}/manifests/demo-services
+helm uninstall llm-d-router -n ${NAMESPACE}
+kubectl delete -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/optimized-baseline/modelserver/${ACCELERATOR_TYPE}/vllm/${INFRA_PROVIDER}
 ```
-
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl delete namespace ${NAMESPACE}
 ```
 <!-- llm-d-cicd:skip end -->
+<!-- guide:cleanup end -->
 
 ## Related
 
-- [Batch Gateway Repository](https://github.com/llm-d/llm-d-batch-gateway) — source code, Helm chart, and detailed documentation.
-- [Asynchronous Processing](../asynchronous-processing/README.md) — queue-based asynchronous inference for individual requests (complementary to Batch Gateway's job-oriented API).
+- [Batch Gateway Repository](https://github.com/llm-d/llm-d-batch-gateway): source code, Helm chart, and detailed documentation.
+- [Asynchronous Processing](../asynchronous-processing/README.md): queue-based asynchronous inference for individual requests (complementary to Batch Gateway's job-oriented API).

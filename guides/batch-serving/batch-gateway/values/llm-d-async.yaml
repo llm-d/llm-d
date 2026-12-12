@@ -1,0 +1,22 @@
+# llm-d-async values for the Batch Gateway guide: one Redis sorted-set request
+# queue in front of the guide's llm-d Router. The router (llm-d-router-epp) and
+# Redis are addressed by Service name because llm-d-async runs in their
+# namespace.
+#
+# queue_name must equal requestQueueName in batch-gateway.yaml. Each request
+# carries its own path and the result queue of the processor that submitted
+# it; request_path_url and result_queue_name only apply to requests published
+# without them.
+ap:
+  transport: "redis-sortedset"
+  transportConfig:
+    urlSecret:
+      name: batch-gateway-secrets
+      key: redis-url
+    result_queue_name: "batch-gateway:results"
+    poll_interval_ms: 500
+    batch_size: 10
+    queues:
+      - queue_name: "batch-gateway:qwen3-32b:requests"
+        request_path_url: "/v1/chat/completions"
+        igw_base_url: "http://llm-d-router-epp:80"

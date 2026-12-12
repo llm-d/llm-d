@@ -1,0 +1,75 @@
+# Single-replica SeaweedFS without persistence, for the demo and the nightly
+# test. It gives Batch Gateway an S3 endpoint for input and output files on any
+# cluster, with no ReadWriteMany storage class. Use S3, GCS or a ReadWriteMany
+# PVC in production.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+  labels:
+    app: s3
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: s3
+  template:
+    metadata:
+      labels:
+        app: s3
+    spec:
+      containers:
+        - name: seaweedfs
+          image: ghcr.io/chrislusf/seaweedfs:4.47
+          args:
+            - mini
+            - -dir=/data
+            - -s3.port=8333
+            - -webdav=false
+            - -admin.ui=false
+            - -admin.port=12646
+            - -s3.port.iceberg=0
+            - -s3.port.lance=0
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              value: batchgateway
+            - name: AWS_SECRET_ACCESS_KEY
+              value: batchgateway
+          ports:
+            - containerPort: 8333
+              name: s3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: s3
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+  labels:
+    app: s3
+spec:
+  selector:
+    app: s3
+  ports:
+    - port: 8333
+      targetPort: s3
+      name: s3

@@ -62,6 +62,7 @@ ACCELERATOR_LABELS = {
     "tpu": "TPU",
     "rocm": "ROCm",
     "xpu": "XPU",
+    "sim": "Sim",
 }
 
 ENGINE_LABELS = {
@@ -110,6 +111,7 @@ GUIDES = [
     ("Flow Control", "../guides/flow-control/README.md", "flow-control", None),
     ("Async Processing (Multi-Tenant, Eviction)", "../guides/batch-serving/asynchronous-processing/multitenant/README.md", "async-multitenant", None),
     ("Async Processing (Multi-Tenant, Holdback)", "../guides/batch-serving/asynchronous-processing/multitenant/README.md", "async-multitenant-holdback", None),
+    ("Batch Gateway", "../guides/batch-serving/batch-gateway/README.md", "batch-gateway", None),
     ("Workload Autoscaling (KEDA + EPP Queue)", "../guides/workload-autoscaling/keda-epp-queue/README.md", "workload-autoscaling-keda-epp", None),
     ("Fast Model Actuation (FMA)", "../guides/fast-model-actuation/README.md", "fast-model-actuation", None),
     ("Multimodal Serving (Aggregation)", "../guides/multimodal-serving/aggregation/README.md", "multimodal-serving-aggregation", None),

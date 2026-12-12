@@ -1,0 +1,35 @@
+## Lightweight router resource overrides for llm-d-inference-sim (MODEL_SERVER=sim).
+## Layer on top of: recipes/router/base.values.yaml and router/optimized-baseline.values.yaml.
+## Keeps EPP and Envoy requests small enough for Kind clusters and standard CI runners.
+
+router:
+  epp:
+    resources:
+      requests:
+        cpu: "100m"
+        memory: 256Mi
+      limits:
+        cpu: "500m"
+        memory: 512Mi
+
+  proxy:
+    args:
+      - "--service-node"
+      - "envoy-sidecar"
+      - "--log-level"
+      - "warn"
+      - "--concurrency"
+      - "2"
+      - "--drain-strategy"
+      - "immediate"
+      - "--drain-time-s"
+      - "15"
+      - "-c"
+      - "/etc/envoy/envoy.yaml"
+    resources:
+      requests:
+        cpu: "100m"
+        memory: 128Mi
+      limits:
+        cpu: "500m"
+        memory: 256Mi
