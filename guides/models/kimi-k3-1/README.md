@@ -16,10 +16,12 @@ This guide deploys [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/
   `tpu7x` `2x2x4` slice (4 hosts × 4 chips), as a LeaderWorkerSet of 4 pods (`modelserver/tpu/sglang/`).
   SGLang HiCache over TPU Sync keeps evicted prefixes (sparse-MLA / DSA pages and KDA recurrent-state slots)
   in a host-DRAM pool twice the size of the HBM pool.
-- **1P1D P/D disaggregated serving with decode context parallelism and CPU KV offloading (vLLM on AMD Instinct MI355X)**: Kimi-K3.1-Pro runs as one
+- **1P1D P/D disaggregated serving with decode context parallelism and a host-memory KV pool (vLLM on AMD Instinct MI355X)**: Kimi-K3.1-Pro runs as one
   `DisaggregatedSet` on 2 nodes (16× MI355X GPUs): one prefill engine and one decode engine, each `TP=8` with `DCP=8` on one 8-GPU node, so the MLA
-  KV is stored once per node instead of once per GPU and a 1M-token context fits (`modelserver/amd/vllm/`). MoRI-IO moves the KV over RDMA (WRITE mode) and a 1.5 TB pinned
-  host-memory KV pool on the prefill engine (vLLM `OffloadingConnector`) lets a session's prefix survive HBM eviction and be reloaded instead of recomputed.
+  KV is stored once per node instead of once per GPU and a 1M-token context fits (`modelserver/amd/vllm/`). MoRI-IO moves the KV over RDMA (WRITE mode, as in the
+  [P/D disaggregation guide](../../pd-disaggregation/README.md)) and a 1.5 TB host-memory KV pool on the prefill engine lets a session's prefix survive HBM eviction
+  and be reloaded instead of recomputed. `CONNECTOR` selects the pool: `umbp` (default), the AMD MORI UMBP pool server in a privileged sidecar, or `native`, vLLM's
+  `OffloadingConnector` as in the [tiered prefix cache guide](../../tiered-prefix-cache/README.md) (UMBP is not yet a path of that foundation guide).
 - **Precise & prefix-aware routing**: On GPU, the `llm-d` router (`kimi-k3-1-gpu.values.yaml`) runs `disagg-profile-handler` (`always-disagg-pd-decider`), `token-producer` (`:8089`), and `precise-prefix-cache-producer` (`blockSizeTokens=2048`, `hashSeed="42"`, ZMQ `:5557`) to route prefill turns to cache-warm replicas (`prefix-cache-scorer`) and balance decode across the 16 DP ranks. On TPU (`kimi-k3-1.values.yaml`), `approx-prefix-cache-producer` + `prefix-cache-affinity-filter` + `token-load-scorer` route turns to warm `tpu7x` slices.
   On AMD (`kimi-k3-1-amd.values.yaml`), the same approximate prefix-cache chain runs behind `disagg-profile-handler`, with the index sized for the GPU and CPU KV tiers of the prefill engine.
 
@@ -76,7 +78,7 @@ This guide deploys [moonshotai/Kimi-K3.1-Pro](https://huggingface.co/moonshotai/
 | Parallelism | `TP=8` and decode context parallelism `DCP=8` per engine (`--decode-context-parallel-size 8 --dcp-comm-backend a2a`, MXFP4 indexer cache, `--kv-cache-dtype fp8 --mamba-ssm-cache-dtype float32`, fused KDA prefill, AITER sparse-MLA and DSA kernels, `--max-num-batched-tokens 16384`) |
 | Context length | 1,048,576 tokens (`MAX_MODEL_LEN`). KV is sized by `GPU_MEMORY_UTILIZATION`: 0.85 on prefill (41 GiB per GPU, 18.6M tokens) and 0.97 on decode (70 GiB per GPU, 30.9M tokens). Needs amdgpu >= 7.2.3 (see [Prerequisites](#prerequisites)) |
 | KV cache transfer | MoRI-IO over RDMA in WRITE mode (`MoRIIOConnector`, `kv_producer` -> `kv_consumer`) behind `llm-d-router-disagg-sidecar` (`--moriio-write-mode --moriio-tp-size=8`, serial dispatch) |
-| CPU KV offloading | vLLM `OffloadingConnector` on the prefill engine (`MultiConnector` with MoRI-IO): a 1.5 TB pinned host-memory pool (`KV_OFFLOAD_CPU_BYTES`, about 83M tokens at DCP=8) in a 2000Gi prefill pod |
+| Host-memory KV pool | 1.5 TB on the prefill engine (about 83M tokens at DCP=8), `MultiConnector` with MoRI-IO. `CONNECTOR=umbp` (default): the AMD MORI UMBP standalone server in a privileged `umbp-pool` sidecar (1520Gi) next to the engine (300Gi requested, 1700Gi limit); the pool survives engine restarts and exports its own metrics on `:9092`. `CONNECTOR=native`: vLLM `OffloadingConnector` inside the engine (`KV_OFFLOAD_CPU_BYTES`, pinned, 2000Gi prefill pod), no extra privileges |
 | Routing | Disaggregated P/D (`always-disagg-pd-decider`) + `approx-prefix-cache-producer` (`blockSizeTokens: 9216`, `lruCapacityPerServer: 11314`) with `prefix-cache-affinity-filter` and `token-load-scorer` for prefill and `active-request-scorer` for decode ([`kimi-k3-1-amd.values.yaml`](router/kimi-k3-1-amd.values.yaml)) |
 | Model server | AMD pre-release vLLM build for Kimi-K3.1 (`docker.io/vllm/vllm-openai-rocm`, tag `kimi-k31-278c367`, pinned by digest; vLLM commit `278c367a1d20`, based on vLLM main of 2026-10-29, ROCm 10.0) |
 
@@ -92,7 +94,7 @@ This guide includes configurations for the following accelerator and model serve
 | --- | --- | --- | --- | --- | --- |
 | NVIDIA GB300 NVL72 | `gpu` | `moonshotai/Kimi-K3.1-Pro` | 🟡 community | — | vLLM (`vllm/vllm-openai:kimi-k31`) · 3P1D P/D disaggregated LeaderWorkerSets on 10 nodes / 40× GB300 GPUs: 3× 2-node Prefill (`TP=8 × EP=8`) + 1× 4-node Decode (`DP=16 × EP=16`, MXFP8 projections, ReplaySSM) · MXFP4 experts, `nvfp4_ds_mla` KV cache, `Inferact/Kimi-K3.1-Pro-DSpark-preview` speculative decoding (`num_speculative_tokens=5`, `dspark`), fastsafetensors · NIXL + MooncakeStore RDMA KV cache sharing (`MultiConnector`) and ZMQ precise prefix-cache routing (`blockSizeTokens=2048`) |
 | Google TPU v7x | `tpu` | `moonshotai/Kimi-K3.1-Pro` | — | 🟡 community | GKE only · SGLang on Torch TPU · 2 replicas, each a LeaderWorkerSet of 4 pods on one `tpu7x` `2x2x4` slice (16 chips): TP=32 × EP=8, MXFP4 experts, sparse-MLA (DSA) attention, fp8 KV cache, 480K context, host-DRAM HiCache over TPU Sync (2× the HBM pool) · text only (`--grammar-backend=none` in this SGLang recipe; OpenAI `tools` requests are not yet enabled) · weights on a ReadOnlyMany Hyperdisk ML volume hydrated from GCS |
-| AMD Instinct MI355X | `amd` | `moonshotai/Kimi-K3.1-Pro` | 🟡 community | — | AMD pre-release vLLM build for Kimi-K3.1 (`kimi-k31-278c367`, vLLM main of 2026-10-29 + AMD kernels) · 2 nodes / 16 GPUs: 1P (TP=8, DCP=8) + 1D (TP=8, DCP=8), one `DisaggregatedSet` · MoRI-IO KV transfer (WRITE mode, serial dispatch) over RDMA · fp8 KV with an MXFP4 indexer cache, fp32 KDA state, 1M context (18.6M tokens on prefill, 30.9M on decode) · needs amdgpu >= 7.2.3 · native CPU KV offloading on prefill (1.5 TB pinned host-memory pool) · `INFRA_PROVIDER`: `base`, `amd-ci` |
+| AMD Instinct MI355X | `amd` | `moonshotai/Kimi-K3.1-Pro` | 🟡 community | — | AMD pre-release vLLM build for Kimi-K3.1 (`kimi-k31-278c367`, vLLM main of 2026-10-29 + AMD kernels) · 2 nodes / 16 GPUs: 1P (TP=8, DCP=8) + 1D (TP=8, DCP=8), one `DisaggregatedSet` · MoRI-IO KV transfer (WRITE mode, serial dispatch) over RDMA · fp8 KV with an MXFP4 indexer cache, fp32 KDA state, 1M context (18.6M tokens on prefill, 30.9M on decode) · needs amdgpu >= 7.2.3 · 1.5 TB host-memory KV pool on prefill: `CONNECTOR=umbp` (AMD MORI UMBP standalone server sidecar, default) or `native` (vLLM `OffloadingConnector`) · `INFRA_PROVIDER`: `base`, `amd-ci` |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -113,9 +115,12 @@ This guide includes configurations for the following accelerator and model serve
 
 - **For AMD Instinct MI355X (`ACCELERATOR_TYPE=amd`, `MODEL_SERVER=vllm`)**:
   - A Kubernetes cluster with 2× 8-GPU AMD Instinct MI355X nodes (16 GPUs: 1 prefill + 1 decode engine, `TP=8` and `DCP=8` each) and RDMA NICs that MoRI-IO can use between the nodes; the LWS controller must have the `DisaggregatedSet` API enabled (`--set enableDisaggregatedSet=true`, installed below).
-  - Allocatable host memory for the pods: 2000Gi on the prefill node (the engine plus the 1.5 TB pinned KV pool; about 750 GiB stay free for the system) and 1700Gi on the decode node (the checkpoint prefetch into the page cache).
+  - Allocatable host memory for the pods: 2000Gi on the prefill node (`CONNECTOR=native`: the engine plus the 1.5 TB pinned pool in one container; `CONNECTOR=umbp`: the engine's 300Gi request plus the 1520Gi pool sidecar) and 1700Gi on the decode node (the checkpoint prefetch into the page cache).
+  - `CONNECTOR=umbp` (the default) runs the pool server in a privileged sidecar: it needs the engine's GPUs, which the device plugin cannot allocate to a second container, and it reclaims page cache node-wide before building the pool (see [Observability & Troubleshooting](#observability--troubleshooting)). On a cluster that forbids privileged pods set `CONNECTOR=native`.
   - amdgpu driver >= 7.2.3 (31.70.1) on both nodes. Older drivers (6.14.14) count the VRAM that MoRI-IO registers with the NIC twice, so the high `GPU_MEMORY_UTILIZATION` values below make the engines die under load; on those drivers set `KV_CACHE_MEMORY_BYTES` (explicit bytes per GPU; 24e9 on prefill and 38e9 on decode held) instead.
   - The image `kimi-k31-278c367` is an AMD pre-release build (it carries the DCP=8 DSA/KDA kernels and the MoRI-IO DCP support that the vLLM ROCm nightlies do not have yet). Its tag can move: the overlays pin it by digest. When a nightly or release has these kernels, set the digest in `modelserver/amd/vllm/common/kustomization.yaml` to that image.
+  - `CONNECTOR=native` on this image runs vLLM's offloading scheduler as the pre-release build ships it, which predates four upstream fixes (vLLM PRs [#58618](https://github.com/vllm-project/vllm/pull/58618), [#67152](https://github.com/vllm-project/vllm/pull/67152), [#58619](https://github.com/vllm-project/vllm/pull/58619) and [#69048](https://github.com/vllm-project/vllm/pull/69048)) that let the native pool resume a hybrid model's prompt at its latest 1152-token checkpoint under DCP.
+  - Without those fixes the native pool matches only whole GPU blocks (9216 tokens at DCP=8) and recomputes the previous turn's addition on every pool load; the UMBP path is unaffected. For the native path's full benefit use an image whose vLLM carries those PRs.
   - `INFRA_PROVIDER=amd-ci` only: a ReadWriteMany PVC `kimi-k3-model-pvc` in the target namespace that holds the checkpoint in Hugging Face cache layout (`hub/models--moonshotai--Kimi-K3.1-Pro/snapshots/80aff651e9b2d2f5b9f70f92a0a7a77054418e16`); the engines run with `HF_HUB_OFFLINE=1`. With `INFRA_PROVIDER=base` each engine downloads the 1.56 TB checkpoint from the Hub into its container filesystem; to mount a pre-populated volume instead, add the recipe `model-cache` component as `amd-ci/` does.
 
 - The [LeaderWorkerSet (LWS) controller](../../../docs/infrastructure/model-server-orchestration.md).
@@ -142,7 +147,7 @@ git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANC
 
 ### Configure the environment
 
-**Set the guide-specific environment variables** (defaults to `ACCELERATOR_TYPE=gpu` and `MODEL_SERVER=vllm`; set `ACCELERATOR_TYPE=tpu` and `MODEL_SERVER=sglang` for the TPU 7x recipe):
+**Set the guide-specific environment variables** (defaults to `ACCELERATOR_TYPE=gpu` and `MODEL_SERVER=vllm`; set `ACCELERATOR_TYPE=tpu` and `MODEL_SERVER=sglang` for the TPU 7x recipe; on AMD, `CONNECTOR` picks the host-memory pool implementation, `umbp` by default or `native`):
 
 <!-- guide:env.static start -->
 ```bash
@@ -154,6 +159,7 @@ export MONITORING_VALUES=
 export ACCELERATOR_TYPE=gpu # options: gpu, tpu, amd
 export MODEL_SERVER=vllm # options: vllm, sglang
 export INFRA_PROVIDER=base # options: base, amd-ci
+export CONNECTOR=umbp # options: umbp, native; amd only: umbp = AMD MORI UMBP pool server sidecar (privileged), native = vLLM OffloadingConnector
 export MODEL=moonshotai/Kimi-K3.1-Pro # the served model name
 export MODEL_BUCKET=my-model-bucket # GCS bucket that holds the moonshotai/Kimi-K3.1-Pro copy
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
@@ -412,7 +418,7 @@ helm install ${GUIDE_NAME} \
 
 ### 2. Deploy the Model Server
 
-**Apply the Kustomize overlay** (`ACCELERATOR_TYPE=gpu` and `MODEL_SERVER=vllm` deploys the 3P1D P/D disaggregated `prefill` + `decode` LeaderWorkerSets and `mooncake-master`; `ACCELERATOR_TYPE=tpu` and `MODEL_SERVER=sglang` deploys the 4-host `tpu7x` `2x2x4` LeaderWorkerSet):
+**Apply the Kustomize overlay** (`ACCELERATOR_TYPE=gpu` and `MODEL_SERVER=vllm` deploys the 3P1D P/D disaggregated `prefill` + `decode` LeaderWorkerSets and `mooncake-master`; `ACCELERATOR_TYPE=tpu` and `MODEL_SERVER=sglang` deploys the 4-host `tpu7x` `2x2x4` LeaderWorkerSet; `ACCELERATOR_TYPE=amd` deploys the 1P1D `DisaggregatedSet` with the host-memory pool that `CONNECTOR` selects):
 
 <!-- guide:deploy.modelserver start -->
 <!-- variants:start -->
@@ -431,7 +437,7 @@ kubectl apply -n ${NAMESPACE} \
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl apply -n ${NAMESPACE} \
-  -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+  -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${CONNECTOR}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 
@@ -463,16 +469,17 @@ Wait for the model server to become ready:
 kubectl wait --for=condition=Available leaderworkerset/kimi-k3-1-${ACCELERATOR_TYPE}-${MODEL_SERVER}-decode -n ${NAMESPACE} --timeout=7200s
 ```
 
-#### 1P1D with DCP=8 and CPU KV Offloading on AMD MI355X (`ACCELERATOR_TYPE=amd`)
+#### 1P1D with DCP=8 and a Host-Memory KV Pool on AMD MI355X (`ACCELERATOR_TYPE=amd`)
 
-[`modelserver/amd/vllm/`](modelserver/amd/vllm/) deploys one `DisaggregatedSet` (`pd-disagg-kimi-k3-1`) with a `prefill` role and a `decode` role of 1 replica each, every replica a `TP=8`, `DCP=8` vLLM engine on one 8-GPU node:
+[`modelserver/amd/vllm/`](modelserver/amd/vllm/) deploys one `DisaggregatedSet` (`pd-disagg-kimi-k3-1`) with a `prefill` role and a `decode` role of 1 replica each, every replica a `TP=8`, `DCP=8` vLLM engine on one 8-GPU node. The overlay is `<CONNECTOR>/<INFRA_PROVIDER>/`:
 
 | Directory | Holds |
 | --- | --- |
-| [`common/`](modelserver/amd/vllm/common/) | The engines (`patch-prefill.yaml`, `patch-decode.yaml`: DCP=8 flags and environment, utilization-based KV sizing), the routing sidecar in MoRI-IO WRITE mode with serial dispatch (`patch-sidecar.yaml`), and the image digests; CPU KV offloading is off |
-| [`components/offloading-cpu/`](modelserver/amd/vllm/components/offloading-cpu/) | Switches the prefill engine to `MultiConnector` (`OffloadingConnector` + MoRI-IO) with a 1.5 TB pinned host-memory pool and raises the prefill pod to 2000Gi |
+| [`common/`](modelserver/amd/vllm/common/) | The engines (`patch-prefill.yaml`, `patch-decode.yaml`: DCP=8 flags and environment, utilization-based KV sizing, the `OFFLOADING_MODE` cases for both pools), the routing sidecar in MoRI-IO WRITE mode with serial dispatch (`patch-sidecar.yaml`), and the image digests; on its own, no host-memory pool |
+| [`components/offloading-umbp/`](modelserver/amd/vllm/components/offloading-umbp/) | `CONNECTOR=umbp`: adds the privileged `umbp-pool` sidecar (`umbp_standalone_server` with a 1.5 TB DRAM pool on transparent 2 MiB pages, metrics on `:9092`) and switches the prefill engine to `MultiConnector` (`UMBPStoreConnector` in standalone mode + MoRI-IO). The sidecar builds the pool after the engine has loaded its weights and reclaims page cache first (see [Observability & Troubleshooting](#observability--troubleshooting)) |
+| [`components/offloading-cpu/`](modelserver/amd/vllm/components/offloading-cpu/) | `CONNECTOR=native`: switches the prefill engine to `MultiConnector` (`OffloadingConnector` + MoRI-IO) with a 1.5 TB pinned host-memory pool and raises the prefill pod to 2000Gi |
 | [`components/amd-ci/`](modelserver/amd/vllm/components/amd-ci/) | The llm-d AMD CI cluster: 8 `amd.com/vnic` NICs per pod via `amd-host-device-nad`, the MoRI fabric settings, and the weights from the `kimi-k3-model-pvc` PVC |
-| [`base/`](modelserver/amd/vllm/base/), [`amd-ci/`](modelserver/amd/vllm/amd-ci/) | The `INFRA_PROVIDER` leaves: `common/` plus `offloading-cpu`; `amd-ci/` adds the model-cache and cluster components |
+| [`umbp/base/`](modelserver/amd/vllm/umbp/base/), [`umbp/amd-ci/`](modelserver/amd/vllm/umbp/amd-ci/), [`native/base/`](modelserver/amd/vllm/native/base/), [`native/amd-ci/`](modelserver/amd/vllm/native/amd-ci/) | The `<CONNECTOR>/<INFRA_PROVIDER>` leaves: `common/` plus the connector's component; the `amd-ci/` leaves add the model-cache and cluster components |
 
 The controller runs each role as a LeaderWorkerSet whose name carries the revision, so wait on both by label:
 
@@ -484,9 +491,22 @@ kubectl wait --for=condition=Available leaderworkerset -l disaggregatedset.x-k8s
 
 - **Decode engines.** `replicas` under `spec.roles[].spec` of the `DisaggregatedSet` (`patch-decode.yaml` in `common/`). One decode engine is not the limit up to the prefill compute wall; add replicas for more decode batch.
 - **KV per GPU.** `GPU_MEMORY_UTILIZATION` on each role (0.85 prefill, 0.97 decode), or `KV_CACHE_MEMORY_BYTES` for an explicit byte count that takes precedence. Prefill must stay lower than decode because a 1M-token prefill needs about 24 GiB of working memory above its idle footprint, which the engine's startup profile does not see; decode needs none. Raising prefill above about 0.87 risks the engine failing under 1M-token load.
-- **Pool.** To drop it, set `OFFLOADING_MODE=off` on the prefill container, or build the leaf from `common/` without `components/offloading-cpu`. The prefill pod then needs no more memory than the decode pod. Pinning costs about 2 MiB of HBM per GiB of pool on every GPU (1.2 GiB at 1.5 TB). Keep the pool below about two thirds of the node's host memory.
+- **Pool.** `CONNECTOR` picks the implementation (table below); both hold 1.5 TB. To drop the pool, set `OFFLOADING_MODE=off` on the prefill container, or build the leaf from `common/` without an offloading component; the prefill pod then needs no more memory than the decode pod. Keep the pool below about two thirds of the node's host memory.
+- **Pool size.** With `umbp`, change `UMBP_DRAM_CAPACITY` and the sidecar's memory in `components/offloading-umbp/`; with `native`, `KV_OFFLOAD_CPU_BYTES` and the pod memory in `components/offloading-cpu/`. Registering the pool with the GPUs costs HBM: about 2 MiB per GiB of pool on every GPU with `native` (1.2 GiB at 1.5 TB); with `umbp` the prefill ends up with about 0.5% fewer KV tokens than with `native`.
 - **`TP=8` without DCP** (the previous default of this guide: 1P3D, 2 TB pool, 262,144 tokens, vLLM ROCm nightly): remove the three DCP flags and the DCP environment from both patches, set `MAX_MODEL_LEN=262144`, `KV_CACHE_MEMORY_BYTES=38e9`, `VLLM_USE_BREAKABLE_CUDAGRAPH=1`, a nightly image digest in `common/kustomization.yaml`, decode `replicas: 3` and the pool to 2e12 with 2300Gi. DCP shrinks decode KV pressure, which is why that layout needed three decode engines.
-- `lruCapacityPerServer` in the router values sizes the prefix index per prefill engine (GPU blocks plus about 6.2 CPU blocks per GB of pool, both in 9,216-token blocks). It only changes routing with more than one prefill engine.
+- `lruCapacityPerServer` in the router values sizes the prefix index per prefill engine (GPU blocks plus about 6.2 pool blocks per GB of pool, both in 9,216-token blocks; the same for either `CONNECTOR`). It only changes routing with more than one prefill engine.
+
+**Choosing the pool implementation (`CONNECTOR`).** Both pools hold the same 1.5 TB and serve the same prefixes; they differ in how the pool is run:
+
+| | `umbp` (default) | `native` |
+| --- | --- | --- |
+| Where the pool lives | `umbp_standalone_server` in the `umbp-pool` sidecar; the engine attaches over a Unix socket and shares its KV buffers through HIP IPC | pinned host memory inside the 8 engine workers |
+| Privileges | privileged sidecar: sees all GPUs of the node, reclaims page cache node-wide | none beyond the engine's |
+| Startup | pool built after the weights load, page cache reclaimed first; about the same time to ready as `native` with a warm checkpoint | pool pinned after the weights load; no reclaim needed |
+| Engine restart | the pool and its contents survive and the new engine reattaches; a sidecar restart needs an engine restart | the pool is rebuilt empty |
+| Pool failure | the engine keeps serving and recomputes (`kv_load_failure_policy: recompute`) | in-process |
+| Metrics | connector counters on `:8000` plus the server's on `:9092` | connector counters on `:8000` |
+| Pool hits in `vllm:prompt_tokens_cached_by_source_total` | `source="external_unspecified"` | `source="host"` |
 
 **(Optional) Deploy the monitoring resources for model servers** (requires installing the monitoring stack mentioned in [Prerequisites](#prerequisites)):
 
@@ -569,6 +589,70 @@ kubectl run pd-test --rm -i --restart=Never \
 <!-- variants:end -->
 <!-- guide:verify.tests.pd_requests end -->
 
+### 3. Verify the Host-Memory Pool
+
+**Read the pool counters of the prefill engine** (`ACCELERATOR_TYPE=amd`; the metrics are explained under [Observability & Troubleshooting](#observability--troubleshooting)):
+
+<!-- guide:verify.tests.offload_metrics start -->
+<!-- variants:start -->
+<details data-when="ACCELERATOR_TYPE=amd">
+<summary><b>AMD Instinct MI355X</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+# Offload counters of the prefill engine, read through the Kubernetes API
+# server proxy: bytes stored to and loaded from the host-memory pool and the
+# prompt tokens served from each cache tier (pool hits are source="host" with
+# CONNECTOR=native and source="external_unspecified" with CONNECTOR=umbp).
+# With CONNECTOR=umbp the pool server's counters on :9092 follow; its commit
+# bytes are the real writes (the connector's store bytes also count blocks the
+# pool already held).
+POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill -o jsonpath='{.items[0].metadata.name}')
+echo "== ${POD}"
+kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:8000/proxy/metrics" \
+  | grep -E '^vllm:(kv_offload_(store|load)_bytes_total|umbp_transfer_bytes_total|prompt_tokens_cached_by_source_total)' || true
+if [ "${CONNECTOR}" = umbp ]; then
+  echo "== ${POD} (umbp-pool)"
+  kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:9092/proxy/metrics" \
+    | grep -E '^mori_umbp_(backend_bytes_total|client_capacity_(total|used)_bytes)' || true
+fi
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
+<!-- guide:verify.tests.offload_metrics end -->
+
+**Check that the pool received KV blocks** from the requests above; the step fails if nothing was written:
+
+<!-- guide:verify.tests.offload_gate start -->
+<!-- variants:start -->
+<details data-when="ACCELERATOR_TYPE=amd">
+<summary><b>AMD Instinct MI355X</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+# Gate: every block the prefill computes is written to the pool, so after the
+# requests above the bytes stored must be above zero (CONNECTOR=umbp: the
+# pool server's commits; native: the connector's store counter).
+POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill -o jsonpath='{.items[0].metadata.name}')
+if [ "${CONNECTOR}" = umbp ]; then
+  STORED=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:9092/proxy/metrics" \
+    | awk '/^mori_umbp_backend_bytes_total\{[^}]*op="commit"/ {s += $NF} END {print s + 0}')
+else
+  STORED=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${POD}:8000/proxy/metrics" \
+    | awk '/^vllm:kv_offload_store_bytes_total/ {s += $NF} END {print s + 0}')
+fi
+echo "bytes written to the host-memory pool (CONNECTOR=${CONNECTOR}): ${STORED}"
+awk -v s="${STORED}" 'BEGIN {exit !(s > 0)}' \
+  || { echo "no KV-cache blocks were written to the pool: the ${CONNECTOR} connector is not active" >&2; false; }
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
+<!-- guide:verify.tests.offload_gate end -->
+
 ## Benchmarking
 
 This guide comes with an `inference-perf` benchmark preset (defined in [inference-perf.yaml](inference-perf.yaml)):
@@ -604,6 +688,44 @@ Results for `moonshotai/Kimi-K3.1-Pro` on multi-node NVIDIA GB300 GPUs (vLLM) an
 (`2x2x4`, SGLang) are being collected with the workload above and will be published here with the
 image digest and benchmark parameters of each run.
 
+## Observability & Troubleshooting
+
+For the AMD overlays (`ACCELERATOR_TYPE=amd`). The verification steps above print the counters named here.
+
+### Key metrics for this path
+
+| Metric | Where | Meaning |
+| --- | --- | --- |
+| `vllm:prompt_tokens_cached_by_source_total{source=...}` | prefill `:8000` | Prompt tokens served from each tier: `device` (HBM), `host` (`native` pool), `external_unspecified` (`umbp` pool) |
+| `vllm:prompt_tokens_by_source_total{source="local_compute"}` | prefill `:8000` | Prompt tokens recomputed (missed every tier) |
+| `vllm:kv_offload_store_bytes_total`, `vllm:kv_offload_load_bytes_total` | prefill `:8000` | `native`: bytes written to and read from the pool |
+| `vllm:umbp_transfer_bytes_total{operation="store"}`, `{operation="load"}` | prefill `:8000` | `umbp`: bytes the connector offered to and loaded from the pool. Stores include blocks the pool already held: the connector offers every block of a request on each turn and the server keeps only what it lacks |
+| `mori_umbp_backend_bytes_total{op="commit"}`, `{op="evict"}`, `{op="resolve"}` | `umbp-pool` `:9092` | `umbp`: the pool server's real writes, evictions and reads |
+| `mori_umbp_client_capacity_total_bytes`, `mori_umbp_client_capacity_used_bytes` | `umbp-pool` `:9092` | `umbp`: pool size and fill |
+| `vllm:kv_offload_config_info{cpu_num_chunks=...}` | prefill `:8000` | `native`: pool geometry (one 9,216-token block per chunk at DCP=8), the number behind `lruCapacityPerServer` |
+
+### What the UMBP sidecar does at startup
+
+With `CONNECTOR=umbp` the prefill pod comes up in this order; the sidecar logs each step (`kubectl logs <prefill pod> -c umbp-pool -n ${NAMESPACE}`):
+
+1. **The engine loads its weights first.** vLLM prefetches the 1.56 TB checkpoint into the page cache when the pod has that much memory free and then loads it in a few minutes; a pool pinned before that would leave less free memory than the checkpoint and force a cold read from network storage (tens of minutes to hours). The engine touches `/run/umbp/weights-loaded` when vLLM logs `Model loading took`; the sidecar waits for it (`UMBP_WAIT_FOR_WEIGHTS_S`, 3600 s).
+2. **The sidecar frees room for the pool.** The pool wants 1.5 TB in transparent 2 MiB pages. On a node whose page cache holds the checkpoint every page fault would reclaim and compact synchronously, and the pool would take over an hour.
+   The sidecar compacts, counts the free memory in blocks of 2 MiB or more on each NUMA node (`/proc/buddyinfo`; the pool is interleaved over the nodes, so the scarcest node counts) plus a margin for what the engine still allocates (`UMBP_RECLAIM_MARGIN_BYTES`, 192 GiB), reclaims the deficit through the root cgroup's `memory.reclaim` and repeats; only if that falls short does it drop all clean page cache.
+   The reclaim is node-wide, one of the two reasons the sidecar is privileged, and the compaction briefly stalls the GPU queues of the engine, whose registered host pages get moved, during its profiling run; `UMBP_RECLAIM_PAGE_CACHE=0` disables it.
+3. **The pool is built and registered**: prefault (about a minute on free memory), then registration with the 8 GPUs (seconds). The engine's connector attaches at KV-cache setup, after vLLM's profiling run, and waits up to `UMBP_STARTUP_TIMEOUT_MS` (30 min) for the server; `UMBP standalone worker attached` in the prefill log confirms it.
+
+Time to ready is then about the same as with `CONNECTOR=native` (about 13 minutes with the checkpoint in the page cache; the first start on a node reads the checkpoint from storage and takes longer).
+
+### Common failure modes
+
+- **Pods rejected because of `privileged: true`** (Pod Security Admission `baseline` or `restricted`): set `CONNECTOR=native`.
+- **The pool takes very long to build** (the sidecar log stays at `page cache reclaim`, or the server's memory grows at a few MB/s after a fast start): the prefault ran out of 2 MiB blocks, on one NUMA node or on both. The reclaim log prints the per-node figures; if they stayed low, the pod probably does not run in the host cgroup namespace and `/sys/fs/cgroup/memory.reclaim` is not the root's. The fallback drops all clean page cache, which makes the next engine start read the checkpoint cold. Clearing a node's page cache between deployments is an operator task; the guide does not do it.
+- **Engine restart while the sidecar keeps running** (crash, rollout): the pool and its contents survive and the new engine reattaches; the engine forces `--safetensors-load-strategy=prefetch` so the weights still go through the page cache. The reverse does not hold: after a sidecar restart the engine must be restarted to attach again.
+- **`UMBP lookup unavailable` or `transfers are refused while ...` in the prefill log**: the connector could not reach the server in time; the affected prefixes are recomputed, no request fails (`kv_load_failure_policy: recompute`). Check the sidecar's log and `UMBP_LOOKUP_TIMEOUT_MS`.
+- **`UMBP standalone deregister_memory(...) failed: standalone DeregisterMemory RPC failed` at engine shutdown**: the server was torn down first; harmless.
+- **No pool hits in a dashboard built for the native connector**: `umbp` hits are `source="external_unspecified"`, not `host`.
+- **Prefill KV tokens about 0.5% below the `native` figure**: expected with `umbp` (the standalone attach keeps a little HBM per GPU).
+
 ## Cleanup
 
 To remove the deployed components:
@@ -623,7 +745,7 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/model
 
 <!-- llm-d-cicd:skip start -->
 ```bash
-kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${CONNECTOR}/${INFRA_PROVIDER}/
 ```
 <!-- llm-d-cicd:skip end -->
 

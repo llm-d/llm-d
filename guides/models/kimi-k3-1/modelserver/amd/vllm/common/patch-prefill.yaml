@@ -17,12 +17,36 @@ spec:
                       # WRITE mode: prefill writes the KV into blocks that decode allocated
                       # (no proxy_ip: the routing sidecar passes the decode address per request).
                       MORIIO_CONFIG='{"kv_connector":"MoRIIOConnector","kv_role":"kv_producer","kv_connector_extra_config":{"http_port":"8000","handshake_port":"6301","notify_port":"61005"}}'
+                      LOAD_ARGS=""
 
                       case "${OFFLOADING_MODE:-off}" in
                         cpu)
                           # cpu_bytes_to_use is the pool of the whole engine, split
                           # evenly across the 8 TP ranks.
                           KV_TRANSFER_CONFIG='{"kv_connector":"MultiConnector","kv_role":"kv_both","kv_connector_extra_config":{"connectors":[{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"cpu_bytes_to_use":'"${KV_OFFLOAD_CPU_BYTES}"'}},'"${MORIIO_CONFIG}"']}}'
+                          ;;
+                        umbp)
+                          # AMD MORI UMBP pool owned by the umbp-pool sidecar (umbp_standalone_server, see
+                          # ../components/offloading-umbp): the engine attaches over a Unix socket and exports
+                          # its KV buffers to the server through HIP IPC. Pool size and watermarks are the
+                          # sidecar's. kv_load_failure_policy=recompute: an object evicted between lookup
+                          # and load is recomputed instead of failing the request.
+                          #
+                          # Startup order: the engine loads its weights first (the page-cache prefetch needs
+                          # the RAM the pool would pin), then the sidecar builds the pool. The engine touches
+                          # UMBP_WEIGHTS_MARKER when vLLM logs "Model loading took" (on stdout or stderr:
+                          # both streams are copied unchanged through tee; a bash read loop watches on the
+                          # side and sees each line as it is written, unlike awk, which buffers piped input).
+                          # The connector attaches only at KV-cache setup, after the profiling run, and waits
+                          # up to startup_timeout_ms for the server.
+                          rm -f "${UMBP_WEIGHTS_MARKER}"
+                          watch_weights() { tee >(while IFS= read -r line; do [[ "${line}" == *"Model loading took"* ]] && { touch "${UMBP_WEIGHTS_MARKER}"; exec cat > /dev/null; }; done); }
+                          exec > >(watch_weights) 2> >(watch_weights >&2)
+                          # An engine restarted next to a running pool sees less free RAM than the checkpoint
+                          # size, where vLLM skips its automatic network-filesystem prefetch; keep it on.
+                          LOAD_ARGS="--safetensors-load-strategy=prefetch"
+                          UMBP_CONFIG='{"kv_connector":"UMBPStoreConnector","kv_role":"kv_both","kv_connector_extra_config":{"mode":"standalone","endpoint":"'"${UMBP_ENDPOINT}"'","startup_timeout_ms":'"${UMBP_STARTUP_TIMEOUT_MS}"',"load_async":true,"lookup_async":'"${UMBP_LOOKUP_ASYNC}"',"lookup_timeout_ms":'"${UMBP_LOOKUP_TIMEOUT_MS}"',"lazy_offload":'"${UMBP_LAZY_OFFLOAD}"',"num_workers":'"${UMBP_NUM_WORKERS}"'}}'
+                          KV_TRANSFER_CONFIG='{"kv_connector":"MultiConnector","kv_role":"kv_both","kv_load_failure_policy":"recompute","kv_connector_extra_config":{"connectors":['"${UMBP_CONFIG}"','"${MORIIO_CONFIG}"']}}'
                           ;;
                         *)
                           KV_TRANSFER_CONFIG="${MORIIO_CONFIG}"
@@ -59,7 +83,8 @@ spec:
                         --reasoning-parser kimi_k3 \
                         --tool-call-parser kimi_k3 \
                         --enable-auto-tool-choice \
-                        --shutdown-timeout=45
+                        --shutdown-timeout=45 \
+                        ${LOAD_ARGS}
                   env:
                     # Optional: the checkpoint is public; a token only lifts Hub rate limits.
                     - name: HF_TOKEN
@@ -83,11 +108,34 @@ spec:
                       value: "0.85"
                     # - name: KV_CACHE_MEMORY_BYTES
                     #   value: "24000000000"
-                    # off | cpu. ../../components/offloading-cpu sets cpu and the pool.
+                    # off | cpu | umbp. ../../components/offloading-cpu sets cpu and the pool;
+                    # ../../components/offloading-umbp sets umbp and adds the pool sidecar.
                     - name: OFFLOADING_MODE
                       value: "off"
                     - name: KV_OFFLOAD_CPU_BYTES
                       value: "2000000000000"
+                    # umbp mode: the pool sidecar's socket, the marker written once the weights are
+                    # loaded (the sidecar waits for it), and how long the connector waits for the
+                    # server at KV-cache setup.
+                    - name: UMBP_ENDPOINT
+                      value: "/run/umbp/pool.sock"
+                    - name: UMBP_WEIGHTS_MARKER
+                      value: "/run/umbp/weights-loaded"
+                    - name: UMBP_STARTUP_TIMEOUT_MS
+                      value: "1800000"
+                    - name: UMBP_LOOKUP_ASYNC
+                      value: "true"
+                    # A lookup slower than this counts as a miss and the prefix is recomputed without
+                    # an error (connector default 1000); raised so misses do not go unnoticed under load.
+                    - name: UMBP_LOOKUP_TIMEOUT_MS
+                      value: "5000"
+                    # false (eager): every block of a request is offered to the pool on each turn, so
+                    # prefixes hot in HBM stay in the pool as well; lazy offloads only blocks that
+                    # leave the GPU and behaves like the native connector.
+                    - name: UMBP_LAZY_OFFLOAD
+                      value: "false"
+                    - name: UMBP_NUM_WORKERS
+                      value: "4"
                     # MoRI-IO needs the KDA conv state in the dim-first layout. VLLM_KV_CACHE_LAYOUT is
                     # not set: Kimi-K3.1 packs the MLA and indexer pages of a block into one tensor
                     # and picks its own layout.
