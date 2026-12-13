@@ -28,10 +28,10 @@ Batch and asynchronous requests enter through their own services first: the **ba
 | Component | How tracing is turned on | Default sampler | `service.name` | Traced operations |
 | --- | --- | --- | --- | --- |
 | **vLLM / SGLang** (prefill + decode) | Kustomize: container args + `OTEL_*` env vars ([Step 2](#step-2-enable-tracing-on-the-model-server-and-routing-proxy)) | From `OTEL_TRACES_SAMPLER`; Step 2 sets `parentbased_traceidratio`, `1.0` | `OTEL_SERVICE_NAME` per engine and role, e.g. `vllm-decode` | Inference engine spans (`llm_request`, model loading, compilation) |
-| **Routing proxy** (P/D sidecar) | `--tracing=true` + `OTEL_*` env vars ([Step 2](#step-2-enable-tracing-on-the-model-server-and-routing-proxy)) | `parentbased_traceidratio`, `0.1` unless `OTEL_TRACES_SAMPLER` is set; Step 2 sets `1.0` | `llm-d-disagg-sidecar`, or `OTEL_SERVICE_NAME` (Step 2 uses `routing-proxy`) | KV transfer coordination |
+| **Routing proxy** (P/D sidecar) | `--tracing=true` + `OTEL_*` env vars ([Step 2](#step-2-enable-tracing-on-the-model-server-and-routing-proxy)) | `parentbased_traceidratio`, `0.1` unless `OTEL_TRACES_SAMPLER` or `OTEL_TRACES_SAMPLER_ARG` is set; Step 2 sets `1.0` | `llm-d-disagg-sidecar`, or `OTEL_SERVICE_NAME` (Step 2 uses `routing-proxy`) | KV transfer coordination |
 | **EPP** | Helm: [`tracing.values.yaml`](../../../guides/recipes/router/features/tracing.values.yaml) or [`tracing-gke.values.yaml`](../../../guides/recipes/router/features/tracing-gke.values.yaml) ([Step 3](#step-3-enable-tracing-on-epp)) | Chart: `parentbased_traceidratio`, `0.1`; the recipe values set `0.05` | `llm-d-router/epp` | Request routing, endpoint filtering/scoring, KV-cache indexing, tokenization |
 | **KV-cache indexer** (in the EPP) | EPP tracing; KV-event spans also need `kvEventsConfig.tracing: true` on the precise prefix cache producer | Same as the EPP | `llm-d-router/epp` | KV-event receive, decode and processing (opt-in), index lookups |
-| **Coordinator** | `tracing: true` in its configuration (or `--tracing`), with `OTEL_*` env vars | `parentbased_traceidratio`, `0.1` unless `OTEL_TRACES_SAMPLER` is set | `llm-d-coordinator`, or `OTEL_SERVICE_NAME` | One span per request, pipeline, step and gateway call |
+| **Coordinator** | `tracing: true` in its configuration (or `--tracing`), with `OTEL_*` env vars | `parentbased_traceidratio`, `0.1` unless `OTEL_TRACES_SAMPLER` or `OTEL_TRACES_SAMPLER_ARG` is set | `llm-d-coordinator`, or `OTEL_SERVICE_NAME` | One span per request, pipeline, step and gateway call |
 | **Router proxy** (`llm-d-router-standalone` chart) | Helm: `router.proxy.tracing.enabled: true` | `router.proxy.tracing.samplingPercentage: 10` for requests that arrive without a sampling decision | `envoy-proxy` (`router.proxy.tracing.serviceName`) | Proxy span; the trace context is passed to the EPP on the `ext_proc` stream |
 | **Payload processor** | Helm ([`llm-d-inference-payload-processor`](https://github.com/llm-d/llm-d-inference-payload-processor) chart): `payloadProcessor.tracing.enabled: true` (adds `--tracing=true`) and `otelExporterEndpoint` | `payloadProcessor.tracing.sampling`: `parentbased_traceidratio`, `0.1` | `inference.llm-d.ai/inference-payload-processor` (`otelServiceName`) | Gateway request, request and response plugins, model selection |
 | **Batch gateway** (API server and processor) | Helm ([`llm-d-batch-gateway`](https://github.com/llm-d/llm-d-batch-gateway) chart): `global.otel.endpoint` (empty by default) | `global.otel.sampler: parentbased_traceidratio` with `samplerArg: "1.0"`, so every trace | `batch-gateway` for both; tell them apart by `k8s.pod.name` | Batch processing, storage and reconciler operations; `postgresqlTracing` adds per-query spans |
@@ -46,7 +46,16 @@ With a `parentbased_*` sampler, a component that receives a `traceparent` follow
 - The router, Coordinator, routing proxy and payload processor default to 10% (`0.1`), and the router recipe values to 5% (`0.05`).
 - The batch gateway and async processor charts default to `samplerArg: "1.0"`, so they trace every request they start. A batch or async request is then traced at every component on its path, at any router ratio.
 
-To keep one rate across the deployment, set `global.otel.samplerArg` (batch gateway) and `ap.otel.samplerArg` (async processor) to the router's ratio. A gateway or client that sends `traceparent` makes the decision for the whole trace.
+To keep one rate across the deployment, give every component that can start a trace the same ratio:
+
+- EPP: `router.tracing.sampling.samplerArg`
+- Router proxy: `router.proxy.tracing.samplingPercentage`, in percent (`5` for `0.05`)
+- Payload processor: `payloadProcessor.tracing.sampling.samplerArg`
+- Coordinator: `OTEL_TRACES_SAMPLER_ARG`. In `coord-disaggregation` inference requests reach the Coordinator first, so its ratio, not the EPP's, sets their rate.
+- Batch gateway: `global.otel.samplerArg`
+- Async processor: `ap.otel.samplerArg`
+
+A gateway or client that sends `traceparent` makes the decision for the whole trace.
 
 ## Step 1: Set Up the Tracing Collector and Backend
 
