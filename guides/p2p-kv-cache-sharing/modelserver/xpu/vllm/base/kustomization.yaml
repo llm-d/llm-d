@@ -18,6 +18,7 @@ namePrefix: p2p-kv-cache-sharing-xpu-vllm-
 # P2P tier (vllm/v1/kv_offload/tiering/p2p/, remote_kv_source handling) that
 # this guide depends on.
 components:
+  - ../../../components/kv-network-policy
   - ../../../../../recipes/modelserver/components/images/xpu-vllm/llm-d
   - ../../../../../recipes/modelserver/components/graceful-shutdown
   - ../../../components/routing-sidecar

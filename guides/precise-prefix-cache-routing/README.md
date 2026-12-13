@@ -80,6 +80,9 @@ Responses support is a preview: vLLM renders it natively, but the router's token
 
 - Have the [proper client tools installed on your local system](../../helpers/client-setup/README.md) to use this guide.
 
+- Use a dedicated namespace where only trusted operators can create or relabel pods. KV events can contain request tokens. The [model server NetworkPolicy](modelserver/components/kv-network-policy/network-policy.yaml) limits event and replay traffic to this guide's router pods in the same namespace. Use a [network plugin that enforces NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) or isolate the model network before serving requests.
+  The policy allows HTTP serving and metrics from any source. Review those grants and any other policies that select the pods, because Kubernetes combines their allowed traffic.
+
 - Ensure your cluster has enough accelerators for your configuration (default NVIDIA GPU configuration: 2 replicas with tensor parallelism 2, 4 GPUs in total). If your cluster has fewer resources, adjust `replicas` and `--tensor-parallel-size` in the model server patch for your environment (e.g., [patch for vLLM on GPU](./modelserver/gpu/vllm/base/patch-vllm.yaml)).
 
 - For the Intel XPU overlay, install the accelerator's resource driver and verify its DeviceClass before deployment. These manifests use the `resource.k8s.io/v1` DRA APIs, which require **Kubernetes 1.34+**; on 1.32/1.33 the driver may install but the overlay will still fail to apply.
@@ -557,7 +560,7 @@ The settings below are commented out in [`router/precise-prefix-cache-routing.va
 - **Limit subscriptions to pods that publish events** with `podDiscoveryConfig.podLabelSelector`. The default (empty) selector subscribes to every model server pod in the pool. In a pool where some pods publish no KV events, such as decode-only pods in a prefill/decode deployment, set a selector (for example `llm-d.ai/role=prefill`) so the router does not dial those pods and retry indefinitely. Pods that stop matching lose their subscriber and their index entries. An invalid selector fails router startup.
 - **Warm the index from a vLLM snapshot (experimental)** with `podDiscoveryConfig.snapshotSocketPort`. A subscriber that joins mid-stream, sees its engine restart, or misses events loads the pod's KV-event snapshot in place of a full replay, so a late-starting router covers each pod's whole cache, not
   just its replay window. The export briefly stalls the engine, for a time that grows with the cache size. This requires vLLM's KV-event snapshot support ([vllm-project/vllm#57789](https://github.com/vllm-project/vllm/pull/57789)), which is not in a vLLM release yet. Upgrade the router before setting
-  `snapshot_endpoint` on vLLM: older routers cannot decode the event batches of an engine with snapshots enabled.
+  `snapshot_endpoint` on vLLM because older routers cannot decode the event batches of an engine with snapshots enabled. Add the snapshot port to the router-only ingress rule in the model server NetworkPolicy.
 
 ## Observability
 

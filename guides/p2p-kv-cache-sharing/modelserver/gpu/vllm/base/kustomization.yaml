@@ -12,6 +12,7 @@ resources:
 namePrefix: p2p-kv-cache-sharing-
 
 components:
+  - ../../../components/kv-network-policy
   - ../../../../../recipes/modelserver/components/graceful-shutdown
   - ../../../components/routing-sidecar
   # Must follow routing-sidecar, which adds the container it resolves;

@@ -6,6 +6,7 @@ resources:
 namePrefix: precise-prefix-cache-routing-cpu-vllm-
 
 components:
+  - ../../../components/kv-network-policy
   - ../../../../../recipes/modelserver/components/images/cpu-vllm/release
   - ../../../../../recipes/modelserver/components/graceful-shutdown
 

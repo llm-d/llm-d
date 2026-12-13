@@ -1,0 +1,39 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kv-ingress
+spec:
+  podSelector:
+    matchLabels:
+      llm-d.ai/guide: p2p-kv-cache-sharing
+      llm-d.ai/role: decode
+  policyTypes: [Ingress]
+  ingress:
+    # The render Service, verification jobs and PodMonitor use the engine directly.
+    - ports:
+        - port: 8000
+        - port: modelserver
+    # Kustomize adds model labels to matchLabels. The router has its own labels.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: llm-d-router-standalone
+                operator: In
+                values: [p2p-kv-cache-sharing-epp]
+        - podSelector:
+            matchExpressions:
+              - key: llm-d-router-gateway
+                operator: In
+                values: [p2p-kv-cache-sharing-epp]
+      ports:
+        - port: kv-events
+    - from:
+        - podSelector:
+            matchLabels:
+              llm-d.ai/guide: p2p-kv-cache-sharing
+              llm-d.ai/role: decode
+      ports:
+        - port: p2p
+        - port: 5600  # NIXL side channel
+        - port: 20000  # UCX_TCP_PORT_RANGE
+          endPort: 20063

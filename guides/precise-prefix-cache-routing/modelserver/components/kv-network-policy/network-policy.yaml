@@ -1,0 +1,36 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kv-ingress
+spec:
+  podSelector:
+    matchLabels:
+      llm-d.ai/guide: precise-prefix-cache-routing
+      llm-d.ai/role: decode
+  policyTypes: [Ingress]
+  ingress:
+    # Preserve the serving and metrics endpoints used by the guide.
+    - ports:
+        - port: modelserver
+    # Kustomize adds model labels to matchLabels. The router has its own labels.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: llm-d-router-standalone
+                operator: In
+                values: [precise-prefix-cache-routing-epp]
+        - podSelector:
+            matchExpressions:
+              - key: llm-d-router-gateway
+                operator: In
+                values: [precise-prefix-cache-routing-epp]
+      ports:
+        - port: kv-events
+        - port: kv-replay
+        # The NPU overlay gives each additional rank its own sockets.
+        - port: kv-events-r1
+        - port: kv-events-r2
+        - port: kv-events-r3
+        - port: kv-replay-r1
+        - port: kv-replay-r2
+        - port: kv-replay-r3

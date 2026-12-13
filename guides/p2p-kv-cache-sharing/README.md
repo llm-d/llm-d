@@ -62,6 +62,10 @@ SGLang has no equivalent of the `OffloadingConnector` P2P secondary tier, so thi
 
 - Have the [proper client tools installed on your local system](../../helpers/client-setup/README.md) to use this guide.
 
+- Use a dedicated namespace where only trusted operators can create or relabel pods. The [model server NetworkPolicy](modelserver/components/kv-network-policy/network-policy.yaml) limits KV events to this guide's router pods and cache transfers to peer model servers in the same namespace. Isolate the RDMA fabric separately.
+  Use a network plugin that enforces [NetworkPolicy port ranges](https://kubernetes.io/docs/concepts/services-networking/network-policies/#targeting-a-range-of-ports). Keep the peer rule and `UCX_TCP_PORT_RANGE` in sync for TCP transfers. If the plugin lacks range support, configure equivalent isolation before serving requests.
+  The policy allows HTTP on ports `8000` and `8200` from any source for inference, rendering, verification and monitoring. Review those grants and any other policies that select the pods, because Kubernetes combines their allowed traffic.
+
 - Ensure your cluster has enough accelerators for your configuration (default NVIDIA GPU configuration: 2 replicas with tensor parallelism 1, 2 GPUs in total, each with enough HBM for `openai/gpt-oss-120b`, e.g. H100 or H200). Each pod also requests 160 GiB of memory for its 88 GiB CPU tier; to change the replica count or the tier size, edit the model server patch for your environment (e.g., [patch for vLLM on GPU](./modelserver/gpu/vllm/base/patch-vllm.yaml)).
 
 - Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell. The router also reads it to reach gated tokenizers.
