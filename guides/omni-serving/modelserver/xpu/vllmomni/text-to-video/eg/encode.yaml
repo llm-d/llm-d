@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wan22-eg-encode
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 3660
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wan22-eg-encode
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wan22-eg-encode
+        llm-d.ai/model: Wan2.2-T2V-A14B-Diffusers
+        llm-d.ai/engine-type: vllm-omni
+        llm-d.ai/stage: encode
+    spec:
+      containers:
+        - name: modelserver
+          image: REPLACE_MODEL_SERVER_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -eo pipefail
+              exec vllm serve Wan-AI/Wan2.2-T2V-A14B-Diffusers \
+                --omni \
+                --headless \
+                --stage-id 0 \
+                --deploy-config /etc/vllm-omni/deploy.yaml \
+                --omni-master-address wan22-eg-frontend \
+                --omni-master-port 21212 \
+                --omni-replica-address "${POD_IP}" \
+                --stage-init-timeout 3600
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+                  optional: true
+            - name: OMP_NUM_THREADS
+              value: "32"
+            - name: MKL_NUM_THREADS
+              value: "32"
+            - name: KMP_AFFINITY
+              value: granularity=fine,compact,1,0
+          resources:
+            requests:
+              cpu: "32"
+              memory: 128Gi
+            limits:
+              cpu: "32"
+              memory: 128Gi
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            - name: config
+              mountPath: /etc/vllm-omni
+              readOnly: true
+            - name: model-cache
+              mountPath: /root/.cache
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
+        - name: config
+          configMap:
+            name: wan22-eg-config
+        - name: model-cache
+          emptyDir: {}

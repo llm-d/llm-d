@@ -20,7 +20,9 @@ The tasks fall into two shapes:
 Either way the router **routes on load**.
 Diffusion models generate by iterative denoising rather than autoregressive token generation, and the Qwen3-Omni pipeline runs with prefix caching off, so prefix-cache and token-load scorers have no signal.
 The `omni` router picks the pod with the shortest queue (`queue-scorer`).
-The single-endpoint routers track how many requests they have dispatched to each pod and not yet seen complete, and prefer the least busy one (`active-request-scorer`); they need no model-server metrics, which SGLang's diffusion backend does not publish. Image requests log a token-estimation error (`unsupported request body type`) because the token producer cannot parse image bodies; this does not disable `active-request-scorer`, which tracks in-flight request counts independently of token estimation. The Qwen3-TTS talker is autoregressive, so prefix-aware TTS routing is possible in principle and is tracked in [llm-d-router#2483](https://github.com/llm-d/llm-d-router/issues/2483).
+The single-endpoint routers track how many requests they have dispatched to each pod and not yet seen complete, and prefer the least busy one (`active-request-scorer`); they need no model-server metrics, which SGLang's diffusion backend does not publish.
+Image requests log a token-estimation error (`unsupported request body type`) because the token producer cannot parse image bodies; this does not disable `active-request-scorer`, which tracks in-flight request counts independently of token estimation.
+The Qwen3-TTS talker is autoregressive, so prefix-aware TTS routing is possible in principle and is tracked in [llm-d-router#2483](https://github.com/llm-d/llm-d-router/issues/2483).
 
 ### Why vLLM-Omni
 
@@ -310,7 +312,10 @@ Serves an edit-capable checkpoint, one model server per accelerator. An edit-cap
 <details>
 <summary><b>Intel XPU</b></summary>
 
-Select `ACCELERATOR_TYPE=xpu`, `MODEL_SERVER=sglang`, `TASK=image-to-image`, `INFRA_PROVIDER=base`, and `MODEL=black-forest-labs/FLUX.2-klein-4B`. SGLang serves it on 2 replicas × 1 Arc Pro B60 with `--performance-mode=memory` ([`patch-sglang.yaml`](modelserver/xpu/sglang/common/patch-sglang.yaml)), the same overlay component `text-to-image` uses; this is community support, **not** nightly E2E coverage. FLUX.2-klein-4B supports both generation and reference-image editing, so the same checkpoint serves `text-to-image` and `image-to-image`. `Qwen/Qwen-Image-Edit-2511` does not fit a single B60 (~57 GB bf16), even with `--performance-mode=memory`.
+Select `ACCELERATOR_TYPE=xpu`, `MODEL_SERVER=sglang`, `TASK=image-to-image`, `INFRA_PROVIDER=base`, and `MODEL=black-forest-labs/FLUX.2-klein-4B`.
+SGLang serves it on 2 replicas × 1 Arc Pro B60 with `--performance-mode=memory` ([`patch-sglang.yaml`](modelserver/xpu/sglang/common/patch-sglang.yaml)), the same overlay component `text-to-image` uses; this is community support, **not** nightly E2E coverage.
+FLUX.2-klein-4B supports both generation and reference-image editing, so the same checkpoint serves `text-to-image` and `image-to-image`.
+`Qwen/Qwen-Image-Edit-2511` does not fit a single B60 (~57 GB bf16), even with `--performance-mode=memory`.
 
 </details>
 <!-- tabs:end -->
@@ -350,6 +355,18 @@ kubectl apply -n ${NAMESPACE} \
   -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/text-to-video/${INFRA_PROVIDER}/
 ```
 <!-- guide:deploy.modelserver.text-to-video end -->
+
+**Disaggregated EG for `Wan-AI/Wan2.2-T2V-A14B-Diffusers` (8× Intel Arc Pro B60):**
+On 8× B60, aggregated TP4 runs out of device memory loading the second DiT expert because each rank replicates the ~10.6 GiB BF16 UMT5 text encoder, forcing 1×TP8. The [`eg` overlay](modelserver/xpu/vllmomni/text-to-video/eg/kustomization.yaml) disaggregates Stage 0 (UMT5) onto CPU (`devices: "cpu"`) and runs **2×TP4** XPU generation replicas connected via NIXL/UCX behind a single frontend orchestrator (only the frontend carries `llm-d.ai/guide=omni-serving`):
+
+```bash
+export MODEL=Wan-AI/Wan2.2-T2V-A14B-Diffusers
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/xpu/vllmomni/text-to-video/eg/
+```
+
+For cleanup of the EG overlay, run `kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/xpu/vllmomni/text-to-video/eg/`.
+For production tuning, mount a shared model cache PVC (see [Model Loading and Startup Acceleration](../../docs/operations/startup/model-loading-and-startup.md)) and optionally pin the CPU encode worker to a single NUMA socket via `taskset`/`numactl`.
 
 </details>
 <!-- tabs:end -->

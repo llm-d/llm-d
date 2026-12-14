@@ -3,4 +3,5 @@ kind: Component
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: ghcr.io/llm-d/llm-d-xpu-omni
-    newTag: sha-fb7ab707
+    # TODO: change SHA to commit id
+    newTag: sha-848691be
