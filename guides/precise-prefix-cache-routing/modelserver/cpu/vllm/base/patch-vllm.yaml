@@ -24,7 +24,7 @@ spec:
             - "--max_model_len=8192"
             - "--block-size=64"
             - "--kv-events-config"
-            - '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","replay_endpoint":"$(KV_EVENTS_REPLAY_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@Qwen/Qwen3-1.7B"}'
+            - '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","replay_endpoint":"$(KV_EVENTS_REPLAY_ENDPOINT)","topic":"kv@Qwen/Qwen3-1.7B"}'
             - "--enable-auto-tool-choice"
             - "--tool-call-parser=hermes"
             - "--reasoning-parser=qwen3"
@@ -53,12 +53,6 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-            - name: POD_PORT
-              value: "8000"
             # Pod-discovery mode: vLLM PUBs bind per-pod so every router
             # replica can dial each pod's socket independently.
             - name: KV_EVENTS_ENDPOINT

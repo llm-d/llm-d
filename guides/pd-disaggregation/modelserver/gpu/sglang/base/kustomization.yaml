@@ -7,3 +7,4 @@ resources:
 components:
   - ../../../../../recipes/modelserver/components/images/gpu-sglang/release
   - ../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
+  - ../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist

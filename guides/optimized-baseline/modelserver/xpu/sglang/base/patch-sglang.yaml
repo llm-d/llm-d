@@ -32,6 +32,8 @@ spec:
                 --device=xpu \
                 --dtype=float16 \
                 --tensor-parallel-size=1 \
+                --tool-call-parser=qwen \
+                --reasoning-parser=qwen3 \
                 --enable-metrics
           env:
             - name: HF_TOKEN

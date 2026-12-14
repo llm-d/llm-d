@@ -10,62 +10,10 @@ When deploying the Endpoint Picker (EPP) in either **Standalone** or **Gateway**
 
 ### High Availability & Scaling Modes
 
-When running multiple replicas of the Endpoint Picker (`router.epp.replicas > 1`), its behavior depends on the configured HA mode. [Router High Availability](router-high-availability.md) covers the modes in depth, together with state sharing between replicas, rotation and drain, and fail-open.
+When running multiple Endpoint Picker replicas (`router.epp.replicas > 1`), choose an HA mode based on whether you need failover capacity or horizontal routing throughput. [Router High Availability](router-high-availability.md) covers mode comparison, Helm configuration, cross-replica state sharing, rotation and drain, and fail-open.
 
-#### Active-Passive Mode
-
-In Active-Passive mode, traffic routes to primary replica(s) while standby replicas remain available for failover.
-
-- **Sizing & Capacity Impact**: Scaling standby replicas (or total replica count under single-leader election) does not increase total request throughput capacity, as only the active primary replica(s) handle external processing requests.
-- **Priority Routing (Recommended)**: In standalone service mode (`router.proxy.priorityRouting.enabled: true`), Envoy routes traffic to primary EPP replicas (Priority 0) and uses outlier detection to shift traffic to warm standby EPP replicas (Priority 1) upon primary connection failure, reducing failover switchover time to **sub-second** (`< 1s`) while preserving optimized EPP scheduling. (In GKE Gateway mode, `provider.gke.preferredBackends.enabled: true` configures equivalent primary/standby tiering via GKE Preferred Backends.)
-- **Leader Election with Fail-Open**: Coordinates a single active leader via a Kubernetes `coordination.k8s.io/Lease` (`router.epp.flags.ha-enable-leader-election: true`) while standby replicas do not serve external processing traffic until acquiring the lease. With fail-open enabled (`router.proxy.failOpen: true` in standalone mode or `router.inferencePool.failureMode: FailOpen` in Gateway mode), the proxy routes client requests directly to backend model servers to preserve request availability if the leader fails, but **leader switchover takes 10 to 30 seconds**.
-  During that window while EPP is unavailable, **routing is purely unoptimized**.
-
-```yaml
-# Priority Routing (Recommended, standalone service mode)
-router:
-  proxy:
-    mode: service
-    priorityRouting:
-      enabled: true
-      primaryReplicas: 1
-      standbyReplicas: 1
-```
-
-```yaml
-# Leader Election with Fail-Open
-router:
-  epp:
-    replicas: 2
-    flags:
-      ha-enable-leader-election: true
-  proxy:
-    failOpen: true # Standalone mode (or router.inferencePool.failureMode: FailOpen in Gateway mode)
-```
-
-#### Active-Active Mode
-
-To scale routing throughput concurrently across all EPP replicas, set `ha-enable-leader-election: false` under `router.epp.flags`:
-
-```yaml
-router:
-  epp:
-    replicas: 3
-    flags:
-      ha-enable-leader-election: false
-```
-
-- **Near-Linear Throughput Scaling**: Multiple EPP replicas share incoming request load concurrently:
-
-  | Replicas | Scaling Factor |
-  | :--- | :--- |
-  | 1 | 1.0x |
-  | 2 | 2.0x |
-  | 3 | 2.7x |
-  | 4 | 3.5x |
-
-- **Flow Control Scope**: Flow control state (queues, fairness accounting, and saturation view) is per EPP replica and not shared, so priority, fairness, and per-band capacity limits apply within each EPP replica's share of traffic.
-- **Plugin Compatibility**: EPP replicas do not share routing state by default. Active-active mode works as is with stateless schedulers (`random-picker`), session affinity that reads the endpoint from the request (`session-affinity-filter` with `encoded_endpoint_header`), and plugins that read model server metrics (queue depth or KV-cache utilization scorers). Plugins that keep per-replica state, such as in-flight load and approximate prefix caching, need a cross-replica syncer. See [Check What the Scheduling Profile Holds](router-high-availability.md#check-what-the-scheduling-profile-holds).
+- **Active-Passive (Priority Routing, GKE Preferred Backends, or Leader Election)**: Standby replicas provide failover without adding steady-state routing throughput. Use Priority Routing (`router.proxy.priorityRouting.enabled: true` in standalone service mode) or GKE Preferred Backends in gateway mode rather than leader election where available.
+- **All-Active (`router.epp.haMode: all-active`)**: All replicas serve concurrently to scale routing throughput and support HPA. Stateless and model-server-metric plugins work as is; plugins with per-replica state (such as in-flight load and approximate prefix caching) need a cross-replica syncer. See [Check What the Scheduling Profile Holds](router-high-availability.md#check-what-the-scheduling-profile-holds).
 
 #### Horizontal Pod Autoscaling (HPA)
 
