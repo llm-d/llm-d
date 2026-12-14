@@ -9,6 +9,7 @@ metadata:
     llm-d.ai/accelerator-vendor: nvidia
 spec:
   roles:
+  # yamllint disable-line rule:indentation
   - name: prefill
     metadata:
       labels:
@@ -186,7 +187,7 @@ spec:
                       --enable-scale-out \
                       $KV_EVENTS_ARGS $BLOCK_SIZE_ARGS \
                       --moe-backend deep_gemm \
-                      --all2all-backend deepep_high_throughput \
+                      --all2all-backend ${ALL2ALL_BACKEND:-deepep_high_throughput} \
                       --reasoning-parser glm45 \
                       --tool-call-parser glm47 \
                       --enable-auto-tool-choice \
@@ -547,7 +548,7 @@ spec:
                                               "kv_role":"kv_both",
                                               "kv_load_failure_policy":"fail"}' \
                       $KV_EVENTS_ARGS $BLOCK_SIZE_ARGS \
-                      --all2all-backend deepep_low_latency \
+                      --all2all-backend ${ALL2ALL_BACKEND:-deepep_low_latency} \
                       --moe-backend deep_gemm \
                       --reasoning-parser glm45 \
                       --tool-call-parser glm47 \
