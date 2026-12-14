@@ -136,3 +136,16 @@ def role_argv(rendered: str, role: str) -> list[str]:
 def test_qwen3_amd_vllm_pd_moriio_role_enables_tool_and_reasoning_parsers(overlay: str, role: str) -> None:
     argv = role_argv(render(overlay), role)
     assert_tool_and_reasoning_parsers(argv)
+
+
+def test_qwen3_amd_vllm_tokenizer_pool_matches_model_server_tool_flags() -> None:
+    # The tokenizer pool renders chat templates for the scorer; without the tool flags it answers 400 to requests with tools.
+    rendered = render("guides/precise-prefix-cache-routing/modelserver/amd/vllm/tokenizer")
+    container = next(
+        c
+        for doc in yaml.safe_load_all(rendered)
+        if doc and doc.get("kind") == "Deployment"
+        for c in doc["spec"]["template"]["spec"]["containers"]
+        if c["name"] == "tokenizer"
+    )
+    assert_tool_and_reasoning_parsers(container_argv(container))
