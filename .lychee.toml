@@ -12,16 +12,21 @@ exclude_path = [
   "proposals/",
 ]
 
-# Ignore domains that block automated link checkers (HTTP 403/WAF), serve an
-# incomplete TLS certificate chain (docs.nginx.com -> docs.f5.com), require
-# auth, or refer to local/in-cluster example endpoints in deployment guides.
+# Ignore domains that block automated link checkers (HTTP 403/405/WAF), time
+# out from GitHub Actions runners (criu.org), serve an incomplete TLS
+# certificate chain (docs.nginx.com -> docs.f5.com), require auth, or refer to
+# local/in-cluster example endpoints in deployment guides.
 exclude = [
   "^https://www\\.gnu\\.org/software/make(/.*)?$",
   "^https://www\\.envoyproxy\\.io/",
+  "^https://criu\\.org/",
   "^https://docs\\.redhat\\.com/",
   "^https://docs\\.openshift\\.com/",
   "^https://blogs\\.oracle\\.com/",
+  "^https://developers\\.birentech\\.com/",
+  "^https://egc\\.enflame-tech\\.com/",
   "^https://www\\.reddit\\.com/",
+  "^https://x\\.com/",
   "^https://docs\\.nginx\\.com/",
   "^https://docs\\.f5\\.com/",
   "^https://llm-d\\.slack\\.com/",
