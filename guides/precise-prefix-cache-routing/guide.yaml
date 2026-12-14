@@ -70,6 +70,14 @@ support:
       providers:
         - {name: base, label: "Kubernetes (base)"}
       engines: {vllm: community}
+    sim:
+      label: Simulator (CPU-only)
+      notes: "`llm-d-inference-sim` · ZMQ KV events · CPU `vllm launch render` tokenizer · 2 replicas × 100m CPU / 128 MiB"
+      model: Qwen/Qwen3-32B
+      providers:
+        - {name: base, label: "Kubernetes (base)"}
+        - {name: gke, label: "GKE"}
+      engines: {vllm: community}
 
 env:
   static:
@@ -84,7 +92,7 @@ env:
     MONITORING_VALUES: {default: ""}
     ENGINE_VALUES: {default: ""}
 
-    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", cpu, npu]}
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", cpu, npu, sim]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang]}
     # gke: GKE overlays (ACCELERATOR_TYPE=gpu, tpu/*, cpu)
     INFRA_PROVIDER: {default: base, values: [base, gke]}
@@ -146,6 +154,12 @@ deploy:
     - when: {ACCELERATOR_TYPE: [npu]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/npu.rbln.values.yaml"
+    # Lightweight EPP and Envoy requests. The tokenizer pool is a real CPU
+    # vLLM render process and is sized in the sim tokenizer overlay.
+    # skip_in: [ci] keeps README-parsing nightlies from harvesting the export.
+    - when: {ACCELERATOR_TYPE: [sim]}
+      skip_in: [ci]
+      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
 
   standalone:
     - run: |
@@ -294,6 +308,20 @@ verify:
                   -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P} Question ${i}: what is llm-d?\", \"max_tokens\": 16}"
                 sleep 3
               done'
+      # The HTTP loop above does not fail when the index missed. The simulator
+      # must record prefix hits from that burst.
+      - when: {ACCELERATOR_TYPE: [sim]}
+        run: |
+          pods=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/accelerator-variant=sim -o jsonpath='{.items[*].metadata.name}')
+          [ -n "${pods}" ] || { echo "FAIL: no simulator pods"; exit 1; }
+          total=0
+          for pod in ${pods}; do
+            n=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
+              | awk '/^vllm:prefix_cache_hits_total/ {s += $NF} END {print s + 0}')
+            echo "${pod} prefix_cache_hits_total=${n}"
+            total=$((total + n))
+          done
+          [ "${total}" -gt 0 ] || { echo "FAIL: simulator prefix cache recorded no hits"; exit 1; }
     pod_metrics:
       - run: |
           # Prefix-cache and request counters of every model server pod, read

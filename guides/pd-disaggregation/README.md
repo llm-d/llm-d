@@ -45,6 +45,7 @@ This guide includes configurations for the following accelerator and model serve
 | Biren GPU | `biren` | `Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8` | 🟡 community | — | 166M · 1P+1D, each TP=4 · NixlConnector over RDMA (UCX_TLS=rc_v) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | MTT S5000 · vLLM 1P TP=4 + 1D TP=4, Mooncake TCP; SGLang 1P+1D TP=8, Mooncake RDMA |
 | Rebellions NPU | `npu` | `MiniMaxAI/MiniMax-M2.7` | 🟡 community | — | 4 NPUs + 1 RoCE VF per pod via DRA · 1P (PP=4) + 1D (DP=4, EP) · RblnNixlConnector |
+| Simulator (CPU-only) | `sim` | `Qwen/Qwen3-32B` | 🟡 community | — | `llm-d-inference-sim` · 1P + 1D · routing sidecar · no GPU, RDMA, or HF token |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -152,7 +153,7 @@ export NAMESPACE=llm-d-pd-disaggregation
 export MONITORING=false # options: false, true
 export MONITORING_VALUES=
 export ACCELERATOR_VALUES=
-export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, iluvatar, metax, hygon, biren, mthreads, npu
+export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, iluvatar, metax, hygon, biren, mthreads, npu, sim
 export MODEL_SERVER=vllm # options: vllm, sglang
 export INFRA_PROVIDER=base # options: base, gke, gke/a4x, gke/a4xmax, coreweave, aws, cks-mooncake, nixl/base, nixl/amd-ci, nixl/oci, nixl/tensorwave, moriio/base, moriio/amd-ci, moriio/amd-ci-1p1d-tp8, rdma, rdma-sriov; valid values per accelerator: table above
 export MODEL=openai/gpt-oss-120b # set to the model your accelerator serves (Supported Accelerators and Model Servers table); the AMD MoRIIO overlays (INFRA_PROVIDER=moriio/*) serve Qwen/Qwen3-32B
@@ -207,6 +208,10 @@ kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/compone
 **Create the `llm-d-hf-token` secret** in your target namespace with the key [`HF_TOKEN`](../../helpers/hf-token.md) matching a valid HuggingFace token to pull models:
 
 <!-- guide:prerequisites.secrets start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,amd,xpu,tpu/v5p,tpu/v6,tpu/v7,tpu/v7-dynamic-slice,iluvatar,metax,hygon,biren,mthreads,npu">
+<summary><b>NVIDIA GPU / AMD GPU / Intel XPU / Google TPU v5p / Google TPU v6e / Google TPU v7 / Google TPU v7 (dynamic slicing) / Iluvatar GPU / MetaX GPU / Hygon HCU / Biren GPU / Moore Threads GPU / Rebellions NPU</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl create secret generic llm-d-hf-token \
@@ -215,6 +220,9 @@ kubectl create secret generic llm-d-hf-token \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.secrets end -->
 
 ## Installation Instructions
@@ -739,6 +747,36 @@ for role in prefill decode; do
   done
 done
 ```
+<!-- variants:start -->
+<details data-when="ACCELERATOR_TYPE=sim">
+<summary><b>Simulator (CPU-only)</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+fail=0
+prefill_pods=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill -o jsonpath='{.items[*].metadata.name}')
+decode_pods=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=decode -o jsonpath='{.items[*].metadata.name}')
+[ -n "${prefill_pods}" ] && [ -n "${decode_pods}" ] || { echo "FAIL: missing prefill or decode pods"; exit 1; }
+prefill_total=0
+for pod in ${prefill_pods}; do
+  n=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
+    | awk '/^vllm:prompt_tokens_total/ {s += $NF} END {print s + 0}')
+  echo "prefill ${pod} prompt_tokens_total=${n}"
+  prefill_total=$((prefill_total + n))
+done
+transfer_total=0
+for pod in ${decode_pods}; do
+  n=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8200/proxy/metrics" \
+    | awk '/^vllm:prompt_tokens_by_source_total/ && /source="external_kv_transfer"/ {s += $NF} END {print s + 0}')
+  echo "decode ${pod} external_kv_transfer=${n}"
+  transfer_total=$((transfer_total + n))
+done
+[ "${prefill_total}" -gt 0 ] && [ "${transfer_total}" -gt 0 ] || { echo "FAIL: simulator did not record a KV transfer"; exit 1; }
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:verify.tests.pod_metrics end -->
 
 On Rebellions NPU the decode pod runs one API server per data-parallel rank (ports 8200-8203); the loop reads rank 0, which serves a share of the requests.

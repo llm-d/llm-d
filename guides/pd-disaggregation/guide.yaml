@@ -115,6 +115,14 @@ support:
       providers:
         - {name: base, label: "Kubernetes (base)"}
       engines: {vllm: community}
+    sim:
+      label: Simulator (CPU-only)
+      notes: "`llm-d-inference-sim` · 1P + 1D · routing sidecar · no GPU, RDMA, or HF token"
+      model: Qwen/Qwen3-32B
+      providers:
+        - {name: base, label: "Kubernetes (base)"}
+        - {name: gke, label: "GKE"}
+      engines: {vllm: community}
 
 env:
   static:
@@ -130,7 +138,7 @@ env:
     # Extra router values for accelerators that need them (set by deploy.accelerator_values).
     ACCELERATOR_VALUES: {default: ""}
 
-    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, npu]}
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, npu, sim]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang]}
     # The overlay is modelserver/<ACCELERATOR_TYPE>/<MODEL_SERVER>/<INFRA_PROVIDER>/.
     # The leaf selects the platform and, where an accelerator offers multiple
@@ -181,7 +189,8 @@ prerequisites:
       run: kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/model-cache/model-cache-pvc.yaml
 
   secrets:
-    - skip_in: [ci]
+    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, npu]}
+      skip_in: [ci]
       run: |
         kubectl create secret generic llm-d-hf-token \
           --from-literal="HF_TOKEN=${HF_TOKEN}" \
@@ -223,6 +232,13 @@ deploy:
     - when: {ACCELERATOR_TYPE: ["tpu/v7"], MODEL_SERVER: [vllm]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.values.yaml"
+    # Lightweight EPP and Envoy requests for Kind and CI runners.
+    # skip_in: [ci] keeps README-parsing nightlies from harvesting the export;
+    # guide.py emit --context ci also omits it, so a sim run under that context
+    # must pass -f guides/recipes/router/features/sim.values.yaml itself.
+    - when: {ACCELERATOR_TYPE: [sim]}
+      skip_in: [ci]
+      run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
 
   standalone:
     - run: |
@@ -296,6 +312,12 @@ deploy:
         run: |
           kubectl apply -n ${NAMESPACE} \
             -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+    # Plain Deployments, not a DisaggregatedSet, so this path does not install LWS.
+    sim:
+      - when: {ACCELERATOR_TYPE: [sim]}
+        run: |
+          kubectl apply -n ${NAMESPACE} \
+            -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 
   monitoring:
     - when: {MONITORING: ["true"]}
@@ -343,6 +365,30 @@ verify:
                 | grep -E '^(vllm:(request_success_total|prompt_tokens_total|external_prefix_cache_hits_total)|sglang:(num_requests_total|prompt_tokens_total))' || true
             done
           done
+      # The simulator records a remote prefill as external_kv_transfer. The GPU
+      # scrape above looks for vllm:external_prefix_cache_hits_total, which the
+      # simulator does not emit.
+      - when: {ACCELERATOR_TYPE: [sim]}
+        run: |
+          fail=0
+          prefill_pods=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill -o jsonpath='{.items[*].metadata.name}')
+          decode_pods=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=decode -o jsonpath='{.items[*].metadata.name}')
+          [ -n "${prefill_pods}" ] && [ -n "${decode_pods}" ] || { echo "FAIL: missing prefill or decode pods"; exit 1; }
+          prefill_total=0
+          for pod in ${prefill_pods}; do
+            n=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
+              | awk '/^vllm:prompt_tokens_total/ {s += $NF} END {print s + 0}')
+            echo "prefill ${pod} prompt_tokens_total=${n}"
+            prefill_total=$((prefill_total + n))
+          done
+          transfer_total=0
+          for pod in ${decode_pods}; do
+            n=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8200/proxy/metrics" \
+              | awk '/^vllm:prompt_tokens_by_source_total/ && /source="external_kv_transfer"/ {s += $NF} END {print s + 0}')
+            echo "decode ${pod} external_kv_transfer=${n}"
+            transfer_total=$((transfer_total + n))
+          done
+          [ "${prefill_total}" -gt 0 ] && [ "${transfer_total}" -gt 0 ] || { echo "FAIL: simulator did not record a KV transfer"; exit 1; }
     router_metrics:
       # The router's /metrics endpoint requires authentication unless the
       # monitoring values (MONITORING=true) are applied.
