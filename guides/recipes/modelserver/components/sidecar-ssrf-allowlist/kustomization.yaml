@@ -29,6 +29,9 @@ patches:
         name: any
       spec:
         roles:
+          # Keep prefill before decode so strategic merge does not move decode
+          # to roles/0 and break role-order checks (e.g. safe-rollouts.md).
+          - name: prefill
           - name: decode
             spec:
               leaderWorkerTemplate:
