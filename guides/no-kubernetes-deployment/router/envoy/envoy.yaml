@@ -14,6 +14,14 @@
 # ext_proc to localhost:9002 with the same processing modes and timeouts,
 # ORIGINAL_DST routing on the x-gateway-destination-endpoint header, and
 # the same circuit-breaker thresholds and gRPC health checks for the EPP.
+#
+# Tracing is on, as with router.proxy.tracing.enabled=true in the preset:
+# Envoy samples 10% of requests (the preset's samplingPercentage default)
+# and exports its spans over OTLP/gRPC to 127.0.0.1:4317, the address the
+# EPP also exports to by default. Nothing has to listen there; spans that
+# cannot be exported are dropped. The one addition over the preset is
+# spawn_upstream_span, which gives the request to the model server its own
+# span.
 
 admin:
   address:
@@ -35,6 +43,26 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: http-8081
+                # Envoy propagates trace context on the ext_proc gRPC stream only
+                # when the connection manager has a tracer.
+                tracing:
+                  # Percentage of requests without an incoming sampling decision to
+                  # trace. With its default parent-based sampler the EPP follows this
+                  # decision. Set 100 to trace every request.
+                  random_sampling:
+                    value: 10
+                  # A separate span for the request to the model server, as Envoy
+                  # recommends when it runs as a standalone proxy.
+                  spawn_upstream_span: true
+                  provider:
+                    name: envoy.tracers.opentelemetry
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.config.trace.v3.OpenTelemetryConfig
+                      grpc_service:
+                        envoy_grpc:
+                          cluster_name: otel_collector
+                        timeout: 1s
+                      service_name: envoy-proxy
                 route_config:
                   name: vllm
                   virtual_hosts:
@@ -136,3 +164,22 @@ static_resources:
                     socket_address:
                       address: 127.0.0.1
                       port_value: 9002
+
+    # OTLP/gRPC collector for Envoy's spans (see the tracing block above).
+    - name: otel_collector
+      type: STATIC
+      connect_timeout: 1s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: otel_collector
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 4317
