@@ -73,11 +73,13 @@ router:
         flowControl:
           saturationDetector:
             pluginRef: utilization-detector
-          # Zero-shedding buffering defaults: hold excess traffic in EPP memory
-          # so vLLM waiting queues stay bounded without cache-blind 429 drops.
-          # Set defaultRequestTTL (e.g. "60s") below your client timeout if you
-          # want Flow Control to evict stale queued requests.
-          maxBytes: 0
+          # High-capacity buffering defaults: hold excess traffic in EPP memory
+          # so vLLM waiting queues stay bounded without cache-blind 429 drops,
+          # while capping global buffered bytes at 10Gi (safely below the 16Gi
+          # EPP memory limit in base.values.yaml). Set defaultRequestTTL
+          # (e.g. "60s") below your client timeout if you want Flow Control to
+          # evict stale queued requests.
+          maxBytes: "10Gi"
           maxRequests: 0
           defaultRequestTTL: "0s"
           priorityBands:

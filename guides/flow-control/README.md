@@ -606,27 +606,26 @@ flowchart LR
 
 #### 1. Deploy the Cascade-Protection Router Profile
 
-Use [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml), which combines the [Optimized Baseline](../optimized-baseline/README.md) scheduling stack (`approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-affinity-filter`, `token-load-scorer`) with EPP Flow Control and the three priority bands from [objectives.yaml](./objectives.yaml) (`100`, `0`, `-10`):
+Point `ROUTER_VALUES` at [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml), which combines the [Optimized Baseline](../optimized-baseline/README.md) scheduling stack (`approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-affinity-filter`, `token-load-scorer`) with EPP Flow Control and the three priority bands from [objectives.yaml](./objectives.yaml) (`100`, `0`, `-10`):
 
 ```bash
-helm upgrade --install ${GUIDE_NAME} \
-    ${ROUTER_STANDALONE_CHART} \
-    -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
-    -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/flow-control-cascade-protection.values.yaml \
-    ${EXTRA_HELM_ARGS} \
-    -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
+export ROUTER_VALUES=${REPO_ROOT}/guides/${GUIDE_NAME}/router/flow-control-cascade-protection.values.yaml
+```
 
+Then re-run the **Standalone Mode** or **Gateway Mode** `helm upgrade --install` command from [Deploy the Router](#1-deploy-the-router) (matching your initial installation so a Gateway Mode release and its `HTTPRoute` stay intact), and wait for the EPP rollout:
+
+```bash
 kubectl rollout status deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=300s
 ```
 
 > [!NOTE]
 >
 > * [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml) uses `approx-prefix-cache-producer` so it works directly with this guide's default model servers (no ZMQ KV-event configuration required). For ZMQ-backed exact KV-block tracking, apply the same `flowControl` section on top of the [Precise Prefix Cache Routing](../precise-prefix-cache-routing/README.md) guide.
-> * This profile uses `utilization-detector` (`queueDepthThreshold: 8`, `kvCacheUtilThreshold: 0.85`) with zero-shedding buffering defaults (`defaultRequestTTL: "0s"`, generous band limits) so Flow Control bounds GPU queues without cache-blind drops. For production deployments, see [Tune Flow Control Concurrency](../../docs/operations/traffic/flow-control-tuning.md) to evaluate `concurrency-detector` (`concurrencyMode: hybrid`) and set `defaultRequestTTL` below your client timeout.
+> * This profile uses `utilization-detector` (`queueDepthThreshold: 8`, `kvCacheUtilThreshold: 0.85`) with high-capacity buffering defaults (`maxBytes: "10Gi"` globally — below the `16Gi` EPP memory limit in `base.values.yaml` — `defaultRequestTTL: "0s"`, and generous per-band limits) so Flow Control bounds GPU queues without cache-blind drops. For production deployments, see [Tune Flow Control Concurrency](../../docs/operations/traffic/flow-control-tuning.md) to evaluate `concurrency-detector` (`concurrencyMode: hybrid`) and set `defaultRequestTTL` below your client timeout.
 
 #### 2. Verify Cascade Mitigation Under Overload
 
-This verification reproduces the pod-crash lifecycle on the guide's default **2 replicas (4 GPUs)**: warm two distinct long prefixes across the two pods (`Prefix A` on Pod 1, `Prefix B` on Pod 2), force-delete one pod so its prefix turns into real `no_match` cold misses during the outage, and drive mixed traffic both **during the outage** and **immediately after the replacement pod comes back Ready** (1 warm survivor + 1 cold recreated pod).
+This verification reproduces the pod-crash lifecycle on the guide's default **2 replicas (4 GPUs)**: warm two distinct long prefixes across the two pods (`Prefix A` on Pod 1, `Prefix B` on Pod 2), force-delete one pod so its prefix turns into cold misses during the outage, and drive mixed traffic both **during the outage** and **immediately after the replacement pod comes back Ready** (1 warm survivor + 1 cold recreated pod).
 
 > [!NOTE]
 >
@@ -634,7 +633,7 @@ This verification reproduces the pod-crash lifecycle on the guide's default **2 
 
 1. **Apply [objectives.yaml](./objectives.yaml)** (if not already applied in Use Case 1), confirm both model server replicas are Ready (`kubectl get pods -l llm-d.ai/guide=${GUIDE_NAME} -n ${NAMESPACE}`), and open the `curl-debug` shell from [Proof of Queuing](#3-proof-of-queuing).
 
-2. **Prepare two distinct long shared prefixes (~9k–10k tokens each) and mixed burst payloads** inside `curl-debug`. Each burst request shares ~88% of either `Prefix A` or `Prefix B` (above `affinityThreshold: 0.80`) plus a unique ~1,500-token question suffix:
+2. **Prepare two distinct long shared prefixes (~19k tokens each on `Qwen/Qwen3-32B`) and mixed burst payloads** inside `curl-debug`. Each burst request pairs `Prefix A` or `Prefix B` with a unique ~4k-token question suffix (~23.5k tokens total, above `affinityThreshold: 0.80`):
 
     ```bash
     awk 'BEGIN{for(i=1;i<=5000;i++) printf "alpha%d ", i%1000}' > /tmp/prefix_a.txt
@@ -683,11 +682,11 @@ This verification reproduces the pod-crash lifecycle on the guide's default **2 
     kubectl delete pod "${VICTIM_POD}" -n "${NAMESPACE}" --grace-period=0 --force
     ```
 
-5. **Wave 1 (Outage) — drive mixed `Prefix A` + `Prefix B` load while only 1 pod is Ready.** Back in `curl-debug`, send 30 concurrent mixed requests while the replacement pod is still booting. Half match the surviving pod's warm prefix and half become real `no_match` cold misses for the crashed pod's prefix, causing EPP Flow Control to buffer the surge upstream:
+5. **Wave 1 (Outage) — drive mixed `Prefix A` + `Prefix B` load while only 1 pod is Ready.** Back in `curl-debug`, send all 60 concurrent mixed requests while the replacement pod is still booting (using 60 requests and `0.5s` polling keeps the EPP queue observable even on high-throughput GPUs such as H200). Half match the surviving pod's warm prefix and half become cold misses for the crashed pod's prefix, causing EPP Flow Control to buffer the surge upstream (and because only one pod remains Ready, `prefix-cache-affinity-filter` records `outcome="not_applicable"` during the outage):
 
     ```bash
     : > /tmp/codes_outage.txt
-    for i in $(seq 1 30); do
+    for i in $(seq 1 60); do
       curl -s -o /dev/null -w "%{http_code}\n" --max-time 300 -X POST \
         -H "Content-Type: application/json" \
         -H "x-llm-d-inference-fairness-id: tenant-a" \
@@ -697,11 +696,11 @@ This verification reproduces the pod-crash lifecycle on the guide's default **2 
 
     TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
     PEAK_OUTAGE=0
-    for i in $(seq 1 20); do
+    for i in $(seq 1 40); do
       Q=$(curl -s -H "Authorization: Bearer ${TOKEN}" http://${GUIDE_NAME}-epp:9090/metrics \
-        | awk '/llm_d_epp_flow_control_queue_size/ {s+=$2} END {print s+0}')
+        | awk '/^llm_d_epp_flow_control_queue_size\{/ {s+=$2} END {print s+0}')
       [ "$Q" -gt "$PEAK_OUTAGE" ] && PEAK_OUTAGE=$Q
-      sleep 1
+      sleep 0.5
     done
     wait
     echo "Wave 1 (outage) HTTP summary:" && sort /tmp/codes_outage.txt | uniq -c
@@ -728,21 +727,21 @@ This verification reproduces the pod-crash lifecycle on the guide's default **2 
 
     TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
     PEAK_REC=0
-    for i in $(seq 1 20); do
+    for i in $(seq 1 40); do
       Q=$(curl -s -H "Authorization: Bearer ${TOKEN}" http://${GUIDE_NAME}-epp:9090/metrics \
-        | awk '/llm_d_epp_flow_control_queue_size/ {s+=$2} END {print s+0}')
+        | awk '/^llm_d_epp_flow_control_queue_size\{/ {s+=$2} END {print s+0}')
       [ "$Q" -gt "$PEAK_REC" ] && PEAK_REC=$Q
-      sleep 1
+      sleep 0.5
     done
     wait
 
     END_Q=$(curl -s -H "Authorization: Bearer ${TOKEN}" http://${GUIDE_NAME}-epp:9090/metrics \
-      | awk '/llm_d_epp_flow_control_queue_size/ {s+=$2} END {print s+0}')
+      | awk '/^llm_d_epp_flow_control_queue_size\{/ {s+=$2} END {print s+0}')
     echo "Wave 2 (post-recovery) HTTP summary:" && sort /tmp/codes_recovery.txt | uniq -c
     echo "Wave 2 flow-control queue depth: peak=${PEAK_REC}, drained=${END_Q} (expected 0)"
 
     curl -s -H "Authorization: Bearer ${TOKEN}" http://${GUIDE_NAME}-epp:9090/metrics \
-      | grep llm_d_epp_prefix_cache_affinity_filter_decisions_total
+      | grep '^llm_d_epp_prefix_cache_affinity_filter_decisions_total'
     ```
 
     A healthy, non-cascading recovery shows:
@@ -757,7 +756,7 @@ This verification reproduces the pod-crash lifecycle on the guide's default **2 
     exit
     ```
 
-    *(If returning to the default guide profile afterward, re-run the [Deploy the Router](#1-deploy-the-router) command with `${ROUTER_VALUES}`.)*
+    *(If returning to the default guide profile afterward, reset `export ROUTER_VALUES=${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml` and re-run the matching command in [Deploy the Router](#1-deploy-the-router).)*
 
 #### 3. Recommended: Cache-Aware Cold-Miss Shedding with `prefix-cache-aware-admitter` (Alpha)
 
@@ -765,25 +764,53 @@ Flow Control alone breaks the post-recovery cascade (keeping `load_override` bou
 
 For fleet-wide outage protection, layer **`prefix-cache-aware-admitter`** (**Alpha**, [llm-d-router#3465](https://github.com/llm-d/llm-d-router/pull/3465)) directly on top of Flow Control:
 
-* **Enable the plugin:** Uncomment `router.epp.flags.allow-experimental-plugins: true` and the `prefix-cache-aware-admitter` plugin block (`shedThreshold: 0.85`, `minHitRatio: 0.60`) in [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml), then re-run `helm upgrade`.
+* **Enable the plugin:** Uncomment `router.epp.flags.allow-experimental-plugins: true` and the `prefix-cache-aware-admitter` plugin block (`shedThreshold: 0.85`, `minHitRatio: 0.60`) in [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml), keep `ROUTER_VALUES` pointed at that file, re-run the matching command from [Deploy the Router](#1-deploy-the-router), and wait for `kubectl rollout status deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=300s`.
 * **How it interacts with `objectives.yaml`:** `prefix-cache-aware-admitter` only evaluates **sheddable** traffic (`priority < 0`) once pool saturation reaches `shedThreshold` (`0.85`). With [objectives.yaml](./objectives.yaml):
   * `premium-traffic` (`priority: 100`) and `standard-traffic` (`priority: 0`) are **never shed** by the admitter.
   * `best-effort-traffic` (`priority: -10`) is admitted when at least one live pod holds `>= 60%` of its prompt in KV cache (`outcome="admitted_hot"`), and fast-failed with `HTTP 429` (`x-llm-d-request-dropped-reason: rejected-saturated`, `outcome="shed_cold"`) when cold — preventing cold prefills from thrashing surviving KV caches.
-* **Verify admitter decisions** by repeating **Wave 1 (Outage)** above with `-H "x-llm-d-inference-objective: best-effort-traffic"`: cold requests targeting the crashed pod's prefix increment `outcome="shed_cold"` (`HTTP 429`) once saturation crosses `0.85`, while warm requests targeting the surviving pod's prefix increment `outcome="admitted_hot"` (`HTTP 200`):
+* **Re-prepare the outage state (repeat Steps 2.1 through 2.4):** After `helm upgrade` completes, repeat Steps 2.1 through 2.4 above — open a new `curl-debug` shell, regenerate `/tmp/req_*.json`, re-warm both pods (the upgrade restarts EPP and clears `approx-prefix-cache-producer`'s in-memory index, so skipping warmup prevents `admitted_hot` matches), and force-delete 1 pod to recreate the outage (Step 2.6 restored both pods).
+* **Verify admitter decisions:** Back in `curl-debug` while only 1 pod is Ready, send a mixed `best-effort-traffic` burst pairing 15 warmed-prefix requests (`/tmp/req_1..15.json`) with 15 distinct uncached prefixes (`/tmp/cold_1..15.json`, so an early request admitted below `shedThreshold` cannot warm the same prefix in `approx-prefix-cache-producer` for every subsequent cold request).
+  Requests arriving before saturation reaches `0.85` record `outcome="admitted_below_threshold"`; once saturation crosses `0.85`, warm requests matching the surviving pod's prefix record `outcome="admitted_hot"` (`HTTP 200`), and cold requests record `outcome="shed_cold"` (`HTTP 429`, `x-llm-d-request-dropped-reason: rejected-saturated`):
 
   ```bash
+  for i in $(seq 1 15); do
+    awk -v id="$i" 'BEGIN{for(j=1;j<=5000;j++) printf "cold%d_%d ", id, j%1000}' \
+      | jq -Rs --arg m "${MODEL_NAME}" '{model: $m, prompt: ., max_tokens: 300, ignore_eos: true}' \
+      > "/tmp/cold_${i}.json"
+  done
+
+  : > /tmp/codes_admitter.txt
+  for i in $(seq 1 15); do
+    curl -s -o /dev/null -w "warm %{http_code}\n" --max-time 300 -X POST \
+      -H "Content-Type: application/json" \
+      -H "x-llm-d-inference-fairness-id: tenant-a" \
+      -H "x-llm-d-inference-objective: best-effort-traffic" \
+      -d @"/tmp/req_${i}.json" http://${IP}/v1/completions >> /tmp/codes_admitter.txt &
+    curl -s -o /dev/null -w "cold %{http_code}\n" --max-time 300 -X POST \
+      -H "Content-Type: application/json" \
+      -H "x-llm-d-inference-fairness-id: tenant-a" \
+      -H "x-llm-d-inference-objective: best-effort-traffic" \
+      -d @"/tmp/cold_${i}.json" http://${IP}/v1/completions >> /tmp/codes_admitter.txt &
+  done
+  wait
+  sort /tmp/codes_admitter.txt | uniq -c
+
   TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
   curl -s -H "Authorization: Bearer ${TOKEN}" http://${GUIDE_NAME}-epp:9090/metrics \
-    | grep llm_d_epp_prefix_cache_aware_admitter_decisions_total
+    | grep '^llm_d_epp_prefix_cache_aware_admitter_decisions_total'
+  rm -f /tmp/cold_*.json /tmp/codes_admitter.txt
   ```
+
+  *(Wait for the replacement pod to recover as in Step 2.6, and clean up `/tmp/req_*.json` and exit `curl-debug` as in Step 2.8.)*
 
 ##### Reference Results (8 × TP=2 H200, 4/8 Pod Outage)
 
-On an 8-replica `Qwen/Qwen3-32B` (TP=2 H200) cluster under sustained `20 QPS × 720 s` long-context traffic (`12k` shared prefix + `1.2k` question + `300` output tokens, `14,400` requests, `120 s` timeout, 4/8 pods force-deleted at `+150 s`, [llm-d-router#4042 verification](https://github.com/llm-d/llm-d-router/issues/4042#issuecomment-7562961730)):
+Results below are from an 8-replica `Qwen/Qwen3-32B` (TP=2 H200) cluster under sustained `20 QPS × 720 s` long-context traffic (`12k` shared prefix + `1.2k` question + `300` output tokens, `14,400` requests, `120 s` timeout, 4/8 pods force-deleted at `+150 s`, [llm-d-router#4042 verification](https://github.com/llm-d/llm-d-router/issues/4042#issuecomment-7562961730)).
+All three reference runs used `precise-prefix-cache-producer` (ZMQ-backed KV-event tracking, rather than `approx-prefix-cache-producer` in the shipped profile above) with `speculativeIndexing` and `speculativeLifecycleRelease` enabled (`peakPrefillThroughput: 15981`, `maxTTFTPenaltyMs: 5000`, `affinityThreshold: 0.80`):
 
 | Configuration | Completed (`200 OK`) | Timeouts / `HTTP 429` | TTFT `p50 / p90` | Full-Run `load_override` | Outage / Late 2m Hit Rate | Peak GPU Queue |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Flow Control OFF (`ttftEstimate: full` + `maxColdKVCacheUsage: 0.85` + speculative indexing) | `33.8%` | `9,540` / `0` | `0.16 s / 67.0 s` | `1,015` | `51.5% / 59.6%` | `2,373` |
+| Flow Control OFF (`ttftEstimate: full` + `maxColdKVCacheUsage: 0.85`) | `33.8%` | `9,540` / `0` | `0.16 s / 67.0 s` | `1,015` | `51.5% / 59.6%` | `2,373` |
 | **Flow Control ON** (`utilization-detector` `Q=8, KV=0.85`) | **`90.2%`** | `1,388` / `0` | **`0.15 s`** / `69.1 s` | `126` | `61.0% /` **`99.9%`** | `195` |
 | **Flow Control ON + `prefix-cache-aware-admitter`** (sheddable traffic, `priority < 0`) | **`91.5%`** | **`0`** / `1,195` | **`0.33 s / 0.71 s`** | **`0`** | **`84.8%`** / `93.1%` | **`9`** |
 
