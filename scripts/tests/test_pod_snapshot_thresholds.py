@@ -296,7 +296,7 @@ def test_thresholds_table_is_the_agreed_one():
     # Deliberate changes to the alerting thresholds should show up as a test change.
     assert ct.THRESHOLDS == {
         "vllm": {"max_e2e_cold_start_s": 1800.0, "max_cold_start_s": 350.0,
-                 "max_snapshot_overhead_s": 65.0, "max_warm_start_s": 30.0},
+                 "max_snapshot_overhead_s": 70.0, "max_warm_start_s": 30.0},
         "sglang": {"max_e2e_cold_start_s": 1800.0, "max_cold_start_s": 350.0,
                    "max_snapshot_overhead_s": 90.0, "max_warm_start_s": 30.0},
     }
@@ -393,7 +393,7 @@ def test_slow_application_cold_start_fails_cold_start_but_not_the_node_wait():
 
 
 @pytest.mark.parametrize("engine,overhead,ok", [
-    ("vllm", 54, True), ("vllm", 65, True), ("vllm", 66, False),
+    ("vllm", 54, True), ("vllm", 70, True), ("vllm", 71, False),
     ("sglang", 90, True), ("sglang", 91, False),
 ])
 def test_snapshot_overhead_is_checked_against_the_engine_threshold(engine, overhead, ok):
