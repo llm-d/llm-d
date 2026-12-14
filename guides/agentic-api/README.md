@@ -190,6 +190,24 @@ kubectl apply -n ${NAMESPACE} \
 ```
 <!-- guide:deploy.modelserver end -->
 
+Wait for the model servers to become available. The Agentic API readiness
+probe checks the inference backend through the router.
+
+<!-- guide:deploy.ready start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu">
+<summary><b>NVIDIA GPU</b></summary>
+
+```bash
+# The model servers become Available once the engine has loaded the model
+kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
+  -l llm-d.ai/guide=optimized-baseline --timeout=30m
+```
+
+</details>
+<!-- variants:end -->
+<!-- guide:deploy.ready end -->
+
 **(Rebellions NPU only) Wait for the model server**, which compiles the model on its first start, before the agentic-api rollout below checks it:
 
 <!-- guide:deploy.modelserver_ready[0] start -->
@@ -223,23 +241,6 @@ kubectl kustomize ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/base \
 kubectl rollout status -n ${NAMESPACE} deployment/agentic-api --timeout=120s
 ```
 <!-- guide:deploy.agentic_api end -->
-
-### 5. Wait for the Model Servers
-
-<!-- guide:deploy.ready start -->
-<!-- variants:start -->
-<details open data-when="ACCELERATOR_TYPE=gpu">
-<summary><b>NVIDIA GPU</b></summary>
-
-```bash
-# The model servers become Available once the engine has loaded the model
-kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
-  -l llm-d.ai/guide=optimized-baseline --timeout=30m
-```
-
-</details>
-<!-- variants:end -->
-<!-- guide:deploy.ready end -->
 
 ## Verification
 
@@ -304,7 +305,7 @@ export LLM_API_BASE=pd-disaggregation-epp.${NAMESPACE}.svc.cluster.local:80
 export MODEL=openai/gpt-oss-120b
 ```
 
-Then create the PostgreSQL credentials and run installation steps 3 and 4 and the verification; skip steps 1, 2 and 5, which the other guide covers. To remove it, run only the `agentic-api` and PostgreSQL [cleanup](#cleanup) steps.
+Create the PostgreSQL credentials, then complete installation steps 3 and 4 and the verification. The other guide covers steps 1 and 2. To remove it, run only the `agentic-api` and PostgreSQL [cleanup](#cleanup) steps.
 
 The other guide's model server must be started with the tool-calling flags for its model (`--enable-auto-tool-choice` and the parsers on vLLM; `--tool-call-parser` and `--reasoning-parser` on SGLang), or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` or `sglang.launch_server` args. Where the overlay runs the engine from a `command: ["/bin/bash", "-c"]` script, they go on the launch line inside the script.
 
