@@ -47,16 +47,11 @@ The injected affinity is required, so check the key exists on your accelerator n
 
 ## Keeping P/D Pairs Inside a Slice (Router Topology Affinity)
 
-The router discovers prefill and decode pods as flat pools and may pair a prefill in one slice with a decode in another. To keep pairs inside a slice, use the router's [topology-affinity plugins](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/datalayer/attribute/topology/README.md) with the `disaggregatedset.x-k8s.io/slice` pod label as the tightest level:
+The router discovers prefill and decode pods as flat pools and can pair a prefill in one slice with a decode in another.
+To keep pairs inside one slice, set `hostname: disaggregatedset.x-k8s.io/slice` on `topology-extractor` and enable `topology-affinity-filter` and `topology-affinity-scorer`.
+Same slice implies physical proximity only when you enable `placementPolicy`.
 
-```yaml
-plugins:
-- type: topology-extractor
-  parameters:
-    hostname: disaggregatedset.x-k8s.io/slice # "same host" now means "same slice"
-```
-
-Add `topology-affinity-scorer` (prefer) or `topology-affinity-filter` (require) to the prefill scheduling profile; see the [sample P/D topology EPP config](https://github.com/llm-d/llm-d-router/blob/main/test/e2e/artifacts/config/pd-topology-epp-config.yaml). Same slice implies physical proximity only when placement policy is enabled.
+See [Topology-Aware P/D Colocation](./topology-affinity.md) for single-EPP (`prefill-first` and `decode-first`) and Coordinator configurations.
 
 ## Autoscaling Roles
 

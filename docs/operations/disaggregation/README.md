@@ -12,6 +12,10 @@ Operational behavior differs by model server engine:
 * **[SGLang Operations](./sglang.md)** — Lazy connection establishment via prefill bootstrap server, heartbeat-based fault isolation, waiting timeouts, and rollout compatibility.
 * **[DisaggregatedSet Operations](./disaggregatedset.md)** — Slices, rollouts, placement policy, router slice affinity, and per-role autoscaling for the `DisaggregatedSet` that runs the P/D and wide-ep paths.
 
+## Routing Guides
+
+* **[Topology-Aware P/D Colocation](./topology-affinity.md):** Colocate prefill and decode pods in the same interconnect domain with `stageOrder: prefill-first` or Coordinator topology headers.
+
 ## Rollout Guides
 
 * **[Safe Rollouts with DisaggregatedSet](./safe-rollouts.md)** — Roll out a new P/D version under live traffic without failed requests or cross-version prefill/decode pairs: the router's rollout screener, graceful drain settings, and automatic or step-by-step canary rollouts.
