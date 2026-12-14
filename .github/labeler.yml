@@ -87,6 +87,7 @@ area/ci:
           - ".editorconfig"
           - ".gitattributes"
           - ".gitignore"
+          - ".lychee.toml"
           - ".markdownlint.json"
           - ".pre-commit-config.yaml"
           - ".prowlabels.yaml"

@@ -1,0 +1,34 @@
+name: Check Typos
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'release-*'
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  # github.event.pull_request.number is null outside pull_request, so the group
+  # falls back to github.ref. Creating a gh-readonly-queue branch raises both a
+  # push and a merge_group event on that same ref, so github.event_name keeps
+  # the two runs in separate groups instead of cancelling each other.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check typos
+        uses: crate-ci/typos@v1.52.2

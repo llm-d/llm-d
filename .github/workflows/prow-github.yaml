@@ -14,6 +14,8 @@ jobs:
       # `/approve` is not enabled: approval is a GitHub review from a code owner
       # (CODEOWNERS). In a repository without OWNERS files the command makes the
       # github-actions bot submit an approving review for any org member.
+      # Omit `/hold` here; pr-hold-comment.yml handles /hold and /hold cancel
+      # natively using the `hold` label so the two workflows do not race.
       prow-commands: |
         /assign
         /unassign
@@ -27,6 +29,5 @@ jobs:
         /reopen
         /lock
         /milestone
-        /hold
         /cc
         /uncc

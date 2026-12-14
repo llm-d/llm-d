@@ -1,0 +1,88 @@
+name: Markdown Link Checker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-for-markdown-files:
+    # pull_request_target fires even when GITHUB_TOKEN creates a PR. We register
+    # pull_request_target so bot-created PRs get a "skipped" conclusion that
+    # satisfies branch protection, while pull_request handles human PRs.
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      src: ${{ steps.filter.outputs.src }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            src:
+              - '**/*.md'
+              - '.lychee.toml'
+              - '.github/workflows/md-link-check.yml'
+
+  lychee:
+    name: Check Markdown Links
+    needs: check-for-markdown-files
+    if: >-
+      !cancelled() &&
+      github.event_name != 'pull_request_target' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        (needs.check-for-markdown-files.result == 'success' && needs.check-for-markdown-files.outputs.src == 'true')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # A missing cache is fine. Lychee then checks every link.
+      - id: cache-key
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore lychee cache
+        id: lychee-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .lycheecache
+          key: lychee-${{ hashFiles('.lychee.toml') }}-${{ steps.cache-key.outputs.date }}
+          restore-keys: |
+            lychee-${{ hashFiles('.lychee.toml') }}-
+
+      - name: Run lychee link checker
+        uses: lycheeverse/lychee-action@v2.9.0
+        with:
+          args: '--config .lychee.toml --cache --max-cache-age 1d --verbose --no-progress "**/*.md"'
+          fail: true
+
+      # Save the cache so later runs send fewer requests and finish faster.
+      # This also runs when the check fails, so links that passed are still saved.
+      - name: Save lychee cache
+        if: ${{ !cancelled() && steps.lychee-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .lycheecache
+          key: lychee-${{ hashFiles('.lychee.toml') }}-${{ steps.cache-key.outputs.date }}

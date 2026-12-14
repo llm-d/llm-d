@@ -1,11 +1,6 @@
-# Fails a required check while a hold label is present, so /hold
-# (Prow's `do-not-merge/hold`, applied via the existing Prow Commands
-# integration in prow-github.yaml) and the legacy `hold` label block
-# merging. Re-runs on label changes.
-#
-# /hold and /hold cancel already work on this repo through
-# prow-github.yaml -> llm-d-infra's reusable-prow-commands.yaml; this adds
-# the merge-blocking side that llm-d-router's pr-hold-gate.yml provides.
+# Fails a check while a hold label is present, so /hold (applied by
+# pr-hold-comment.yml as `hold`) and non-main-gatekeeper.yaml (`do-not-merge/hold`)
+# visibly block merging. Re-runs on label changes.
 
 name: Hold gate
 
