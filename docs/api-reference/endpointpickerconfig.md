@@ -57,7 +57,7 @@ Configures admission control and queuing.
 | --- | --- |
 | `maxBytes` | `resource.Quantity` <br/> Global maximum aggregate byte size of all active requests. |
 | `maxRequests` | `resource.Quantity` <br/> Global maximum number of concurrent requests. |
-| `defaultRequestTTL` | `duration` <br/> Fallback timeout for queued requests. |
+| `defaultRequestTTL` | `duration` <br/> Queue-wait timeout while the candidate pool has endpoints. Defaults to `60s`; `"0s"` disables it. |
 | `noEndpointRequestTTL` | `duration` <br/> Queue-wait timeout while the candidate pool has no endpoints. If omitted, follows `defaultRequestTTL`. |
 | `defaultPriorityBand` | [PriorityBandConfig](#prioritybandconfig) <br/> Template for priority levels not explicitly configured. |
 | `defaultNegativePriorityBand` | [PriorityBandConfig](#prioritybandconfig) <br/> Template for priority levels below zero. If omitted, negative priorities use `defaultPriorityBand`. |
@@ -66,6 +66,7 @@ Configures admission control and queuing.
 | `bandSelectionPolicyPluginRef` | `string` <br/> Reference to a `BandSelectionPolicy` plugin that orders priority bands during dispatch. |
 | `saturationDetector` | [SaturationDetectorConfig](#saturationdetectorconfig) <br/> Specifies which saturation detector plugin to use. Defaults to `utilization-detector`. |
 | `enableEviction` | `bool` <br/> Enables eviction of in-flight negative-priority requests to reclaim capacity when higher-priority requests are blocked. Defaults to `false`. |
+| `crossReplica` | [CrossReplicaConfig](#crossreplicaconfig) <br/> Publishes this replica's queued request count and bytes per priority band to other EPP replicas. Independent of `dataLayer.crossReplica`. If `syncerPluginRef` is unset, nothing is published. |
 
 ## PriorityBandConfig
 
@@ -75,6 +76,8 @@ Configures admission control and queuing.
 | `maxBytes` | `resource.Quantity` <br/> Max bytes allowed for this priority band. |
 | `maxRequests` | `resource.Quantity` <br/> Max concurrent requests allowed for this band. |
 | `defaultRequestTTL` | `duration` <br/> Queue-wait timeout for this band while the candidate pool has endpoints. If omitted, uses the global `defaultRequestTTL`. |
+| `maxBytesPerFlow` | `resource.Quantity` <br/> Max queued bytes for each flow in this band. Omitted or `0` disables the limit. |
+| `maxRequestsPerFlow` | `resource.Quantity` <br/> Max queued requests for each flow in this band. Omitted or `0` disables the limit. |
 | `fairnessPolicyRef` | `string` <br/> Policy governing flow selection (default: `global-strict-fairness-policy`). |
 | `orderingPolicyRef` | `string` <br/> Policy governing request selection within a flow (default: `fcfs-ordering-policy`). |
 
