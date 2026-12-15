@@ -64,7 +64,6 @@ This directory contains Kustomize Components that define the **default container
 │   ├── nightly
 │   └── release
 ├── xpu-sglang
-│   ├── nightly
 │   └── release
 └── xpu-vllm
     ├── llm-d

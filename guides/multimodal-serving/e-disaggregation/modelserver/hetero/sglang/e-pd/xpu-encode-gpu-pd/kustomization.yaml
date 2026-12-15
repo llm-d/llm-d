@@ -6,11 +6,12 @@ resources:
   - ../../common
   - ../../common/xpu-encoder
 
+# Before changing this pin, see profiles/sglang-xpu-encode-gpu-pd.md#image-provenance.
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: docker.io/lmsysorg/sglang
-    newTag: v0.5.15.post1-cu130
-    digest: sha256:00c53fe4c31bf22d7b37537f28bbdfd924c02de13cdfb4bff7378c9c34d75ab2
+    newTag: v1.0.0-cu130
+    digest: sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 
 # These labels are shared by both accelerator roles. Hardware labels remain on
 # each workload so the XPU Encode and GPU PD workers are identified correctly.

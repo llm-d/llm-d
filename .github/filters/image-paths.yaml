@@ -7,9 +7,6 @@ xpu:
 xpu-omni:
   - 'docker/Dockerfile.xpu-omni'
   - 'docker/common-versions'
-sglang-xpu:
-  - 'docker/common-versions'
-  - 'patches/sglang_xpu_source_pins.patch'
 rdma-tools:
   - 'docker/Dockerfile.rdma-tools'
   - 'docker/common-versions'

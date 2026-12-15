@@ -6,7 +6,8 @@ resources:
   - resource-claim-template.yaml
 
 images:
+  # Before changing this pin, see profiles/sglang-xpu-encode-gpu-pd.md#image-provenance.
   - name: REPLACE_XPU_MODEL_SERVER_IMAGE
-    newName: ghcr.io/llm-d/llm-d-xpu-sglang
-    newTag: sha-e119543
-    digest: sha256:53254b75d39a87b00bb6e9309acbe125dc0453d00860aea539d10fe55621a276
+    newName: docker.io/lmsysorg/sglang
+    newTag: v1.0.0-xpu
+    digest: sha256:73f90b4562492532081176993f9870f905ea86ee4bd9d4d415723a329acc18f9

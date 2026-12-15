@@ -97,6 +97,7 @@ We recommend using the upstream images for most guides:
 | **vLLM ROCM Omni** | `docker.io/vllm/vllm-omni-rocm` | `v0.28.0` |
 | **vLLM CPU** | `docker.io/vllm/vllm-openai-cpu` | `v0.34.0` |
 | **SGLang** | `docker.io/lmsysorg/sglang` | `v0.5.20` |
+| **SGLang XPU** | `docker.io/lmsysorg/sglang` | `v1.0.0-xpu` |
 | **TRTLLM** | `nvcr.io/nvidia/tensorrt-llm/release` | `1.3.0rc28` |
 
 ### Custom Images
@@ -113,7 +114,7 @@ In addition to the upstream images, llm-d also builds and releases vLLM images w
 | `ghcr.io/llm-d/llm-d-aws`  (deprecated) | - | NVIDIA GPU + EFA | RHEL UBI9 | amd64, arm64 |
 | `ghcr.io/llm-d/llm-d-rocm` (deprecated) | - | AMD ROCm | RHEL UBI9 | amd64 |
 | `ghcr.io/llm-d/llm-d-xpu` | `v0.10.0` | Intel XPU | Ubuntu 24.04 | amd64 |
-| `ghcr.io/llm-d/llm-d-xpu-sglang` | `v0.10.0` | Intel XPU | Ubuntu 24.04 | amd64 |
+| `ghcr.io/llm-d/llm-d-xpu-sglang` (deprecated) | `v0.10.0` | Intel XPU | Ubuntu 24.04 | amd64 |
 | `ghcr.io/llm-d/llm-d-cpu` (deprecated) | `v0.10.0` | CPU | RHEL UBI9 | amd64 |
 
 ## 4. Well-Lit Path Guides
