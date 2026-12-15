@@ -350,9 +350,9 @@ cleanup:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
     - when: {MONITORING: ["true"]}
       run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
-    - when: {ACCELERATOR_TYPE: [xpu], MODEL_SERVER: [vllm], CONNECTOR: [lmcache-connector]}
+    - when: {MONITORING: ["true"], ACCELERATOR_TYPE: [xpu], MODEL_SERVER: [vllm], CONNECTOR: [lmcache-connector]}
       run: |
-        if [ "${ACCELERATOR_TYPE}" = xpu ] && [ "${MODEL_SERVER}" = vllm ] && [ "${CONNECTOR}" = lmcache-connector ]; then
+        if [ "${MONITORING}" = true ] && [ "${ACCELERATOR_TYPE}" = xpu ] && [ "${MODEL_SERVER}" = vllm ] && [ "${CONNECTOR}" = lmcache-connector ]; then
           kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/xpu/vllm/lmcache-connector/monitoring --ignore-not-found=true
         fi
     - skip_in: [ci]
