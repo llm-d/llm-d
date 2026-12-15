@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../operator
+  - lws.yaml
+configMapGenerator:
+  - name: iro-launcher
+    files:
+      - launcher.py
+generatorOptions:
+  disableNameSuffixHash: true
+components:
+  - ../../../../../recipes/modelserver/components/images/gpu-vllm/release

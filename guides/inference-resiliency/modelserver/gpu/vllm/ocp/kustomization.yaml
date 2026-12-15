@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+patches:
+  - target:
+      kind: LeaderWorkerSet
+      name: iro-qwen
+    patch: |-
+      - op: add
+        path: /spec/leaderWorkerTemplate/workerTemplate/metadata/annotations
+        value:
+          llm-d.ai/active-ports: ""
+          k8s.v1.cni.cncf.io/networks: default/compute-p1v0
+      - op: add
+        path: /spec/leaderWorkerTemplate/workerTemplate/spec/containers/0/env/-
+        value:
+          name: RDMA_INTERFACE
+          value: net1
+      - op: add
+        path: /spec/leaderWorkerTemplate/workerTemplate/spec/containers/0/env/-
+        value:
+          name: NCCL_IB_DISABLE
+          value: "1"
+      - op: add
+        path: /spec/leaderWorkerTemplate/workerTemplate/spec/containers/0/resources/limits/openshift.io~1p1_sriov_nodepolicy
+        value: "1"
+      - op: add
+        path: /spec/leaderWorkerTemplate/workerTemplate/spec/containers/0/resources/limits/rdma~1roce_gdr
+        value: "1"

@@ -1,0 +1,95 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iro
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iro
+rules:
+  - apiGroups: ["leaderworkerset.x-k8s.io"]
+    resources: ["leaderworkersets"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iro
+subjects:
+  - kind: ServiceAccount
+    name: iro
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iro
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iro
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iro
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iro
+    spec:
+      serviceAccountName: iro
+      volumes:
+        - name: auth
+          secret:
+            secretName: iro-auth
+      containers:
+        - name: manager
+          image: REPLACE_IRO_IMAGE
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          volumeMounts:
+            - name: auth
+              mountPath: /auth
+              readOnly: true
+          args:
+            - --leader-elect
+            - --leader-election-id=iro-qwen
+            - --enable-engine-ft
+            - --engine=vllm
+            - --workload=lws
+            - --lws-namespace=$(POD_NAMESPACE)
+            - --lws-name=iro-qwen
+            - --lws-engine-containers=vllm
+            - --vllm-api-port=8000
+            - --vllm-api-key-file=/auth/token
+            - --vllm-ft-scale-up-size=4
+            - --vllm-dp-rpc-port=13345
+            - --ft-capacity-restore=reset-pod
+            - --ft-growth-timeout=30m
+            - --ft-capacity-wait-timeout=15m
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          resources:
+            requests:
+              cpu: 100m
+              memory: 100Mi
+            limits:
+              memory: 256Mi
