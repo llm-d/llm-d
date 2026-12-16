@@ -110,10 +110,10 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (queue_name) (llm_d_async_async_broker_backlog)"
+                  "prometheusQuery": "max by (queue_id, queue_name, pool_name) (llm_d_async_async_broker_backlog and on (pod, queue_id, queue_name, pool_name) (llm_d_async_async_broker_backlog_source_available == 1))"
                 },
                 "plotType": "LINE",
-                "legendTemplate": "${metric.labels.queue_name}"
+                "legendTemplate": "${metric.labels.pool_name} / ${metric.labels.queue_name} / ${metric.labels.queue_id}"
               }
             ],
             "yAxis": {
@@ -158,10 +158,10 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "max by (pool_name) (llm_d_async_async_dispatch_budget)"
+                  "prometheusQuery": "llm_d_async_async_dispatch_budget"
                 },
                 "plotType": "LINE",
-                "legendTemplate": "${metric.labels.pool_name}"
+                "legendTemplate": "${metric.labels.pod} / ${metric.labels.pool_name} / ${metric.labels.queue_name} / ${metric.labels.queue_id}"
               }
             ],
             "yAxis": {
@@ -302,35 +302,35 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.10, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
+                  "prometheusQuery": "histogram_quantile(0.10, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
-                "legendTemplate": "p10 · ${metric.labels.queue_name}"
+                "legendTemplate": "p10 · ${metric.labels.pool_name} / ${metric.labels.queue_name} / ${metric.labels.queue_id}"
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.50, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
+                  "prometheusQuery": "histogram_quantile(0.50, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
-                "legendTemplate": "p50 · ${metric.labels.queue_name}"
+                "legendTemplate": "p50 · ${metric.labels.pool_name} / ${metric.labels.queue_name} / ${metric.labels.queue_id}"
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.90, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
+                  "prometheusQuery": "histogram_quantile(0.90, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
-                "legendTemplate": "p90 · ${metric.labels.queue_name}"
+                "legendTemplate": "p90 · ${metric.labels.pool_name} / ${metric.labels.queue_name} / ${metric.labels.queue_id}"
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.99, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
+                  "prometheusQuery": "histogram_quantile(0.99, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket)) / 1000",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
-                "legendTemplate": "p99 · ${metric.labels.queue_name}"
+                "legendTemplate": "p99 · ${metric.labels.pool_name} / ${metric.labels.queue_name} / ${metric.labels.queue_id}"
               }
             ],
             "yAxis": {
@@ -347,7 +347,7 @@
         "height": 4,
         "widget": {
           "text": {
-            "content": "**Note:** Deadline proximity (`llm_d_async_async_deadline_proximity_millis`) only works when Redis Sorted Set queues are used (`--transport=redis-sortedset`). Cloud Pub/Sub cannot expose per-item deadlines.\n\n*Scrape Semantics:* This metric is a snapshot histogram of queued items rebuilt per poll from Redis `ZCOUNT`. Because it is not monotonic, do not use `rate()`. Evaluates to `NaN` when queues are empty.",
+            "content": "**Note:** Deadline proximity (`llm_d_async_async_deadline_proximity_millis`) is available for Redis Sorted Set and SQL queues. Cloud Pub/Sub cannot expose per-item deadlines.\n\n*Scrape Semantics:* This metric is a snapshot histogram rebuilt from exact cumulative broker queries per poll. Because it is not monotonic, do not use `rate()`. Replicas poll independently, so the dashboard uses `max` to prevent replica multiplication; the result is not an exact instantaneous queue snapshot. Evaluates to `NaN` when queues are empty.",
             "format": "MARKDOWN"
           }
         }
