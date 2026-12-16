@@ -19,3 +19,4 @@ CLAUDE.local.md
 .claude
 **/__pycache__/
 .envrc
+squid-ssl-certs/

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: 'Platforms to build (comma-separated: xpu,xpu-omni,sglang-xpu,all)'
+        description: 'Platforms to build (comma-separated: xpu,xpu-omni,all)'
         required: false
         default: 'xpu'
         type: string

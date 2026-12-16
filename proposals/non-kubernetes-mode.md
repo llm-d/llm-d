@@ -289,7 +289,7 @@ the HTTP control plane.
 ### Component status
 
 | Component | Kubernetes mode | Non-Kubernetes mode | Status |
-|-----------|-----------------|---------------------|--------|
+| --- | --- | --- | --- |
 | Inference scheduler (EPP) | InferencePool CRD | File/DNS/Static | ✅ Implemented (no-kube branch) |
 | KV-cache indexer | Pod watch (ZMQ events) | Direct ZMQ subscription | ⚠️ Needs validation |
 | RL rollout controller | Optional K8s discovery | Static URLs, file registry | ✅ Implemented (llm-d-rl) |

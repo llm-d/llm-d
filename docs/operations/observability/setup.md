@@ -223,6 +223,15 @@ If `--managed-otel-scope` is not enabled on your cluster, you can deploy a stand
 </details>
 <!-- tabs:end -->
 
+> [!NOTE]
+> **Exemplars and tail sampling:** the router attaches a trace exemplar to a metric only when the request's span is sampled
+> (head sampling: `OTEL_TRACES_SAMPLER_ARG`, set by `router.tracing.sampling.samplerArg` in the Helm chart, or the caller's
+> decision when an upstream `traceparent` is sampled; see [Trace Requests](./tracing.md)).
+> The OpenTelemetry Collector recipes these guides install (for Jaeger, and the standalone `--gke` collector for Cloud Trace)
+> only filter and batch spans, so they are not affected.
+> If your collector applies tail sampling, it can drop a trace after its exemplar was recorded, so some exemplar links will
+> open a trace that was never exported. That is the trade-off to accept if you need tail sampling.
+
 For full tracing configuration across vLLM, the routing proxy, and the EPP, see [Trace Requests](./tracing.md).
 
 ## Cleanup

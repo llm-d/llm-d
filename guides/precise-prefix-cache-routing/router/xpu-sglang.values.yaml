@@ -2,13 +2,11 @@
 ## Layer on top of: router/precise-prefix-cache-routing.values.yaml and
 ## router/precise-prefix-cache-routing.sglang.values.yaml
 ##
-## Use when ACCELERATOR_TYPE=xpu and MODEL_SERVER=sglang. The XPU image is
-## built from SGLang v0.5.20, whose replay replies leave out the topic frame
-## the router expects, so the xpu/sglang overlay does not bind the replay
-## socket and these values leave podDiscoveryConfig.replaySocketPort unset.
-## With the port set and nothing listening, each replay attempt fails and
-## clears the pod's entries from the index. modelName is set to the
-## overlay's Qwen/Qwen3-0.6B.
+## Use when ACCELERATOR_TYPE=xpu and MODEL_SERVER=sglang. The xpu/sglang
+## overlay does not bind a replay socket, so these values leave
+## podDiscoveryConfig.replaySocketPort unset. With the port set and nothing
+## listening, each replay attempt fails and clears the pod's entries from
+## the index. modelName is set to the overlay's Qwen/Qwen3-0.6B.
 
 router:
   epp:
