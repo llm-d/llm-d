@@ -34,9 +34,9 @@ spec:
               - sglang.launch_server
               args:
               - --model-path
-              - /models/model
+              - Qwen/Qwen3-32B
               - --served-model-name
-              - $(SERVED_MODEL_NAME)
+              - Qwen3-32B
               - --mem-fraction-static
               - $(MEM_FRACTION_STATIC)
               - --context-length
@@ -57,8 +57,6 @@ spec:
               - --enable-metrics
               env:
               - $patch: replace
-              - name: SERVED_MODEL_NAME
-                value: Qwen3-32B
               - name: HTTP_PORT
                 value: '8000'
               - name: BOOTSTRAP_PORT
@@ -85,10 +83,12 @@ spec:
                     fieldPath: status.podIP
               - name: ASCEND_MF_STORE_URL
                 value: 'tcp://$(POD_IP):$(ASCEND_MF_STORE_PORT)'
-              - name: HF_HUB_OFFLINE
-                value: '1'
-              - name: TRANSFORMERS_OFFLINE
-                value: '1'
+              - name: HF_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: llm-d-hf-token
+                    key: HF_TOKEN
+                    optional: true
               - name: MEM_FRACTION_STATIC
                 value: '0.8'
               ports:
@@ -117,9 +117,6 @@ spec:
                   huawei.com/Ascend910B3: '2'
                   memory: 128Gi
               volumeMounts:
-              - mountPath: /models/model
-                name: model-weights
-                readOnly: true
               - mountPath: /dev/shm
                 name: shm
               - mountPath: /.config
@@ -152,10 +149,6 @@ spec:
                 periodSeconds: 30
                 timeoutSeconds: 30
             volumes:
-            - hostPath:
-                path: /REPLACE_MODEL_DIRECTORY
-                type: Directory
-              name: model-weights
             - emptyDir:
                 medium: Memory
                 sizeLimit: 16Gi

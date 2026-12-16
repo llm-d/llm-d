@@ -18,15 +18,6 @@ spec:
           spec:
             hostNetwork: true
             dnsPolicy: ClusterFirstWithHostNet
-            affinity:
-              nodeAffinity:
-                requiredDuringSchedulingIgnoredDuringExecution:
-                  nodeSelectorTerms:
-                  - matchFields:
-                    - key: metadata.name
-                      operator: In
-                      values:
-                      - REPLACE_ASCEND_NODE
             nodeSelector:
               kubernetes.io/arch: arm64
               kubernetes.io/os: linux
@@ -49,9 +40,9 @@ spec:
               - vllm.entrypoints.openai.api_server
               args:
               - --model
-              - /models/model
+              - Qwen/Qwen3-32B
               - --served-model-name
-              - $(SERVED_MODEL_NAME)
+              - Qwen3-32B
               - --host
               - 0.0.0.0
               - --port
@@ -75,14 +66,14 @@ spec:
                 value: '8200'
               - name: KV_TRANSFER_CONFIG
                 value: '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_consumer","kv_port":30100,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":2},"decode":{"dp_size":1,"tp_size":2}}}'
-              - name: SERVED_MODEL_NAME
-                value: Qwen3-32B
               - name: TP_SIZE
                 value: '2'
-              - name: HF_HUB_OFFLINE
-                value: '1'
-              - name: TRANSFORMERS_OFFLINE
-                value: '1'
+              - name: HF_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: llm-d-hf-token
+                    key: HF_TOKEN
+                    optional: true
               - name: GPU_MEMORY_UTILIZATION
                 value: '0.85'
               - name: MAX_MODEL_LEN
@@ -91,8 +82,6 @@ spec:
                 value: '120'
               - name: LD_LIBRARY_PATH
                 value: /vllm-workspace/vllm-ascend/vllm_ascend/lib64:/vllm-workspace/vllm-ascend/vllm_ascend:/usr/local/lib64:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/lib64:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/devlib:/usr/local/Ascend/driver/lib64:/usr/local/lib
-              - name: ASCEND_LOCAL_COMM_RES
-                value: '{"version":"1.3"}'
               - name: PYTORCH_NPU_ALLOC_CONF
                 value: expandable_segments:True
               - name: POD_IP
@@ -107,12 +96,13 @@ spec:
                 valueFrom:
                   fieldRef:
                     fieldPath: status.podIP
+              # Adjust bond0 to the host interface carrying the node IP.
               - name: HCCL_SOCKET_IFNAME
-                value: REPLACE_ASCEND_HOST_INTERFACE
+                value: bond0
               - name: GLOO_SOCKET_IFNAME
-                value: REPLACE_ASCEND_HOST_INTERFACE
+                value: bond0
               - name: TP_SOCKET_IFNAME
-                value: REPLACE_ASCEND_HOST_INTERFACE
+                value: bond0
               ports:
               - $patch: replace
               - name: modelserver
@@ -134,9 +124,6 @@ spec:
                   memory: 128Gi
                   huawei.com/Ascend910B3: '2'
               volumeMounts:
-              - mountPath: /models/model
-                name: model-weights
-                readOnly: true
               - mountPath: /dev/shm
                 name: shm
               - mountPath: /usr/local/Ascend/driver
@@ -145,12 +132,6 @@ spec:
               - mountPath: /usr/local/Ascend/firmware
                 name: ascend-firmware
                 readOnly: true
-              - mountPath: /etc/ascend_install.info
-                name: ascend-install
-                readOnly: true
-              - mountPath: /var/queue_schedule
-                name: queue-schedule
-                readOnly: false
               - mountPath: /etc/hccn.conf
                 name: hccn-conf
                 readOnly: true
@@ -179,8 +160,6 @@ spec:
               args:
               - --port=8001
               - --model-server-port=8200
-              # The sidecar forwards KV metadata over HTTP. The engine transfers KV via Mooncake.
-              - --kv-connector=nixlv2
               - --secure-serving=false
               - --zap-log-level=1
               ports:
@@ -206,10 +185,6 @@ spec:
                 timeoutSeconds: 2
                 failureThreshold: 3
             volumes:
-            - hostPath:
-                path: /REPLACE_MODEL_DIRECTORY
-                type: Directory
-              name: model-weights
             - emptyDir:
                 medium: Memory
                 sizeLimit: 16Gi
@@ -222,14 +197,6 @@ spec:
                 path: /usr/local/Ascend/firmware
                 type: Directory
               name: ascend-firmware
-            - hostPath:
-                path: /etc/ascend_install.info
-                type: File
-              name: ascend-install
-            - hostPath:
-                path: /var/queue_schedule
-                type: File
-              name: queue-schedule
             - name: hccn-conf
               hostPath:
                 path: /etc/hccn.conf

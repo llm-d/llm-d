@@ -54,7 +54,7 @@ This guide includes configurations for the following accelerator and model serve
 | Enflame GCU | `enflame` | `Qwen/Qwen3-32B` | 🟡 community | — | — | — | S60 · 2 replicas × TP=4 (8 GCUs, one replica per 4 GCUs) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | — | — | MTT S5000 · vLLM Qwen3-32B TP=8 (1 replica); SGLang colocated DeepSeek-V4-Flash (no PD) |
 | Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | — | — | BW1000 64 GiB · SGLang colocated, loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 2 replicas × TP=4 (8 HCUs), `hygon.com/hcunum: 4` per pod · requires HAMi (`hami-scheduler`) · not covered by the default H100 calibration |
-| Huawei Ascend | `ascend` | `Qwen3-32B` | 🟡 community | — | — | — | 910B3 ARM64/HAMi · 1 replica × TP=2 |
+| Huawei Ascend | `ascend` | `Qwen3-32B` | 🟡 community | — | — | — | 910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 1 replica × TP=2 |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -77,6 +77,11 @@ DRA (`gcu.gcu-dra.enflame.com`). It is recommended to use with HAMi-DRA. Set
 `ACCELERATOR_TYPE=enflame`, `MODEL_SERVER=vllm`, and `MODEL=Qwen/Qwen3-32B`. The
 image is TopsRider 3.8.107 (`vllm` 0.20.2), running float16 in eager mode, and the
 host `enflame` driver must be the matching 1.9.2401 build.
+
+The Huawei Ascend overlay serves `Qwen3-32B` (loading `Qwen/Qwen3-32B`) with vLLM
+using one `TP=2` replica requesting two whole NPUs (`huawei.com/Ascend910B3`) on one
+node (see the [model patch](./modelserver/ascend/vllm/base/patch-vllm.yaml)). Set
+`ACCELERATOR_TYPE=ascend`, `MODEL_SERVER=vllm`, and `MODEL=Qwen3-32B`.
 
 ## Prerequisites
 
@@ -300,8 +305,6 @@ For model sources, caching, and startup optimization, see the [Model Loading and
 The NVIDIA GPU, AMD, CPU, Intel XPU, TPU v5p/v6/v7 (including dynamic-slice), MetaX, and Moore Threads vLLM overlays drain in-flight requests during rollouts and scale-down: `--shutdown-timeout=45`, plus a 15s `preStop` sleep and a 75s termination grace period from the [`graceful-shutdown` component](../recipes/modelserver/components/graceful-shutdown/kustomization.yaml) (120s on MetaX and Moore Threads). The Iluvatar, Biren, Enflame, and Rebellions NPU overlays do not drain yet. To tune these, see [Graceful Shutdown & Request Draining](../../docs/operations/lifecycle/graceful-shutdown.md).
 
 **Apply the Kustomize overlays** for your specific backend (`INFRA_PROVIDER=gke` applies only to accelerators available on GKE: NVIDIA GPU, TPU, and CPU; use `base` elsewhere):
-
-On Ascend, the overlay requires two whole NPUs on one 910B3 node with HAMi and its Ascend device plugin. Set the node name (`REPLACE_ASCEND_NODE`) and local Qwen3-32B weights directory (`/REPLACE_MODEL_DIRECTORY`) in the [model patch](modelserver/ascend/vllm/base/patch-vllm.yaml) before applying.
 
 <!-- tabs:start group=modelserver -->
 <details open>

@@ -44,7 +44,7 @@ This guide includes configurations for the following accelerator and model serve
 | Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | BW1000 64 GiB · SGLang 1P (TP=4) + 1D (TP=4) · Mooncake over RoCE |
 | Biren GPU | `biren` | `Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8` | 🟡 community | — | 166M · 1P+1D, each TP=4 · NixlConnector over RDMA (UCX_TLS=rc_v) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | MTT S5000 · vLLM 1P TP=4 + 1D TP=4, Mooncake TCP; SGLang 1P+1D TP=8, Mooncake RDMA |
-| Huawei Ascend | `ascend` | `Qwen3-32B` | 🟡 community | 🟡 community | 910B3 ARM64/HAMi · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric |
+| Huawei Ascend | `ascend` | `Qwen3-32B` | 🟡 community | 🟡 community | 910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric |
 | Rebellions NPU | `npu` | `MiniMaxAI/MiniMax-M2.7` | 🟡 community | — | 4 NPUs + 1 RoCE VF per pod via DRA · 1P (PP=4) + 1D (DP=4, EP) · RblnNixlConnector |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
@@ -68,7 +68,7 @@ P/D disaggregation requires a KV transfer connector to move KV cache blocks from
 | MooncakeConnector | `mthreads/vllm/base` | TCP via Mooncake MUSA transport | MTT S5000 compatibility path; requires the same TP on prefill and decode. The `mthreads/vllm/rdma-sriov` overlay switches the same topology to RDMA over an SR-IOV VF. See the [Moore Threads tab](#2-deploy-the-model-server). |
 | SGLang mooncake | `mthreads/sglang/base`, `hygon/sglang/base` | RDMA via Mooncake Transfer Engine | SGLang `--disaggregation-transfer-backend mooncake` (not vLLM `MooncakeConnector`). Same TP on prefill and decode. |
 | MooncakeConnectorV1 | `ascend/vllm/base` | Host networking on the same node | Two whole NPUs per role. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
-| SGLang ascend | `ascend/sglang/base` | Ascend MemFabric | One Prefill IPv4 and a configuration store. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
+| SGLang ascend | `ascend/sglang/base` | Ascend MemFabric | Headless Service for the MemFabric store. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
 | SGLang raiden | `tpu/v7/sglang` | TCP over DCN via tpu-sync | SGLang `--disaggregation-transfer-backend raiden` on Torch TPU; the decode pulls each chunk's pages as the prefill commits them. See the [Google TPU tab](#2-deploy-the-model-server). |
 
 NIXL works over TCP, but RDMA networking (InfiniBand, RoCE, EFA) is **highly recommended** for production.
@@ -291,7 +291,7 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 <!-- guide:deploy.accelerator_values[1] end -->
 
 <details data-when="ACCELERATOR_TYPE=ascend">
-<summary>Huawei Ascend router values</summary>
+<summary><b>Huawei Ascend router values</b></summary>
 
 Use the shared P/D Router profile. For Ascend, keep endpoint selection fail-closed and scope the pool to the selected engine’s P/D leaders.
 
@@ -682,20 +682,23 @@ kubectl apply -n ${NAMESPACE} \
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.ascend[0] end -->
 
-The `ascend` overlay serves `Qwen3-32B` with vLLM or SGLang (`pd-disagg-ascend-vllm` / `pd-disagg-ascend-sglang`) on one Linux ARM64 Ascend 910B3 node, with **1 Prefill + 1 Decode** at `TP=2` and two whole NPUs per role. Set `ACCELERATOR_TYPE=ascend`, `MODEL_SERVER=vllm` or `sglang`, `INFRA_PROVIDER=base`, and `MODEL=Qwen3-32B`.
+Set `ACCELERATOR_TYPE=ascend`, `MODEL_SERVER=vllm` or `sglang`, `INFRA_PROVIDER=base`, and `MODEL=Qwen3-32B`.
 
 **Requirements:**
 
-- One Ascend 910B3 node.
-- HAMi and its corresponding Ascend device plugin.
-- Kubernetes with native sidecar support, InferencePool v1, and LWS with `DisaggregatedSet` enabled.
-- Readable model weights on the node. Skip creating `llm-d-hf-token` when using local weights.
+- One Linux ARM64 Ascend 910B3 node with four whole NPUs (two per role). If multiple nodes are eligible, use a site overlay to place both roles on the same node.
+- A device plugin that exposes whole NPUs as `huawei.com/Ascend910B3`.
 
 **Configuration notes:**
 
-- Replace `REPLACE_ASCEND_NODE` and `/REPLACE_MODEL_DIRECTORY` in the role patches before deployment. The selected node needs four allocatable whole NPUs. For vLLM, set the three socket-interface variables on both roles to the node interface that carries its IPv4 address (replace `REPLACE_ASCEND_HOST_INTERFACE`). Reserve ports `8001`, `8002`, `8200`, `30000–30001`, and `30100–30101` on that node before deployment.
-- vLLM uses the `nixlv2` sidecar handoff and transfers KV via `MooncakeConnectorV1` using host networking on the same node. The Router discovers Prefill on `8002` and the Decode sidecar on `8001`. The Decode engine listens on `8200` behind the sidecar. SGLang uses the `sglang` sidecar handoff (bootstrap port `34000`) and its native `ascend`/MemFabric backend with the headless MF-store Service on port `22222`; keep SGLang at one Prefill and one slice, and keep store Service and role env names in sync if renamed. All four NPUs are allocated (`maxSurge: 0`, `maxUnavailable: 1`), so replacing a role briefly interrupts serving; if SGLang Prefill gets a new IP, restart Decode if it still points to the old store address.
-- For KV transfer validation (including ARM64 nodes without a compatible curl Pod image), use [Verify Ascend KV transfer](#verify-ascend-kv-transfer).
+- vLLM uses host networking. Set the socket interfaces on both roles to the interface carrying the node IP (default `bond0`). Reserve `8002` for Prefill, `8001` for the Decode sidecar, `8200` for the Decode engine, and `30000–30001` and `30100–30101` for KV handshakes. The sidecar forwards request metadata and the engine transfers KV via `MooncakeConnectorV1`.
+- SGLang uses separate Pod IPs and port `8000` for both Router endpoints. Decode discovers the single Prefill's MemFabric store through a headless Service on `22222`. The bootstrap port is `34000`.
+- Replacing a role briefly interrupts serving on a four-NPU node.
+
+**Verification notes:**
+
+- For vLLM, Prefill serves metrics on port `8002` (instead of `8000`) and Decode serves on `8200`. Confirm the Router selects both roles on the shared node IP by port (`8002`/`8001`) and Decode logs show successful `MooncakeConnectorV1` KV reads on both Decode ranks.
+- For SGLang, check positive deltas on Prefill `sglang:kv_transfer_total_mb_sum` and Decode `sglang:per_stage_req_latency_seconds_count{stage="decode_transferred"}` with no transfer failures.
 
 </details>
 <!-- tabs:end -->
@@ -834,62 +837,6 @@ kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/services/${GUIDE_NAME}-epp:90
 <!-- guide:verify.tests.router_metrics end -->
 
 Performance benchmarks for this configuration are not part of this guide: they live with the model-specific guides.
-
-### Verify Ascend KV transfer
-
-Run during an isolated request window. If the site uses a different router release name, export `RELEASE` in both terminals and confirm its `InferencePool` selects both roles on port `8000`. Start `kubectl -n "$NAMESPACE" port-forward --address 127.0.0.1 "svc/${RELEASE:-$GUIDE_NAME}-epp" 18081:80` in another terminal, then run the block below (for scripted runs, emit only `verify.tests.ascend`):
-
-<!-- guide:verify.tests.ascend[0] start -->
-<!-- llm-d-cicd:skip start -->
-```bash
-(
-  set -euo pipefail
-  selector="llm-d.ai/deployment=ascend-${MODEL_SERVER}-pd,leaderworkerset.sigs.k8s.io/worker-index=0"
-  p=$(kubectl -n "$NAMESPACE" get pods -l "$selector,llm-d.ai/role=prefill" -o name)
-  d=$(kubectl -n "$NAMESPACE" get pods -l "$selector,llm-d.ai/role=decode" -o name)
-  if [[ -z "$p" || -z "$d" || "$p" == *$'\n'* || "$d" == *$'\n'* ]]; then
-    echo 'Expected exactly one Prefill Pod and one Decode Pod.' >&2
-    exit 1
-  fi
-  kubectl -n "$NAMESPACE" wait --for=condition=Ready "$p" "$d" --timeout=60s
-  out=$(mktemp -d "${TMPDIR:-/tmp}/ascend-kv.XXXXXX")
-  printf 'Saving request evidence to %s\n' "$out"
-  kubectl -n "$NAMESPACE" get inferencepool "${RELEASE:-$GUIDE_NAME}" -o yaml > "$out/pool.yaml"
-  snapshot() {
-    kubectl -n "$NAMESPACE" get "$p" "$d" -o json > "$out/$1-pods.json"
-    if [ "$MODEL_SERVER" = sglang ]; then
-      kubectl get --raw "/api/v1/namespaces/$NAMESPACE/pods/${p#pod/}:8000/proxy/metrics" > "$out/$1-prefill.prom"
-      kubectl get --raw "/api/v1/namespaces/$NAMESPACE/pods/${d#pod/}:8200/proxy/metrics" > "$out/$1-decode.prom"
-    fi
-  }
-  snapshot before
-  start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  request_id="ascend-pd-$(date -u +%Y%m%d%H%M%S)-$$"
-  printf '%s %s\n' "$start" "$request_id" > "$out/request-id.txt"
-  prompt=$(printf 'The prefill worker computes the prompt and the decode worker continues the answer. %.0s' {1..60})
-  jq -n --arg model "$MODEL" --arg prompt "${prompt}Summarize this in one sentence." \
-    '{model: $model, prompt: $prompt, max_tokens: 64, stream: false}' > "$out/request.json"
-  curl --noproxy '*' --fail-with-body -sS --max-time 300 \
-    -H 'Content-Type: application/json' -H "X-Request-Id: $request_id" \
-    --data-binary "@$out/request.json" -D "$out/response.headers" -o "$out/response.json" \
-    http://127.0.0.1:18081/v1/completions
-  jq -e '.choices[0] | (.text | type == "string") and (.finish_reason != null)' "$out/response.json"
-  snapshot after
-  for phase in before after; do
-    jq -S '[.items[] | {uid: .metadata.uid, restarts: [.status.containerStatuses[], .status.initContainerStatuses[]? | {name, restartCount}]}] | sort_by(.uid)' \
-      "$out/$phase-pods.json" > "$out/$phase-identity.json"
-  done
-  diff -u "$out/before-identity.json" "$out/after-identity.json"
-  kubectl -n "$NAMESPACE" logs "deploy/${RELEASE:-$GUIDE_NAME}-epp" -c epp --timestamps --since-time="$start" > "$out/epp.log"
-  kubectl -n "$NAMESPACE" logs "$d" -c routing-proxy --timestamps --since-time="$start" > "$out/sidecar.log"
-  kubectl -n "$NAMESPACE" logs "$p" -c modelserver --timestamps --since-time="$start" > "$out/prefill.log"
-  kubectl -n "$NAMESPACE" logs "$d" -c modelserver --timestamps --since-time="$start" > "$out/decode.log"
-)
-```
-<!-- llm-d-cicd:skip end -->
-<!-- guide:verify.tests.ascend[0] end -->
-
-Match the EPP-selected Pod IPs and sidecar handoff to the response. For vLLM, require a successful Decode `MooncakeConnectorV1` KV read for that request. For SGLang, check positive deltas on Prefill `sglang:kv_transfer_total_mb_sum` and Decode `sglang:per_stage_req_latency_seconds_count{stage="decode_transferred"}` over the isolated window (or request-correlated Decode receipt) with no matching transfer failure.
 
 ## Observability & Troubleshooting
 

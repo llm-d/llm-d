@@ -12,15 +12,6 @@ spec:
       maxUnavailable: 1
   template:
     spec:
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchFields:
-                  - key: metadata.name
-                    operator: In
-                    values:
-                      - REPLACE_ASCEND_NODE
       containers:
         - name: modelserver
           imagePullPolicy: IfNotPresent
@@ -39,9 +30,9 @@ spec:
             - vllm.entrypoints.openai.api_server
           args:
             - --model
-            - $(MODEL_PATH)
+            - Qwen/Qwen3-32B
             - --served-model-name
-            - $(SERVED_MODEL_NAME)
+            - Qwen3-32B
             - --host
             - 0.0.0.0
             - --port
@@ -54,16 +45,14 @@ spec:
             - '0.85'
             - --enforce-eager
           env:
-            - name: SERVED_MODEL_NAME
-              value: Qwen3-32B
             - name: TP_SIZE
               value: '2'
-            - name: MODEL_PATH
-              value: /models/model
-            - name: HF_HUB_OFFLINE
-              value: '1'
-            - name: TRANSFORMERS_OFFLINE
-              value: '1'
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+                  optional: true
             - name: PYTORCH_NPU_ALLOC_CONF
               value: expandable_segments:True
             - name: HCCL_SOCKET_IFNAME
@@ -88,9 +77,6 @@ spec:
               huawei.com/Ascend910B3: '2'
               memory: 128Gi
           volumeMounts:
-            - mountPath: /models/model
-              name: model-weights
-              readOnly: true
             - mountPath: /dev/shm
               name: shm
             - mountPath: /.config
@@ -98,20 +84,8 @@ spec:
             - mountPath: /usr/local/Ascend/driver
               name: ascend-driver
               readOnly: true
-            - mountPath: /usr/local/Ascend/tools
-              name: ascend-tools
-              readOnly: true
             - mountPath: /usr/local/Ascend/firmware
               name: ascend-firmware
-              readOnly: true
-            - mountPath: /etc/ascend_install.info
-              name: ascend-install
-              readOnly: true
-            - mountPath: /var/queue_schedule
-              name: queue-schedule
-              readOnly: false
-            - mountPath: /usr/local/sbin
-              name: ascend-sbin
               readOnly: true
           startupProbe:
             failureThreshold: 120
@@ -134,13 +108,8 @@ spec:
       nodeSelector:
         kubernetes.io/arch: arm64
         kubernetes.io/os: linux
-      schedulerName: hami-scheduler
       terminationGracePeriodSeconds: 60
       volumes:
-        - hostPath:
-            path: /REPLACE_MODEL_DIRECTORY
-            type: Directory
-          name: model-weights
         - emptyDir:
             medium: Memory
             sizeLimit: 16Gi
@@ -152,22 +121,6 @@ spec:
             type: Directory
           name: ascend-driver
         - hostPath:
-            path: /usr/local/Ascend/toolbox/latest
-            type: Directory
-          name: ascend-tools
-        - hostPath:
             path: /usr/local/Ascend/firmware
             type: Directory
           name: ascend-firmware
-        - hostPath:
-            path: /etc/ascend_install.info
-            type: File
-          name: ascend-install
-        - hostPath:
-            path: /var/queue_schedule
-            type: File
-          name: queue-schedule
-        - hostPath:
-            path: /usr/local/sbin
-            type: Directory
-          name: ascend-sbin

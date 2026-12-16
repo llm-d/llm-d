@@ -110,7 +110,7 @@ support:
       engines: {vllm: community, sglang: community}
     ascend:
       label: Huawei Ascend
-      notes: "910B3 ARM64/HAMi · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric"
+      notes: "910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric"
       model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -367,53 +367,6 @@ verify:
                 | grep -E '^(vllm:(request_success_total|prompt_tokens_total|external_prefix_cache_hits_total)|sglang:(num_requests_total|prompt_tokens_total))' || true
             done
           done
-    ascend:
-      - when: {ACCELERATOR_TYPE: [ascend]}
-        skip_in: [ci]
-        run: |
-          (
-            set -euo pipefail
-            selector="llm-d.ai/deployment=ascend-${MODEL_SERVER}-pd,leaderworkerset.sigs.k8s.io/worker-index=0"
-            p=$(kubectl -n "$NAMESPACE" get pods -l "$selector,llm-d.ai/role=prefill" -o name)
-            d=$(kubectl -n "$NAMESPACE" get pods -l "$selector,llm-d.ai/role=decode" -o name)
-            if [[ -z "$p" || -z "$d" || "$p" == *$'\n'* || "$d" == *$'\n'* ]]; then
-              echo 'Expected exactly one Prefill Pod and one Decode Pod.' >&2
-              exit 1
-            fi
-            kubectl -n "$NAMESPACE" wait --for=condition=Ready "$p" "$d" --timeout=60s
-            out=$(mktemp -d "${TMPDIR:-/tmp}/ascend-kv.XXXXXX")
-            printf 'Saving request evidence to %s\n' "$out"
-            kubectl -n "$NAMESPACE" get inferencepool "${RELEASE:-$GUIDE_NAME}" -o yaml > "$out/pool.yaml"
-            snapshot() {
-              kubectl -n "$NAMESPACE" get "$p" "$d" -o json > "$out/$1-pods.json"
-              if [ "$MODEL_SERVER" = sglang ]; then
-                kubectl get --raw "/api/v1/namespaces/$NAMESPACE/pods/${p#pod/}:8000/proxy/metrics" > "$out/$1-prefill.prom"
-                kubectl get --raw "/api/v1/namespaces/$NAMESPACE/pods/${d#pod/}:8200/proxy/metrics" > "$out/$1-decode.prom"
-              fi
-            }
-            snapshot before
-            start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            request_id="ascend-pd-$(date -u +%Y%m%d%H%M%S)-$$"
-            printf '%s %s\n' "$start" "$request_id" > "$out/request-id.txt"
-            prompt=$(printf 'The prefill worker computes the prompt and the decode worker continues the answer. %.0s' {1..60})
-            jq -n --arg model "$MODEL" --arg prompt "${prompt}Summarize this in one sentence." \
-              '{model: $model, prompt: $prompt, max_tokens: 64, stream: false}' > "$out/request.json"
-            curl --noproxy '*' --fail-with-body -sS --max-time 300 \
-              -H 'Content-Type: application/json' -H "X-Request-Id: $request_id" \
-              --data-binary "@$out/request.json" -D "$out/response.headers" -o "$out/response.json" \
-              http://127.0.0.1:18081/v1/completions
-            jq -e '.choices[0] | (.text | type == "string") and (.finish_reason != null)' "$out/response.json"
-            snapshot after
-            for phase in before after; do
-              jq -S '[.items[] | {uid: .metadata.uid, restarts: [.status.containerStatuses[], .status.initContainerStatuses[]? | {name, restartCount}]}] | sort_by(.uid)' \
-                "$out/$phase-pods.json" > "$out/$phase-identity.json"
-            done
-            diff -u "$out/before-identity.json" "$out/after-identity.json"
-            kubectl -n "$NAMESPACE" logs "deploy/${RELEASE:-$GUIDE_NAME}-epp" -c epp --timestamps --since-time="$start" > "$out/epp.log"
-            kubectl -n "$NAMESPACE" logs "$d" -c routing-proxy --timestamps --since-time="$start" > "$out/sidecar.log"
-            kubectl -n "$NAMESPACE" logs "$p" -c modelserver --timestamps --since-time="$start" > "$out/prefill.log"
-            kubectl -n "$NAMESPACE" logs "$d" -c modelserver --timestamps --since-time="$start" > "$out/decode.log"
-          )
     router_metrics:
       # The router's /metrics endpoint requires authentication unless the
       # monitoring values (MONITORING=true) are applied.

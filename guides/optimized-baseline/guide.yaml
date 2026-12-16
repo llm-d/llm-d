@@ -117,7 +117,7 @@ support:
       engines: {sglang: community}
     ascend:
       label: Huawei Ascend
-      notes: "910B3 ARM64/HAMi · 1 replica × TP=2"
+      notes: "910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 1 replica × TP=2"
       model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}

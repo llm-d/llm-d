@@ -27,19 +27,6 @@ spec:
               - |
                 source /usr/local/Ascend/ascend-toolkit/set_env.sh || exit 1
                 source /usr/local/Ascend/nnal/atb/set_env.sh || exit 1
-                # MemFabric needs a numeric address of the single Prefill store.
-                # The Service publishes the endpoint before Prefill is ready.
-                prefill_ip=$(timeout 300 bash -ec '
-                  while true; do
-                    mapfile -t ips < <(getent ahostsv4 "$ASCEND_MF_STORE_HOST" | cut -d " " -f 1 | sort -u)
-                    if (( ${#ips[@]} == 1 )); then
-                      printf "%s" "${ips[0]}"
-                      exit 0
-                    fi
-                    sleep 2
-                  done
-                ') || { echo "Expected one Prefill IPv4 for $ASCEND_MF_STORE_HOST" >&2; exit 1; }
-                export ASCEND_MF_STORE_URL="tcp://${prefill_ip}:${ASCEND_MF_STORE_PORT}"
                 exec "$@"
               - --
               - python3
@@ -47,9 +34,9 @@ spec:
               - sglang.launch_server
               args:
               - --model-path
-              - /models/model
+              - Qwen/Qwen3-32B
               - --served-model-name
-              - $(SERVED_MODEL_NAME)
+              - Qwen3-32B
               - --mem-fraction-static
               - $(MEM_FRACTION_STATIC)
               - --context-length
@@ -70,8 +57,6 @@ spec:
               - --enable-metrics
               env:
               - $patch: replace
-              - name: SERVED_MODEL_NAME
-                value: Qwen3-32B
               - name: HTTP_PORT
                 value: '8200'
               - name: BOOTSTRAP_PORT
@@ -92,16 +77,20 @@ spec:
                 value: REPLACE_STORE_SERVICE
               - name: ASCEND_MF_STORE_PORT
                 value: '22222'
+              - name: ASCEND_MF_STORE_URL
+                value: 'tcp://$(ASCEND_MF_STORE_HOST):$(ASCEND_MF_STORE_PORT)'
               - name: KV_TRANSFER_BACKEND
                 value: ascend
               - name: POD_IP
                 valueFrom:
                   fieldRef:
                     fieldPath: status.podIP
-              - name: HF_HUB_OFFLINE
-                value: '1'
-              - name: TRANSFORMERS_OFFLINE
-                value: '1'
+              - name: HF_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: llm-d-hf-token
+                    key: HF_TOKEN
+                    optional: true
               - name: MEM_FRACTION_STATIC
                 value: '0.8'
               ports:
@@ -124,9 +113,6 @@ spec:
                   huawei.com/Ascend910B3: '2'
                   memory: 128Gi
               volumeMounts:
-              - mountPath: /models/model
-                name: model-weights
-                readOnly: true
               - mountPath: /dev/shm
                 name: shm
               - mountPath: /.config
@@ -189,10 +175,6 @@ spec:
               - name: SGLANG_BOOTSTRAP_PORT
                 value: '34000'
             volumes:
-            - hostPath:
-                path: /REPLACE_MODEL_DIRECTORY
-                type: Directory
-              name: model-weights
             - emptyDir:
                 medium: Memory
                 sizeLimit: 16Gi
