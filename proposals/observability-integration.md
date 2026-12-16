@@ -2,7 +2,8 @@
 
 ## Summary
 
-llm-d observability — the Prometheus/Grafana stack, scrape manifests, `PrometheusRule` alerts, Grafana dashboards, and the docs that tell users how to enable all of it — should have **one user-facing home: `llm-d/llm-d`**. Component repos (llm-d-router, llm-d-workload-variant-autoscaler, llm-d-kv-cache, …) keep the metric **definitions** their code emits, but they are not where users go to deploy or read observability. This proposal defines that single-home model, a **catalog** of where each asset lives, and **checklists** so new work lands in the right place instead of being scattered across repos.
+llm-d observability — the Prometheus/Grafana stack, scrape manifests, `PrometheusRule` alerts, Grafana dashboards, and the docs that tell users how to enable all of it — should have **one user-facing home: `llm-d/llm-d`**. Component repos (llm-d-router, llm-d-workload-variant-autoscaler, llm-d-kv-cache, …) keep the metric **definitions** their code emits, but they are not where users go to deploy or read observability.
+This proposal defines that single-home model, a **catalog** of where each asset lives, and **checklists** so new work lands in the right place instead of being scattered across repos.
 
 **Scope:** metrics, Prometheus/Grafana, alerts, dashboards, and tracing only — not general install, architecture, or non-observability guide content.
 
@@ -36,11 +37,11 @@ The well-lit paths already deploy model servers from llm-d recipes (there is no 
 There are two homes, split by audience — **user-facing vs. source/definition** — not by component.
 
 | Home | Repo | What lives here |
-|------|------|-----------------|
+| --- | --- | --- |
 | **User-facing** | **`llm-d/llm-d`** | Everything a user deploys, follows, or reads: Prometheus/Grafana install, **all** scrape manifests (`PodMonitor`/`ServiceMonitor`), **all** `PrometheusRule` alerts, **all** Grafana dashboards (single- and cross-component), tracing config, the metric reference, and every "enable monitoring" guide/runbook. |
 | **Source / definition** | Each **component** repo | The metric names/types/labels the component's code emits (e.g. `docs/metrics.md`), plus monitoring manifests used only for that repo's own dev/CI. Not a user deployment surface. |
 
-**Rules**
+### Rules
 
 * **If a user deploys it or follows it, it lives in `llm-d/llm-d`.** Component `deploy/` folders are dev/CI scaffolding, not manifests we point users to.
 * **All Grafana dashboards live in `llm-d/llm-d`** under [guides/recipes/observability/grafana/dashboards](../guides/recipes/observability/grafana/dashboards) — single-component and cross-component alike. A component repo may keep a working copy for its own development, but the llm-d copy is the one users import and the one rendered on llm-d.ai.
@@ -78,7 +79,7 @@ As a contributor building Grafana panels — for one component or several — I 
 ### Where observability lives in `llm-d/llm-d`
 
 | What | Path |
-|------|------|
+| --- | --- |
 | Install Prometheus + Grafana | [guides/recipes/observability/install-prometheus-grafana.sh](../guides/recipes/observability/install-prometheus-grafana.sh) |
 | Load dashboards | [guides/recipes/observability/load-llm-d-dashboards.sh](../guides/recipes/observability/load-llm-d-dashboards.sh) |
 | Grafana JSON (all components) | [guides/recipes/observability/grafana/dashboards/](../guides/recipes/observability/grafana/dashboards) |
@@ -94,7 +95,7 @@ As a contributor building Grafana panels — for one component or several — I 
 Update this table when adding components or moving assets. "User-facing assets" always point at `llm-d/llm-d`; "metric source" points at the component repo that defines them.
 
 | Component | Metric source (definition) | User-facing assets (deploy / dashboards / docs) — all in `llm-d/llm-d` |
-|-----------|----------------------------|------------------------------------------------------------------------|
+| --- | --- | --- |
 | Model servers (well-lit paths) | vLLM/SGLang upstream | `PodMonitor` under modelserver `components/monitoring`; dashboards under observability `grafana/dashboards/`; docs under [docs/operations/observability/](../docs/operations/observability/README.md) |
 | llm-d Router / EPP | [llm-d-router docs/metrics.md](https://github.com/llm-d/llm-d-router/blob/main/docs/metrics.md) | scrape, `PrometheusRule` alerts, dashboards, and runbook in `llm-d/llm-d` recipes/docs |
 | WVA | [llm-d-workload-variant-autoscaler docs](https://github.com/llm-d/llm-d-workload-variant-autoscaler/blob/main/docs/developer-guide/monitoring.md) | scrape, dashboards, and enable-monitoring docs in `llm-d/llm-d` |
@@ -123,7 +124,7 @@ When a component's metrics, alerts, or dashboards change, land the user-facing s
 Use these **four subsections in this order** (same flow as [optimized-baseline — Enable monitoring](../guides/optimized-baseline/README.md#3-optional-enable-monitoring)):
 
 | Step | Subsection | What the reader does |
-|------|------------|----------------------|
+| --- | --- | --- |
 | 1 | **Prerequisites** | Decide: need llm-d Prometheus/Grafana or use GKE/OCP monitoring? WVA needs TLS? |
 | 2 | **Stack** | Install shared stack ([observability setup](../docs/operations/observability/setup.md)) **or** skip if platform already scrapes metrics |
 | 3 | **Scrape** | Apply `PodMonitor` / `ServiceMonitor` (or Helm `monitoring.enabled`) from llm-d recipes so Prometheus collects workload metrics |
@@ -148,7 +149,7 @@ Use these **four subsections in this order** (same flow as [optimized-baseline �
 ### Review expectations
 
 | PR type | Expect |
-|---------|--------|
+| --- | --- |
 | **Component** (WVA, router, …) | Defines the metrics the code emits in `docs/metrics.md` in the same PR; user-facing scrape/alerts/dashboards/docs go to `llm-d/llm-d`, not the component `deploy/` folder. |
 | **llm-d guide** | Monitoring section with four steps (prerequisites → stack → scrape → dashboards). |
 | **llm-d dashboard** | Any component dashboard (single- or cross-component) lives here. |

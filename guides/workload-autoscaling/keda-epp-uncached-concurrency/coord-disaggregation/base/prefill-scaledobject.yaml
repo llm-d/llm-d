@@ -1,0 +1,152 @@
+# Uncached-concurrency KEDA autoscaling for the PREFILL role of the
+# coord-disaggregation guide, PD-only deployment:
+#
+#   desired = ceil( (done > 0 ? offered x comp / done : offered) / 5549 )
+#
+# The README explains each trigger, the formula, how it differs from the
+# pd-disaggregation variant, the behavior block and the failure semantics.
+#
+# Before applying, update:
+#   - the `/ 5549` divisor (CALIBRATE below)
+#   - namespace in every query, and the pod regex if your DisaggregatedSet is not
+#     named pd-disagg-coord
+#   - minReplicaCount / maxReplicaCount
+#   - serverAddress if your Prometheus is not the bundled llm-d stack (see ../ocp)
+#
+# The queries pin `namespace`. On a cluster-wide store (OpenShift Thanos, or any
+# Prometheus scraping several namespaces) an unpinned query silently aggregates
+# every EPP on the cluster, so a shared-cluster deployment would scale on other
+# tenants' traffic. Kustomize cannot reach inside these PromQL strings, so the
+# labels must be edited by hand to match the target namespace.
+#
+# Selectors:
+#   - EPP series: job="coord-disaggregation-epp", the guide's single EPP (the
+#     router chart's ServiceMonitor takes the job from the Service's
+#     app.kubernetes.io/name, <release>-epp). endpoint_role="prefill" marks the
+#     scheduling calls that picked a prefill pod: on the single EPP the
+#     Coordinator's x-llm-d-epp-profile header selects the `prefill` profile only
+#     for its prefill step. The 3-EPP topology labels its prefill EPP's series
+#     `decode`, so this variant supports the single-EPP topology only. The guide's
+#     router config declares two approx-prefix-cache-producers and both record on
+#     every call, so plugin_name pins one.
+#   - vLLM series: vLLM series carry no role label, so the queries select prefill
+#     pods by name. DisaggregatedSet pods are named <set>-<slice>-<revision>-<role>-
+#     followed by a LeaderWorkerSet group suffix <group>[-<worker>] or, when LWS
+#     runs a size-1 role as a Deployment, <pod-template-hash>-<5 characters>. The
+#     revision is 8 hex digits, so the regex matches every prefill pod of
+#     pd-disagg-coord and no other set whose name starts with pd-disagg-coord-.
+#     `max by (pod, engine)` drops a second scrape of the same engine and keeps
+#     each data-parallel engine of a pod.
+#
+# The CALIBRATE constant comes from the reference GPU evaluation of the
+# coord-disaggregation guide's own stack (Qwen3-VL-32B-Instruct, bf16, TP=2, two
+# H100 per pod, vLLM v0.31.0, KV transfer over RDMA). The README gives the rule to
+# recompute it.
+#
+# KEDA will create its own HPA from this ScaledObject. Do NOT apply a separate hpa.yaml.
+
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: pd-disagg-coord-prefill-uncached-concurrency
+  labels:
+    app.kubernetes.io/part-of: keda-epp-uncached-concurrency
+    llm-d.ai/role: prefill
+spec:
+  scaleTargetRef:
+    apiVersion: disaggregatedset.x-k8s.io/v1
+    kind: DisaggregatedSetRoleScaler
+    name: pd-disagg-coord-prefill
+  # Never 0 under P/D: a request whose uncached prompt reaches nonCachedTokens
+  # fails with no prefill pod. Requests below it never reach prefill.
+  minReplicaCount: 1
+  # 4 pods at TP=2: at most 8 GPUs, the guide's default prefill size.
+  maxReplicaCount: 4
+  # No pollingInterval: KEDA uses it only when it owns activation or caching
+  # (minReplicaCount: 0, idleReplicaCount: 0, or useCachedMetrics). With
+  # minReplicaCount: 1 the HPA sync period (15 s by default) sets how often the
+  # formula is evaluated.
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+    behavior: currentReplicasIfHigher
+  triggers:
+    # Prompt tokens/s the router sends to prefill pods. No `or vector(0)`: a
+    # missing series is an error (fallback), not zero demand.
+    - type: prometheus
+      name: offered
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(llm_d_epp_prefix_prompt_tokens_sum{namespace="llm-d-coord-disaggregation",
+                                                      job="coord-disaggregation-epp",
+                                                      endpoint_role="prefill",
+                                                      plugin_name="decode-prefix-producer"}[1m]))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Prompt tokens/s the prefill pods computed (not cached, not transferred).
+    - type: prometheus
+      name: comp
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(max by (pod, engine) (rate(vllm:prompt_tokens_by_source_total{namespace="llm-d-coord-disaggregation",
+                                                                            pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-prefill-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})",
+                                                                            source="local_compute"}[5m])))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # All prompt tokens/s of the prefills the prefill pods finished.
+    - type: prometheus
+      name: done
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(max by (pod, engine) (rate(vllm:prompt_tokens_total{namespace="llm-d-coord-disaggregation",
+                                                                  pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-prefill-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"}[5m])))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+  advanced:
+    # Each trigger is a raw series (threshold 1); target 1 with AverageValue makes
+    # the HPA ask for ceil(formula) replicas.
+    scalingModifiers:
+      target: "1"
+      metricType: AverageValue
+      # CALIBRATE: 5549 = 0.7 x 7,927 uncached prompt tokens/s, one prefill pod at
+      # its 8192:256 knee on the reference stack. Under the prefix decider only
+      # prompts whose uncached suffix reaches nonCachedTokens (8,192) reach
+      # prefill, so this is the knee for the prompts prefill serves.
+      # No `comp` floor, unlike the pd-disaggregation variant: under the
+      # Coordinator a saturated decode stops pulling KV, prefill stalls, and when
+      # decode recovers prefill drains its queue at several times the arrival
+      # rate; `max(..., comp)` would read that drain as demand.
+      formula: "(done > 0 ? offered * comp / done : offered) / 5549"
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # Up: at once, 1 pod / 180 s. Down: after 5 min, 1 pod / 5 min.
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 180
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 300

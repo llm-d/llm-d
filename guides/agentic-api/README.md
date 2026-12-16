@@ -190,6 +190,24 @@ kubectl apply -n ${NAMESPACE} \
 ```
 <!-- guide:deploy.modelserver end -->
 
+Wait for the model servers to become available. The Agentic API readiness
+probe checks the inference backend through the router.
+
+<!-- guide:deploy.ready start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu">
+<summary><b>NVIDIA GPU</b></summary>
+
+```bash
+# The model servers become Available once the engine has loaded the model
+kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
+  -l llm-d.ai/guide=optimized-baseline --timeout=30m
+```
+
+</details>
+<!-- variants:end -->
+<!-- guide:deploy.ready end -->
+
 **(Rebellions NPU only) Wait for the model server**, which compiles the model on its first start, before the agentic-api rollout below checks it:
 
 <!-- guide:deploy.modelserver_ready[0] start -->
@@ -223,23 +241,6 @@ kubectl kustomize ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/base \
 kubectl rollout status -n ${NAMESPACE} deployment/agentic-api --timeout=120s
 ```
 <!-- guide:deploy.agentic_api end -->
-
-### 5. Wait for the Model Servers
-
-<!-- guide:deploy.ready start -->
-<!-- variants:start -->
-<details open data-when="ACCELERATOR_TYPE=gpu">
-<summary><b>NVIDIA GPU</b></summary>
-
-```bash
-# The model servers become Available once the engine has loaded the model
-kubectl wait -n ${NAMESPACE} --for=condition=Available deployment \
-  -l llm-d.ai/guide=optimized-baseline --timeout=30m
-```
-
-</details>
-<!-- variants:end -->
-<!-- guide:deploy.ready end -->
 
 ## Verification
 
@@ -304,7 +305,7 @@ export LLM_API_BASE=pd-disaggregation-epp.${NAMESPACE}.svc.cluster.local:80
 export MODEL=openai/gpt-oss-120b
 ```
 
-Then create the PostgreSQL credentials and run installation steps 3 and 4 and the verification; skip steps 1, 2 and 5, which the other guide covers. To remove it, run only the `agentic-api` and PostgreSQL [cleanup](#cleanup) steps.
+Create the PostgreSQL credentials, then complete installation steps 3 and 4 and the verification. The other guide covers steps 1 and 2. To remove it, run only the `agentic-api` and PostgreSQL [cleanup](#cleanup) steps.
 
 The other guide's model server must be started with the tool-calling flags for its model (`--enable-auto-tool-choice` and the parsers on vLLM; `--tool-call-parser` and `--reasoning-parser` on SGLang), or verification test `[3/4]` fails. These are CLI flags with no environment-variable equivalent, so add them to the model server overlay **before** you deploy that guide, next to the other `vllm serve` or `sglang.launch_server` args. Where the overlay runs the engine from a `command: ["/bin/bash", "-c"]` script, they go on the launch line inside the script.
 
@@ -315,8 +316,9 @@ These vLLM overlays already set them:
 | Model | Flags | Already set by |
 | --- | --- | --- |
 | `openai/gpt-oss-120b` | `--enable-auto-tool-choice`<br>`--tool-call-parser=openai`<br>`--reasoning-parser=openai_gptoss` | [`pd-disaggregation`](../pd-disaggregation/modelserver/gpu/vllm/base/disaggregatedset.yaml) (every `gpu/vllm` overlay) and [`p2p-kv-cache-sharing`](../p2p-kv-cache-sharing/modelserver/gpu/vllm/base/patch-vllm.yaml) (`gpu/vllm`); [`optimized-baseline` (NPU)](../optimized-baseline/modelserver/npu/vllm/base/patch-vllm.yaml) |
-| `Qwen/Qwen3-32B` | `--enable-auto-tool-choice`<br>`--tool-call-parser=hermes`<br>`--reasoning-parser=qwen3` | [`optimized-baseline`](../optimized-baseline/modelserver/gpu/vllm/base/patch-vllm.yaml), [`precise-prefix-cache-routing`](../precise-prefix-cache-routing/modelserver/gpu/vllm/base/patch-vllm.yaml) (`gpu/vllm`), [`predicted-latency-routing`](../predicted-latency-routing/modelserver/gpu/vllm/base/patch-vllm.yaml) (`gpu/vllm`), [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/vllm/native/cpu/base/patch-vllm.yaml) (every `gpu/vllm` connector overlay), and [`pd-disaggregation`](../pd-disaggregation/modelserver/tpu/v6/vllm/base/patch-prefill.yaml) (`tpu/v6`) |
+| `Qwen/Qwen3-32B` | `--enable-auto-tool-choice`<br>`--tool-call-parser=hermes`<br>`--reasoning-parser=qwen3` | [`optimized-baseline`](../optimized-baseline/modelserver/gpu/vllm/base/patch-vllm.yaml), [`precise-prefix-cache-routing`](../precise-prefix-cache-routing/modelserver/gpu/vllm/base/patch-vllm.yaml) (`gpu/vllm`), [`predicted-latency-routing`](../predicted-latency-routing/modelserver/gpu/vllm/base/patch-vllm.yaml) (`gpu/vllm`), [`tiered-prefix-cache`](../tiered-prefix-cache/modelserver/gpu/vllm/native/cpu/base/patch-vllm.yaml) (every `gpu/vllm` connector overlay), [`pd-disaggregation`](../pd-disaggregation/modelserver/tpu/v6/vllm/base/patch-prefill.yaml) (`tpu/v6`), and [`pod-snapshot`](../pod-snapshot/modelserver/gpu/vllm/gke/patch-vllm.yaml) (`gpu/vllm/gke`) |
 | `Qwen/Qwen3-0.6B` | `--enable-auto-tool-choice`<br>`--tool-call-parser=hermes`<br>`--reasoning-parser=qwen3` | [`p2p-kv-cache-sharing`](../p2p-kv-cache-sharing/modelserver/xpu/vllm/base/patch-vllm.yaml) (`xpu/vllm`) |
+| `Qwen/Qwen3-1.7B` | `--enable-auto-tool-choice`<br>`--tool-call-parser=hermes`<br>`--reasoning-parser=qwen3` | [`optimized-baseline`](../optimized-baseline/modelserver/cpu/vllm/base/patch-vllm.yaml) and [`precise-prefix-cache-routing`](../precise-prefix-cache-routing/modelserver/cpu/vllm/base/patch-vllm.yaml) (`cpu/vllm`) |
 | `Qwen/Qwen3.5-397B-A17B-FP8` | `--enable-auto-tool-choice`<br>`--tool-call-parser=qwen3_xml`<br>`--reasoning-parser=qwen3` | [`pd-disaggregation`](../pd-disaggregation/modelserver/tpu/v7/vllm/base/patch-prefill.yaml) (`tpu/v7`). Its chat template emits XML-style tool calls, so `hermes` does not apply |
 | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | `--enable-auto-tool-choice`<br>`--tool-call-parser=qwen3_xml` | [`pd-disaggregation`](../pd-disaggregation/modelserver/tpu/v7-dynamic-slice/vllm/base/disaggregatedset.yaml) (`tpu/v7-dynamic-slice`) and [`optimized-baseline`](../optimized-baseline/modelserver/tpu/v7-dynamic-slice/vllm/2x2x1/lws.yaml) (`tpu/v7-dynamic-slice`, both `2x2x1` and `2x2x2`). No reasoning parser: the model emits no reasoning blocks |
 | `deepseek-ai/DeepSeek-R1-0528` | `--enable-auto-tool-choice`<br>`--tool-call-parser=deepseek_v3`<br>`--chat-template /vllm-workspace/examples/tool_chat_template_deepseekr1.jinja` | [`wide-ep`](../wide-ep/modelserver/gpu/vllm/base/disaggregatedset.yaml). The model's bundled chat template never renders the `tools` list, so vLLM's replacement is required; no reasoning parser, since vLLM lists `deepseek_r1` reasoning as [not supporting tool calling](https://github.com/vllm-project/vllm/blob/main/docs/features/reasoning_outputs.md) |

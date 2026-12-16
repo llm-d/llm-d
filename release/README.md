@@ -216,7 +216,7 @@ git fetch upstream --tags -f # this should show no updates
   | v0.5.0-rc          | Needs cleanup after testing                     |
   | v0.5.0-rc.1        | The actual RC tag (needs cleanup after testing) |
 
-  After verifying the dry-run, clean up the auto-generated package versions from the llm-d packages page. For each affected package (e.g., llm-d-xpu, llm-d-xpu-sglang, llm-d-rdma-tools), delete the RC-related versions (v0.5.0-rc.1, v0.5.0-rc) and verify that the production tags (v0, v0.5, v0.5.0, latest) still point to the correct release.
+  After verifying the dry-run, clean up the auto-generated package versions from the llm-d packages page. For each affected package (e.g., llm-d-xpu, llm-d-rdma-tools), delete the RC-related versions (v0.5.0-rc.1, v0.5.0-rc) and verify that the production tags (v0, v0.5, v0.5.0, latest) still point to the correct release.
 
   Delete the RC git tags from both local and upstream:
 

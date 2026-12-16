@@ -4,4 +4,4 @@ kind: Component
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: developer-registry.birentech.com/software-stack-prod/birensupa-smartinfer-vllm
-    newTag: 26.10.rc1-py310-pt2.9.0-vllm0.16.0-br1xx
+    newTag: 26.11.rc1-py310-pt2.9.0-vllm0.16.0-br1xx
