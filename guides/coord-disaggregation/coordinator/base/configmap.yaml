@@ -11,8 +11,8 @@ data:
       # (llm-d-router#2805); keep it plaintext -- every caller in this guide
       # (kubelet probes, the Gateway's backendRef, the GKE HealthCheckPolicy)
       # speaks plain HTTP to it.
-      # The key is secure_serving as of llm-d-router#2908, which the pinned
-      # release image (v1.0.0, see ../base/kustomization.yaml) contains. An
+      # The key is secure_serving as of llm-d-router#2908, which the main
+      # image (see kustomization.yaml) contains. An
       # unknown key here is ignored, so the listener would keep TLS on and
       # every plain-HTTP caller would fail: the kubelet probes return 400 and
       # the pod never goes Ready.
