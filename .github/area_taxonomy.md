@@ -60,7 +60,7 @@ A PR does not receive `docs-only` if it touches any of the following:
 
 - `.github/workflows/*.md` other than `README.md`. These are agentic workflow definitions that CI runs, not documentation.
 - `.github/ISSUE_TEMPLATE/*`
-- `OWNERS` files
+- `CODEOWNERS`
 - `release/README.md`, which holds the generated nightly matrices
 - Shell scripts, Python scripts, and Dockerfiles
 - Kubernetes, Helm, and Kustomize YAML manifests

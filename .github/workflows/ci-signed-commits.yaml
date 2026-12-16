@@ -53,6 +53,7 @@ jobs:
           is_merge_group=0
           fallback_pr_number=""
           declare -A author_cache=()
+          declare -A emails_cache=()
 
           if [ "$EVENT_NAME" = "merge_group" ]; then
             base="$MG_BASE_SHA"
@@ -91,6 +92,22 @@ jobs:
             printf '%s' "${author_cache[$num]}"
           }
 
+          lookup_pr_author_emails() {
+            local num="$1" login="$2"
+            if [ -z "$num" ] || [ -z "$login" ]; then
+              return 0
+            fi
+            if [ -z "${emails_cache[$num]+x}" ]; then
+              emails_cache[$num]=$(
+                gh api --paginate "repos/${REPO}/pulls/${num}/commits" 2>/dev/null \
+                  | jq -r --arg login "$login" \
+                    '.[] | select(.author != null and ((.author.login | ascii_downcase) == $login)) | .commit.author.email | ascii_downcase' \
+                  | sort -u || true
+              )
+            fi
+            printf '%s' "${emails_cache[$num]}"
+          }
+
           fail=0
           while IFS= read -r c; do
             [ -z "$c" ] && continue
@@ -103,26 +120,32 @@ jobs:
               continue
             fi
 
+            pr_num=""
             pr_author_login=""
+            pr_author_emails=""
             if [ "$is_merge_group" -eq 1 ]; then
               subject=$(git show -s --format='%s' "$c")
               if [[ "$subject" =~ \(#([0-9]+)\)$ ]]; then
-                pr_author_login=$(lookup_pr_author "${BASH_REMATCH[1]}")
+                pr_num="${BASH_REMATCH[1]}"
+                pr_author_login=$(lookup_pr_author "$pr_num")
               fi
               if [ -z "$pr_author_login" ] && [ -n "$fallback_pr_number" ]; then
-                pr_author_login=$(lookup_pr_author "$fallback_pr_number")
+                pr_num="$fallback_pr_number"
+                pr_author_login=$(lookup_pr_author "$pr_num")
               fi
+              pr_author_emails=$(lookup_pr_author_emails "$pr_num" "${pr_author_login,,}")
             fi
 
             match=0
             author_email_lc="${author_email,,}"
             pr_author_login_lc="${pr_author_login,,}"
 
-            # The merge queue squashes each PR into one commit. Either the
-            # commit author or a Signed-off-by trailer can carry the real email
-            # while the other carries the GitHub noreply email for users with
-            # "keep my email private" enabled. Accept a noreply address on
-            # merge_group only when its embedded login matches the PR author.
+            # The merge queue squashes each PR into one commit and sets the commit
+            # author email to the PR author's primary GitHub email (or noreply
+            # address when "keep my email private" is enabled), while keeping the
+            # Signed-off-by trailers from the PR commits. On merge_group, accept a
+            # noreply address whose embedded login matches the PR author, or a
+            # trailer email that GitHub linked to the PR author on a commit in the PR.
             author_noreply_login=""
             if [[ "$author_email" =~ ^[0-9]+\+(.+)@users\.noreply\.github\.com$ ]]; then
               author_noreply_login="${BASH_REMATCH[1],,}"
@@ -148,6 +171,9 @@ jobs:
                 if [ "$trailer_noreply_login" = "$pr_author_login_lc" ]; then
                   match=1
                 fi
+              fi
+              if [ "$is_merge_group" -eq 1 ] && [ -n "$trailer_email_lc" ] && [ -n "$pr_author_emails" ] && grep -Fxq -- "$trailer_email_lc" <<<"$pr_author_emails"; then
+                match=1
               fi
               case " $bot_allowlist " in
                 *" $author_name "*)

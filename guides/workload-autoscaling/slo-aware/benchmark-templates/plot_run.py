@@ -139,7 +139,7 @@ def main():
     vals = lambda s: [v for _, v in s]
 
     # ---- score ----
-    total_req = promql_scalar(f'increase(llm_d_epp_request_ttft_seconds_count[{end-start}s] @ {end})')
+    total_req = promql_scalar(f'sum(increase(llm_d_epp_request_ttft_seconds_count[{end-start}s] @ {end}))')
     v_ttft = promql_scalar(f'sum(increase(llm_d_epp_request_slo_violation_total{{type="ttft"}}[{end-start}s] @ {end}))')
     v_tpot = promql_scalar(f'sum(increase(llm_d_epp_request_slo_violation_total{{type="tpot"}}[{end-start}s] @ {end}))')
     avg_reps = promql_scalar(f'avg_over_time(max(kube_deployment_status_replicas{{deployment="{DEPLOY}",namespace="{NS_DEPLOY}"}})[{end-start}s:15s] @ {end})')

@@ -38,8 +38,6 @@ spec:
                   name: llm-d-hf-token
                   key: HF_TOKEN
                   optional: true
-            - name: SGLANG_USE_SGL_XPU
-              value: "1"
             - name: SYCL_CACHE_PERSISTENT
               value: "1"
           resources:

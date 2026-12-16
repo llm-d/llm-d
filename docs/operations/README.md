@@ -116,6 +116,10 @@ Sizing, high availability, and scaling guidance for running individual llm-d com
 
 Operational best practices, high availability scaling modes, standalone proxy architectures, and container resource sizing for llm-d Router deployments.
 
+### [Router High Availability](components/router-high-availability.md)
+
+Running several Endpoint Picker replicas: all-active, warm-standby and leader-elected modes, state sharing between replicas, health-checked rotation and drain, fail-open, disruption budgets, and autoscaling.
+
 ### [Async Processor Operations](components/async-processor.md)
 
 Concurrency selection, container resource sizing, and horizontal scaling for the Async Processor dispatch agent.

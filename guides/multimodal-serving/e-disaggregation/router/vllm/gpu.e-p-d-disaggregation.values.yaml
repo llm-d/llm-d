@@ -1,0 +1,2 @@
+# NVIDIA GPU: nothing to override, e-p-d-disaggregation.values.yaml carries the H200 calibration.
+# The file lets the router install always layer router/vllm/${ACCELERATOR}.e-p-d-disaggregation.values.yaml.

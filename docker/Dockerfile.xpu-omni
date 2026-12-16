@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG BASE_IMAGE=vllm/vllm-openai-xpu:v0.32.0
+ARG BASE_IMAGE=vllm/vllm-openai-xpu:v0.34.0
 
 FROM ${BASE_IMAGE} AS vllm-omni
 

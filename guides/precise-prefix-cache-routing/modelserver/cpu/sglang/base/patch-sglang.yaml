@@ -49,7 +49,7 @@ spec:
             # --page-size, where vLLM uses --block-size.
             - "--page-size=64"
             - "--kv-events-config"
-            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@meta-llama/Llama-3.2-3B-Instruct"}'
+            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@meta-llama/Llama-3.2-3B-Instruct"}'
           ports:
             # Exposed so each router replica can dial the per-pod ZMQ socket
             # bound by SGLang (KV_EVENTS_ENDPOINT=tcp://*:5556). Only
@@ -71,15 +71,6 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-            # Matches the `modelserver` container port (--port=8000). Used in
-            # the kv-events topic (kv@$(POD_IP):$(POD_PORT)@<model>) so pods are
-            # identified by their inference endpoint.
-            - name: POD_PORT
-              value: "8000"
             # Pod-discovery mode: SGLang PUBs bind per-pod so every router
             # replica can dial each pod's socket independently.
             - name: KV_EVENTS_ENDPOINT
