@@ -6,11 +6,11 @@ resources:
   - deployment.yaml
   - httproute.yaml
 
-# release (llm-d-router v1.0.0): configmap.yaml uses this release's key names
-# (server.secure_serving, renamed in llm-d-router#2908). The nightly component
-# tracks main and uses the same name, so either works.
+# nightly (llm-d-router main): the EPP values files under ../../router take the
+# main EPP image, so the Coordinator tracks the same branch. configmap.yaml uses
+# the key names of main (server.secure_serving, llm-d-router#2908).
 components:
-  - ../../../recipes/modelserver/components/images/coordinator/release
+  - ../../../recipes/modelserver/components/images/coordinator/nightly
 
 # patch-pd-only.yaml is deliberately not listed here: it's applied with
 # `kubectl patch` after the deploy, not built into either overlay. See the PD-only

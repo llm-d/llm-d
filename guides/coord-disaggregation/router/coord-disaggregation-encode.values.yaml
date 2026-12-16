@@ -77,6 +77,10 @@ router:
         - type: inflight-load-producer
         - type: active-request-scorer
         - type: max-score-picker
+        # Keep the transfer fields the Coordinator writes; see the note in the
+        # single-EPP variant (coord-disaggregation.values.yaml).
+        requestHandler:
+          bodyFieldsSanitizationPolicy: trustCaller
         schedulingProfiles:
         - name: default
           plugins:
