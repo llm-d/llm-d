@@ -1,0 +1,72 @@
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/data.py b/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/data.py
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/data.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/data.py
+@@ -283,7 +283,9 @@ class ReqMeta:
+ 
+     can_save: bool | None = None
+     load_spec: LoadSpec | None = None
+-    current_event: torch.cuda.Event | None = None
++    # torch.cuda.Event is a plain function on XPU-only torch builds, so the
++    # annotation must not be evaluated against it.
++    current_event: torch.Event | None = None
+ 
+     token_ids: list[int] | None = None
+     # Absolute request offset represented by token_ids[0].
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/layout.py b/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/layout.py
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/layout.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/layout.py
+@@ -297,28 +297,33 @@ class RankLocalStoreLayout(StoreLayout):
+         assert len(chunks) == len(shard_ids) and all(
+             shard_id == 0 for shard_id in shard_ids
+         )
+-        base = np.asarray(self.kv_caches_base_addr, dtype=np.int64)
++        # Level Zero maps XPU device USM into the upper canonical half of the
++        # address space, above the np.int64 range; Mooncake takes uintptr_t.
++        base = np.asarray(self.kv_caches_base_addr, dtype=np.uint64)
+         length = len(self.block_stride)
+         stride = np.asarray(
+             [self.block_stride[i % length] for i in range(base.shape[0])],
+-            dtype=np.int64,
++            dtype=np.uint64,
+         )
+         blen = np.asarray(
+             [self.block_len[i % length] for i in range(base.shape[0])],
+-            dtype=np.int64,
++            dtype=np.uint64,
+         )
+         n = len(chunks)
+         starts = np.fromiter((c[0] for c in chunks), dtype=np.int64, count=n)
+         spans = np.fromiter((c[1] for c in chunks), dtype=np.int64, count=n) - starts
+         assert np.all(spans % self.hash_block_size == 0)
+         bids = np.fromiter(
+             (block_ids[i] for i in (starts // self.block_size).tolist()),
+             dtype=np.int64,
+             count=n,
+         )
+-        addrs = base[None, :] + bids[:, None] * stride[None, :]
++        addrs = base[None, :] + bids.astype(np.uint64)[:, None] * stride[None, :]
+         block_counts = (spans + self.block_size - 1) // self.block_size
+         # A chunk spanning several consecutive blocks also copies the
+         # padding between them.
+-        sizes = stride[None, :] * (block_counts[:, None] - 1) + blen[None, :]
++        sizes = (
++            stride[None, :] * (block_counts[:, None] - 1).astype(np.uint64)
++            + blen[None, :]
++        )
+         return addrs.tolist(), sizes.tolist(), bids.tolist()
+ 
+ 
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py b/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py
+@@ -2391,7 +2391,9 @@ class MooncakeStoreWorker:
+         current_event = None
+         for request in metadata.requests:
+             if request.can_save:
+-                current_event = torch.cuda.Event()
++                # torch.cuda.Event is a stub on XPU-only builds; torch.Event
++                # records on the current accelerator.
++                current_event = torch.Event()
+                 current_event.record()
+                 break
+ 

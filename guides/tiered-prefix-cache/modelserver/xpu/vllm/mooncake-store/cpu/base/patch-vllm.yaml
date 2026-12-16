@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              exec vllm serve \
+                Qwen/Qwen3-32B \
+                --dtype bfloat16 \
+                --block-size 64 \
+                --tensor-parallel-size=4 \
+                --gpu-memory-utilization 0.85 \
+                --kv-transfer-config \
+                '{"kv_connector":"MooncakeStoreConnector","kv_role":"kv_both"}' \
+                --max-num-seq 128 \
+                --uvicorn-log-level warning \
+                --shutdown-timeout=45
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+            - name: MOONCAKE_CONFIG_PATH
+              value: /etc/mooncake/mooncake_config.json
+            - name: PYTHONHASHSEED
+              value: "0"
+            # Intel XPU is only supported by Mooncake's TENT transfer engine.
+            - name: MC_USE_TENT
+              value: "1"
+            # The TP ranks fork after oneCCL has opened the NIC; without this
+            # ibv_fork_init fails and the Mooncake RDMA context aborts.
+            - name: RDMAV_FORK_SAFE
+              value: "1"
+          resources:
+            # 60Gi for the engine plus the 100 GB pool and 4 x 4 GB local
+            # buffers, which Mooncake pins for RDMA.
+            limits:
+              cpu: '8'
+              memory: 180Gi
+            requests:
+              cpu: '8'
+              memory: 180Gi
+            claims:
+              - name: intel-decode-claim
+          volumeMounts:
+            - mountPath: /etc/mooncake
+              name: mooncake-config
+              readOnly: true
+            # The Master helper runs with --enable_offload and root_fs_dir, and
+            # every client checks that directory at startup even when it does
+            # not persist to it.
+            - mountPath: /data/mooncake-offload
+              name: mooncake-offload-stub
+      volumes:
+        - name: mooncake-config
+          configMap:
+            name: mooncake-store-config
+        - name: mooncake-offload-stub
+          emptyDir: {}
