@@ -55,7 +55,7 @@ def badge_endpoint(badge_name: str, matrix_type: str = NIGHTLY_MATRIX_TYPE) -> s
 # Providers whose cluster is down. Their Nightly Testing cells render a static
 # "maintenance" badge instead of the live endpoint, so no lane run can change
 # them. Procedure: .github/workflows/README.md#cluster-maintenance
-MAINTENANCE: set[str] = set()
+MAINTENANCE: set[str] = {"cks"}
 MAINTENANCE_MESSAGE = "maintenance"
 MAINTENANCE_COLOR = "blueviolet"
 
