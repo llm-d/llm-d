@@ -73,7 +73,7 @@ This path measures each phase in its own unit: prefill divides the EPP's in-flig
 
 The [Uncached-Concurrency Autoscaling](./keda-epp-uncached-concurrency/README.md) path sizes the prefill and decode roles of a P/D-disaggregated deployment independently. Prefill scales on the offered *uncached* prompt tokens per second. Decode scales on requests in progress, guarded by offered output-token demand, KV cache usage and inter-token latency (ITL).
 
-Choose it over token-aware autoscaling when prefix caching absorbs a large or changing share of prompt tokens, since a raw prompt-token count then overstates prefill work. It targets the P/D topology only.
+Choose it over token-aware autoscaling when prefix caching absorbs a large or changing share of prompt tokens, since a raw prompt-token count then overstates prefill work. It targets P/D topologies only: the [P/D Disaggregation](../pd-disaggregation/README.md) guide, and, as an experimental variant with its own constants, the [Coordinator Disaggregation](../coord-disaggregation/README.md) guide's PD-only deployment.
 
 #### SLO-Aware Autoscaling (KEDA + estimated latency)
 
