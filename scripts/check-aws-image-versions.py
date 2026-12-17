@@ -22,7 +22,7 @@ PAIRS = (
      IMAGES / "gpu-vllm/aws-efa/release/kustomization.yaml",
      "REPLACE_MODEL_SERVER_IMAGE", "https://gallery.ecr.aws/deep-learning-containers/vllm"),
     ("SGLang", IMAGES / "gpu-sglang/release/kustomization.yaml",
-     Path("guides/pd-disaggregation/modelserver/gpu/sglang/aws/kustomization.yaml"),
+     Path("guides/pd-disaggregation/sidecar/modelserver/gpu/sglang/aws/kustomization.yaml"),
      "docker.io/lmsysorg/sglang", "https://gallery.ecr.aws/deep-learning-containers/sglang"),
 )
 # Compare the release triplet, ignoring post releases and the AWS DLC platform

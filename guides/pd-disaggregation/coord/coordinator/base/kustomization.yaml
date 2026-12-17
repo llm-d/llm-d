@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The Coordinator and the HTTPRoutes that put it in front of the router, for
+# Gateway providers other than GKE (istio, agentgateway). Pipe the build
+# through envsubst: configmap.yaml references ${GATEWAY_ADDRESS}.
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - httproute.yaml
+
+# nightly (llm-d-router main): the router chart deploys the main EPP image, so
+# the Coordinator tracks the same branch. Both components need trustedCallerAuth
+# support (merged after v1.1.0 in llm-d-router#4960) so the EPP preserves the
+# Coordinator's kv_transfer_params on signed phase calls.
+components:
+  - ../../../../recipes/modelserver/components/images/coordinator/nightly

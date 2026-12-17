@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Model servers on NVIDIA GPU with vLLM for the Coordinator P/D guide: a prefill
+# and a decode role in one DisaggregatedSet, with no routing sidecar. The llm-d
+# Coordinator dispatches the prefill and decode phases through the Gateway, so
+# decode serves port 8000 directly, the port the InferencePool targets on every
+# pod. This is also the INFRA_PROVIDER=base overlay; ../gke adds GPU DRA and
+# DRANet RoCE.
+resources:
+  - serviceaccount.yaml
+  - disaggregatedset.yaml
+
+components:
+  - ../../../../../../recipes/modelserver/components/images/gpu-vllm/release
+  - ../../../../../../recipes/modelserver/components/graceful-shutdown
