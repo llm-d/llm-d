@@ -36,7 +36,7 @@ matters.
    [optimized-baseline guide](../../optimized-baseline) (vLLM inference pool +
    EPP). Then, to feed this autoscaler the *predicted*-latency signal, add the
    **`predicted-latency-producer`** plugin to the EPP's `EndpointPickerConfig`
-   (the exact config we benchmarked is in `slo-aware/epp-plugins-configmap.yaml`):
+   (the exact config we benchmarked is in `epp-plugins-configmap.yaml`):
 
    ```yaml
    plugins:
@@ -74,7 +74,7 @@ matters.
    provisioned and ready replica counts, which kube-state-metrics exposes to
    Prometheus. Any standard install works; if you don't already run it, a
    minimal deployments-only install is in
-   [`slo-aware/kube-state-metrics.yaml`](#files).
+   [`kube-state-metrics.yaml`](#files).
 
 4. **KEDA** ≥ 2.15 (we ran 2.20.1): `kubectl apply --server-side -f https://github.com/kedacore/keda/releases/download/v2.20.1/keda-2.20.1.yaml`.
 
@@ -128,12 +128,12 @@ kubectl apply --server-side -f https://github.com/kedacore/keda/releases/downloa
 The manifests ship with our example names — **adjust them to your cluster
 before applying:**
 
-- in `slo-aware/scaledobject.yaml`: the target Deployment
+- in `scaledobject.yaml`: the target Deployment
   (`optimized-baseline-nvidia-gpu-vllm-decode`), its namespace
   (`llm-d-optimized-baseline`), and the Prometheus address
   (`prometheus-server.monitoring.svc:80`) — in the `scaleTargetRef` and the
   three trigger queries;
-- in `slo-aware/prometheus-rule.yaml`: the SLO targets (3 s TTFT / 100 ms TPOT)
+- in `prometheus-rule.yaml`: the SLO targets (3 s TTFT / 100 ms TPOT)
   if yours differ, the `namespace` (it ships in the workload namespace
   `llm-d-optimized-baseline`, not `monitoring` — the rules belong to the tenant
   they scale), and the `labels` so your Prometheus's `ruleSelector` picks it up.
@@ -174,7 +174,7 @@ from ~2 m 15 s to ~100 s):
 
 ```sh
 kubectl -n <serving-namespace> patch deploy <decode-deployment> \
-  --type=strategic --patch-file slo-aware/decode-warmup-patch.yaml
+  --type=strategic --patch-file ${SLO_DIR}/decode-warmup-patch.yaml
 ```
 
 ## Tunables
@@ -182,7 +182,7 @@ kubectl -n <serving-namespace> patch deploy <decode-deployment> \
 Start from the benchmarked values and adjust by symptom:
 
 | Symptom | Knob (where) | Benchmarked value | Direction |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Wrong latency targets for your workload | $`S_{ttft}, S_{tpot}`$ SLO targets (recording rules) | 3000 ms / 100 ms | Set to your SLOs — the signal is latency ÷ SLO, so everything else scales with these |
 | SLO is on a different tail (e.g. median vs P99) than the signal | latency quantile (recording rules) | P90 (`histogram_quantile(0.9, …)`) | Match the quantile in your SLO; higher = more sensitive to outliers |
 | Pool stays scaled up long after a brief spike passes | $`C`$ clamp (recording rules) | 2.0 | Lower it (must stay above θ_up) so one spike can't inflate the moving average |
@@ -215,11 +215,11 @@ plotted caught one such crossing. Full methodology and breakdown:
 ## Files
 
 | File | What |
-|---|---|
-| `slo-aware/` | the autoscaler: kube-state-metrics, recording rules (the saturation signal), ScaledObject (control law + HPA behavior), and the recommended `decode-warmup-patch.yaml`. KEDA itself installs from its upstream release (see Prerequisites). |
-| `slo-aware/epp-plugins-configmap.yaml` | the EPP plugin config we ran, incl. `predicted-latency-producer` |
-| `slo-aware/benchmark-templates/` | reusable benchmark harness: methodology (`BENCHMARK.md`), [llm-d-benchmark](https://github.com/llm-d/llm-d-benchmark) workload profiles for the burn-in and scored episodes, and the plot+score script |
-| `slo-aware/benchmark-results/` | our run's output: episode plots and the scored numbers |
+| --- | --- |
+| `kube-state-metrics.yaml`, `prometheus-rule.yaml`, `scaledobject.yaml`, `decode-warmup-patch.yaml` | the autoscaler: kube-state-metrics, recording rules (the saturation signal), ScaledObject (control law + HPA behavior), and the recommended `decode-warmup-patch.yaml`. KEDA itself installs from its upstream release (see Prerequisites). |
+| `epp-plugins-configmap.yaml` | the EPP plugin config we ran, incl. `predicted-latency-producer` |
+| `benchmark-templates/` | reusable benchmark harness: methodology (`BENCHMARK.md`), [llm-d-benchmark](https://github.com/llm-d/llm-d-benchmark) workload profiles for the burn-in and scored episodes, and the plot+score script |
+| `benchmark-results/` | our run's output: episode plots and the scored numbers |
 
 ## Revert
 
@@ -236,7 +236,7 @@ the KEDA install, re-apply its APIService, or just remove KEDA and
 kube-state-metrics:
 
 ```sh
-kubectl delete -f https://github.com/kedacore/keda/releases/download/v2.20.1/keda-2.20.1.yaml -f slo-aware/kube-state-metrics.yaml
+kubectl delete -f https://github.com/kedacore/keda/releases/download/v2.20.1/keda-2.20.1.yaml -f ${SLO_DIR}/kube-state-metrics.yaml
 ```
 
 Before touching a shared cluster, snapshot anything you overwrite —
