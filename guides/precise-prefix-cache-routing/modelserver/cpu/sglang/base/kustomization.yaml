@@ -6,6 +6,7 @@ resources:
 namePrefix: precise-prefix-cache-routing-cpu-sglang-
 
 components:
+  - ../../../components/kv-network-policy
   - ../../../../../recipes/modelserver/components/images/cpu-sglang/release
 
 labels:

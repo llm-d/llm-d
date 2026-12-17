@@ -10,6 +10,7 @@ resources:
 namePrefix: precise-prefix-cache-routing-npu-vllm-
 
 components:
+  - ../../../components/kv-network-policy
   - ../../../../../recipes/modelserver/components/images/npu-vllm/release
   - ../../../../../recipes/modelserver/components/graceful-shutdown
   - ../components/routing-sidecar
@@ -27,3 +28,17 @@ labels:
 
 patches:
   - path: patch-vllm.yaml
+  # Both the standalone router and the gateway send HTTP to all four sidecar
+  # ports. Use numbers because the sidecar runs as a restartable init container.
+  - target:
+      kind: NetworkPolicy
+      name: kv-ingress
+    patch: |-
+      - op: add
+        path: /spec/ingress/-
+        value:
+          ports:
+            - port: 8000
+            - port: 8001
+            - port: 8002
+            - port: 8003

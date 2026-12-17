@@ -4,6 +4,7 @@ resources:
   - ../../../../recipes/modelserver/base/single-host/default
 
 components:
+  - ../../components/kv-network-policy
   - ../../../../recipes/modelserver/components/graceful-shutdown
 
 patches:

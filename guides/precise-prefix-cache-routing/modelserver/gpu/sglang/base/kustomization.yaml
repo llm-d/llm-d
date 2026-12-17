@@ -6,6 +6,7 @@ resources:
 namePrefix: precise-prefix-cache-routing-gpu-sglang-
 
 components:
+  - ../../../components/kv-network-policy
   - ../../../../../recipes/modelserver/components/images/gpu-sglang/release
 
 labels:
