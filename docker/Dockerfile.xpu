@@ -1,9 +1,16 @@
+# syntax=docker/dockerfile:1.7
+
 # Default to the official prebuilt vLLM XPU image.
 # Override at build time via --build-arg BASE_IMAGE=...
 # The default value here is informational only; the workflow always passes
 # BASE_IMAGE explicitly from docker/common-versions (VLLM_XPU_BASE_IMAGE).
-ARG BASE_IMAGE=vllm/vllm-openai-xpu:v0.34.0
-FROM ${BASE_IMAGE}
+ARG BASE_IMAGE=vllm/vllm-openai-xpu:v0.35.0
+
+###############################################################################
+# oneAPI C++ compiler on top of the vLLM XPU runtime: LMCache's SYCL extension
+# and Mooncake's native XPU platform are both compiled with icpx.
+###############################################################################
+FROM ${BASE_IMAGE} AS oneapi
 
 # Invalidate subsequent layers to make sure builds are fresh
 ARG CACHE_BUSTER
@@ -12,7 +19,6 @@ RUN if [ -n "${CACHE_BUSTER}" ]; then \
     fi;
 
 SHELL ["/bin/bash", "-c"]
-# LMCache's SYCL extension needs the oneAPI C++ compiler.
 ARG ONEAPI_COMPILER_VERSION=2026.0.0-947
 RUN curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | \
         gpg --dearmor -o /usr/share/keyrings/oneapi-archive-keyring.gpg && \
@@ -25,6 +31,49 @@ RUN curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-P
 # Keep UMF available at runtime, when setvars.sh has not been sourced.
 ENV LD_LIBRARY_PATH=/opt/intel/oneapi/umf/latest/lib:${LD_LIBRARY_PATH}
 
+###############################################################################
+# Mooncake wheel for Intel XPU. Mooncake publishes no XPU wheel: the XPU
+# platform is a native SYCL build (USE_XPU=ON, TENT) compiled with icpx against
+# this image's Level Zero / SYCL runtime. The wheel feeds vLLM's
+# MooncakeStoreConnector (tiered-prefix-cache CONNECTOR=mooncake-store) and
+# ships mooncake_master / mooncake_client.
+###############################################################################
+FROM oneapi AS mooncake-builder
+
+ARG MOONCAKE_REPOSITORY=https://github.com/kvcache-ai/Mooncake.git
+ARG MOONCAKE_REF=a2d8a51ebe3bbbd1cf405439054830a8097e6182
+ARG MAX_JOBS=8
+WORKDIR /workspace
+RUN git clone --filter=blob:none ${MOONCAKE_REPOSITORY} Mooncake && \
+    cd Mooncake && git checkout --detach ${MOONCAKE_REF} && \
+    git submodule update --init --recursive && \
+    bash dependencies.sh -y
+# The configuration of Mooncake's XPU CI (.github/workflows/ci_xpu.yml) minus
+# EP; scripts/build_wheel.sh requires the Conductor extension.
+RUN cd Mooncake && \
+    source /opt/intel/oneapi/setvars.sh --force >/dev/null && \
+    export PATH=/usr/local/go/bin:$PATH && \
+    cmake -G Ninja -S . -B build \
+        -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
+        -DPython3_EXECUTABLE="$(command -v python)" \
+        -DCMAKE_BUILD_TYPE=Release -DENABLE_DEBUG_SYMBOLS=OFF \
+        -DUSE_XPU=ON -DUSE_TENT=ON -DUSE_CUDA=OFF -DUSE_XPU_GDS=OFF \
+        -DWITH_EP=OFF -DWITH_STORE=ON -DWITH_STORE_RUST=OFF -DWITH_STORE_RS=OFF \
+        -DWITH_CONDUCTOR=ON -DWITH_P2P_STORE=OFF -DUSE_HTTP=ON \
+        -DBUILD_UNIT_TESTS=OFF && \
+    cmake --build build --parallel ${MAX_JOBS} --target \
+        engine store mooncake_master mooncake_client transfer_engine_bench \
+        _conductor mooncake_conductor && \
+    library_dirs=$(find "$PWD/build" -type f -name '*.so*' -printf '%h\n' | sort -u | paste -sd:) && \
+    LD_LIBRARY_PATH="$library_dirs:$LD_LIBRARY_PATH" OUTPUT_DIR=/workspace/wheel \
+        bash scripts/build_wheel.sh && \
+    ls /workspace/wheel/*.whl
+
+###############################################################################
+# Runtime image.
+###############################################################################
+FROM oneapi
+
 ARG MAX_JOBS=8
 # Keep the vLLM runtime libraries ahead of oneAPI during the LMCache build.
 RUN runtime_library_path="$LD_LIBRARY_PATH" && \
@@ -33,4 +82,21 @@ RUN runtime_library_path="$LD_LIBRARY_PATH" && \
     git clone --depth 1 https://github.com/LMCache/LMCache.git -b v0.5.8 && \
     cd LMCache && pip install -r requirements/build.txt && \
     BUILD_WITH_SYCL=1 uv pip install --no-build-isolation -e .
+
+# Mooncake XPU wheel plus the fixes vLLM 0.35.0's Mooncake store connector
+# still needs on XPU (uint64 KV address math, device-generic save event); see
+# docker/patches/xpu/. `git apply` fails the build once the base image's vLLM
+# no longer matches the patch.
+COPY --from=mooncake-builder /workspace/wheel/*.whl /tmp/mooncake/
+COPY docker/patches/xpu/vllm-0.35.0-mooncake-store-xpu.patch /tmp/mooncake/
+RUN uv pip install /tmp/mooncake/*.whl && \
+    cd "$(python -c 'import pathlib, vllm; print(pathlib.Path(vllm.__file__).parent.parent)')" && \
+    git apply --verbose /tmp/mooncake/vllm-0.35.0-mooncake-store-xpu.patch && \
+    cd "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" && \
+    git apply --verbose /tmp/mooncake/vllm-0.35.0-mooncake-store-xpu.patch && \
+    rm -rf /tmp/mooncake && \
+    python -c "import mooncake.engine, mooncake.store" && \
+    command -v mooncake_master mooncake_client >/dev/null
+# Intel XPU is only supported by Mooncake's TENT transfer engine.
+ENV MC_USE_TENT=1
 ENTRYPOINT ["python", "-m", "vllm.entrypoints.openai.api_server"]
