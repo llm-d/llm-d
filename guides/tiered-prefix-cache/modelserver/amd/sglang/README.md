@@ -1,9 +1,9 @@
 # ROCm SGLang: HiCache and MoRI UMBP overlays
 
 Two offload tiers for SGLang on AMD GPUs, two replicas of `deepseek-ai/DeepSeek-V4-Flash-0731` at TP=2, from the
-[AMD SGLang image component](../../../../recipes/modelserver/components/images/amd-sglang/rocm724-mi35x/kustomization.yaml) with the tag
-overridden to `v1.0.0-rocm724-mi35x` in `base/` (SGLang v1.0.0's unified-cache external linker with the `mori` backend and its
-DeepSeek-V4 pool group; one image keeps the lanes comparable):
+[AMD SGLang image component](../../../../recipes/modelserver/components/images/amd-sglang/rocm724-mi35x/kustomization.yaml)
+(SGLang v1.0.0, whose unified-cache external linker has the `mori` backend and a DeepSeek-V4 pool group; one image for the three
+lanes keeps them comparable):
 
 | Overlay | Offload tier | Host memory per pod |
 | --- | --- | --- |

@@ -8,15 +8,6 @@ namePrefix: tiered-prefix-cache-amd-sglang-
 components:
   - ../../../../../recipes/modelserver/components/images/amd-sglang/rocm724-mi35x
 
-# TODO(#TBD): remove once the amd-sglang/rocm724-mi35x component moves to
-# SGLang v1.0.0, which adds the unified-cache external linker's config flag
-# and the DeepSeek-V4 linker pool group the MoRI UMBP lanes (CONNECTOR=umbp)
-# rely on. One image for all three AMD SGLang lanes keeps the HiCache and UMBP
-# results comparable.
-images:
-  - name: docker.io/lmsysorg/sglang
-    newTag: v1.0.0-rocm724-mi35x
-
 labels:
   - pairs:
       llm-d.ai/guide: tiered-prefix-cache
