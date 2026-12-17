@@ -40,7 +40,7 @@ This guide includes configurations for the following accelerator and model serve
 | Google TPU v7 | `tpu/v7` | `Qwen/Qwen3.5-397B-A17B-FP8` | 🟡 community | 🟡 community | `2x2x1` TPU7x nodes on GKE · 1P + 1D, 4 chips each · vLLM (`torch-tpu-vllm`): Qwen3.5-397B-A17B-FP8 (prefill PCP=8 → decode DP=8, TPURaidenConnector + 64 GiB prefill host KV offload); SGLang (`sglang:v0.1.0-tpu`): `openai/gpt-oss-120b` (TP=8 + EP on each role, raiden transfer backend, 32 GB/rank HiCache host tier on both roles) |
 | Google TPU v7 (dynamic slicing) | `tpu/v7-dynamic-slice` | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | 🟡 community | — | TPU7x sub-slices via dynamic slicing + Kueue · `DisaggregatedSet` with 1P + 1D, one `2x2x1` sub-slice each · TPUConnectorHMA |
 | Iluvatar GPU | `iluvatar` | `Qwen/Qwen3-32B` | 🟡 community | — | BI-V150 · 1P + 1D, 2 boards each (TP=4) · IluNixlConnector |
-| MetaX GPU | `metax` | `Qwen/Qwen3-32B` | 🟡 community | — | C500X · 1P (TP=2) + 1D (TP=4) · NIXL over TCP |
+| MetaX GPU | `metax` | `Qwen/Qwen3-32B` | 🟡 community | — | C500X, C600 · 1P (TP=2) + 1D (TP=4) · NIXL over TCP |
 | Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | BW1000 64 GiB · SGLang 1P (TP=4) + 1D (TP=4) · Mooncake over RoCE |
 | Biren GPU | `biren` | `Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8` | 🟡 community | — | 166M · 1P+1D, each TP=4 · NixlConnector over RDMA (UCX_TLS=rc_v) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | MTT S5000 · vLLM 1P TP=4 + 1D TP=4, Mooncake TCP; SGLang 1P+1D TP=8, Mooncake RDMA |
@@ -469,12 +469,12 @@ kubectl apply -n ${NAMESPACE} \
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.metax[0] end -->
 
-The `metax` overlay runs vLLM on MetaX C500X over `NixlConnector` and the llm-d routing sidecar. It is a compatibility configuration, not a production xPyD sizing example.
+The `metax` overlay runs vLLM on MetaX C500X and C600 over `NixlConnector` and the llm-d routing sidecar. It is a compatibility configuration, not a production xPyD sizing example.
 
 **Requirements:**
 
 - The MetaX device plugin exposing `metax-tech.com/gpu`.
-- Register and download the model server image before the cluster can pull it. See [MetaX C500X](../../docs/getting-started/accelerators.md#metax-c500x).
+- Register and download the model server image before the cluster can pull it. See [MetaX GPU](../../docs/getting-started/accelerators.md#metax-gpu).
 - A pod network that allows Prefill↔Decode **TCP 5600** (NIXL side channel) in addition to HTTP 8000/8200. There is no RDMA requirement; TCP is enough for functional validation.
 
 **Configuration notes:**
@@ -505,7 +505,7 @@ The `hygon` overlay runs SGLang on Hygon BW1000 HCU (64&nbsp;GiB) with Mooncake 
 
 - The HAMi scheduler and the [Hygon HCU device plugin](https://github.com/HYGON-AI/k8s-hcu-device-plugin) `v3.0.2` or newer. Older plugins fail `Allocate` for pods with init containers, such as the decode pod's routing sidecar.
 - An RDMA device plugin exposing `rdma/hca_shared_devices_a`, and Multus `NetworkAttachmentDefinition`s `roce-rail-1` through `roce-rail-8` in namespace `default` so each pod has an address on every RoCE NIC. See [RDMA: Hygon HCU](../../docs/infrastructure/rdma/README.md#hygon-hcu) for the rail objects and how to check them.
-- Download the model server image before deploying. See [Hygon BW1000 HCU](../../docs/getting-started/accelerators.md#hygon-bw1000-hcu).
+- Download the model server image before deploying. See [Hygon HCU](../../docs/getting-started/accelerators.md#hygon-hcu).
 - Pods get `IPC_LOCK`, `SYS_RESOURCE`, and `SYS_ADMIN` so Mooncake can pin memory. Prefill and decode are anti-affined onto different nodes.
 
 **Configuration notes:**
@@ -534,7 +534,7 @@ The `biren` overlay is a **1 Prefill + 1 Decode** compatibility configuration: e
 
 - The Biren device plugin exposing `birentech.com/gpu`. Each role requests four GPUs.
 - An RDMA device plugin exposing `rdma/ib` inside pods (edit the resource name in the patches if yours differs, e.g. `rdma/hca` or `rdma/roce_gdr`). Each role requests one.
-- Download the model server image before the cluster can pull it. See [Biren 166M](../../docs/getting-started/accelerators.md#biren-166m).
+- Download the model server image before the cluster can pull it. See [Biren GPU](../../docs/getting-started/accelerators.md#biren-gpu).
 
 **Configuration notes:**
 
