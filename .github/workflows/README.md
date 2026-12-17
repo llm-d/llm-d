@@ -65,6 +65,69 @@ workflow files:
   rewritten. Step-by-step commands are in the [new release issue
   template](../ISSUE_TEMPLATE/new-release.md).
 
+### Cluster maintenance
+
+When a provider's cluster is down, its Nightly Testing cells show a static
+`maintenance` badge (`blueviolet`) in place of the live result. The flag is the
+`MAINTENANCE` set in [`scripts/matrix_common.py`](../../scripts/matrix_common.py),
+keyed by provider (`ibm`, `cks`, `gke`, `amd`, `intel`), and it covers that
+provider's whole column. The badge URL is written into `release/README.md`, so no
+lane run can change it: lanes keep writing `badges/<badge_name>.json`, and the
+matrix does not read those files while the provider is flagged. The Release
+Testing sections are unaffected.
+
+`scripts/sync-nightly-matrix.py` runs only when a `.release-team` file exists at
+the repository root (it is gitignored); without it the script exits 0 and changes
+nothing.
+
+To start maintenance (IBM shown):
+
+1. Add the provider to the flag in `scripts/matrix_common.py`:
+
+   ```python
+   MAINTENANCE: set[str] = {"ibm"}
+   ```
+
+2. Re-render the matrix and confirm only that provider's column changed:
+
+   ```bash
+   python scripts/sync-nightly-matrix.py --fix
+   git diff release/README.md
+   ```
+
+3. Commit with `git commit -s -S` and open a PR. The matrix shows `maintenance`
+   once it merges.
+4. Optionally, stop the provider's lanes so they do not fail and alert every night.
+   A disabled workflow also cannot be dispatched, including by `release-e2e.yaml`.
+
+   ```bash
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh workflow disable "$(basename "$wf")"
+   done
+   ```
+
+To end maintenance:
+
+1. Re-enable the lanes if they were disabled, dispatch one run of each, and check
+   the results. The cells read the live badge files again once the flag is
+   cleared, and those files hold whatever the last run wrote, usually an
+   `infra-error` from the outage.
+
+   ```bash
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh workflow enable "$(basename "$wf")"
+     gh workflow run "$(basename "$wf")"
+   done
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh run list --workflow "$(basename "$wf")" --limit 1 \
+       --json conclusion,name --jq '.[] | "\(.conclusion)\t\(.name)"'
+   done
+   ```
+
+2. Remove the provider from `MAINTENANCE`, run
+   `python scripts/sync-nightly-matrix.py --fix`, commit with `git commit -s -S`,
+   and open a PR.
+
 ## Slack notifications
 
 [`notify-slack-nightly.yaml`](notify-slack-nightly.yaml) posts failed, unstable, and timed-out **scheduled** nightly results to `#llm-d-ci-alerts`. Successful runs are not posted. For these runs, the notifier mentions the code owners of that guide's `README.md` in [`CODEOWNERS`](../../CODEOWNERS) (the guide is the workflow's `guide_path`, or `guides/<guide>/` when it has none) when their Slack IDs are listed in [`.github/slack-owner-ids.yaml`](../slack-owner-ids.yaml).
