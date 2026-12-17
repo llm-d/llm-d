@@ -605,7 +605,8 @@ MONITORING_CLEANUP_GUIDES = [
     "omni-serving",
     "optimized-baseline",
     "p2p-kv-cache-sharing",
-    "pd-disaggregation",
+    "pd-disaggregation/coord",
+    "pd-disaggregation/sidecar",
     "precise-prefix-cache-routing",
     "predicted-latency-routing",
     "tiered-prefix-cache",
@@ -626,7 +627,8 @@ def test_monitoring_cleanup_matches_deployment(name, monitoring):
 
     assert bool(MONITORING_COMPONENT_RE.search(deploy)) == (monitoring == "true")
     assert bool(MONITORING_COMPONENT_RE.search(cleanup)) == (monitoring == "true")
-    assert "helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}" in cleanup
+    release = "RELEASE_NAME" if name.startswith("pd-disaggregation/") else "GUIDE_NAME"
+    assert f"helm uninstall ${{{release}}} -n ${{NAMESPACE}}" in cleanup
 
 
 @pytest.mark.parametrize("monitoring", [None, "false", "true"])
