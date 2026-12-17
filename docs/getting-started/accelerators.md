@@ -114,7 +114,9 @@ The [optimized baseline](../../guides/optimized-baseline/README.md) overlay (`mo
 
 ## MetaX GPU
 
-MetaX C500X and C600 GPUs are supported for community-contributed well-lit paths. Both cards use the device plugin resource `metax-tech.com/gpu`, the [`metax-vllm` release image](../../guides/recipes/modelserver/components/images/metax-vllm/release/kustomization.yaml), and the `metax` overlays. Register and download the image from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`). Set `ACCELERATOR_TYPE=metax` for either card.
+MetaX C500X and C600 GPUs are supported for community-contributed well-lit paths. Both cards use the device plugin resource `metax-tech.com/gpu`, the [`metax-vllm` release image](../../guides/recipes/modelserver/components/images/metax-vllm/release/kustomization.yaml), and the `metax` overlays. Register and download the image from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously.
+
+P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`). Set `ACCELERATOR_TYPE=metax` for either card.
 
 ## Enflame GCU
 
