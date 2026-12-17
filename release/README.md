@@ -4,6 +4,9 @@ This document describes the release process for llm-d. The release dates should 
 
 ## Nightly Testing
 
+A cell showing `maintenance` means that provider's cluster is down; see
+[Cluster maintenance](../.github/workflows/README.md#cluster-maintenance).
+
 <!-- NIGHTLY-MATRIX-START -->
 | Guide | IBM | CKS | GKE | AMD | Intel |
 | --- | --- | --- | --- | --- | --- |

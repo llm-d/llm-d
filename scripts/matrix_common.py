@@ -9,6 +9,7 @@ workflow discovery, the guide/provider configuration, and sentinel I/O.
 
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -49,6 +50,24 @@ def badge_file_name(badge_name: str, matrix_type: str = NIGHTLY_MATRIX_TYPE) -> 
 def badge_endpoint(badge_name: str, matrix_type: str = NIGHTLY_MATRIX_TYPE) -> str:
     """Shields endpoint URL for a badge, suffixed by matrix_type."""
     return f"{SHIELDS_ENDPOINT}/{badge_file_name(badge_name, matrix_type)}"
+
+
+# Providers whose cluster is down. Their Nightly Testing cells render a static
+# "maintenance" badge instead of the live endpoint, so no lane run can change
+# them. Procedure: .github/workflows/README.md#cluster-maintenance
+MAINTENANCE: set[str] = set()
+MAINTENANCE_MESSAGE = "maintenance"
+MAINTENANCE_COLOR = "blueviolet"
+
+
+def maintenance_badge(label: str) -> str:
+    """Static shields badge URL showing ``label`` | maintenance.
+
+    Shields static badges read "-" as the field separator and "_" as a space,
+    so both are doubled before URL-encoding to render the label verbatim.
+    """
+    escaped = quote(label.replace("-", "--").replace("_", "__"), safe="")
+    return f"https://img.shields.io/badge/{escaped}-{MAINTENANCE_MESSAGE}-{MAINTENANCE_COLOR}"
 
 # ---------------------------------------------------------------------------
 # Table structure
