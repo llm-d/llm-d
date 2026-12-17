@@ -38,15 +38,13 @@ spec:
             - --port
             - '8000'
             - --tensor-parallel-size
-            - $(TP_SIZE)
+            - '2'
             - --max-model-len
             - '4096'
             - --gpu-memory-utilization
             - '0.85'
             - --enforce-eager
           env:
-            - name: TP_SIZE
-              value: '2'
             - name: HF_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -38,31 +38,25 @@ spec:
               - --served-model-name
               - Qwen3-32B
               - --mem-fraction-static
-              - $(MEM_FRACTION_STATIC)
+              - '0.8'
               - --context-length
               - '4096'
               - --disable-radix-cache
               - --tp-size
-              - $(TP_SIZE)
+              - '2'
               - --disaggregation-mode
               - decode
               - --disaggregation-transfer-backend
-              - $(KV_TRANSFER_BACKEND)
+              - ascend
               - --port
-              - $(HTTP_PORT)
+              - '8200'
               - --disaggregation-bootstrap-port
-              - $(BOOTSTRAP_PORT)
+              - '34000'
               - --host
               - 0.0.0.0
               - --enable-metrics
               env:
               - $patch: replace
-              - name: HTTP_PORT
-                value: '8200'
-              - name: BOOTSTRAP_PORT
-                value: '34000'
-              - name: TP_SIZE
-                value: '2'
               - name: LD_LIBRARY_PATH
                 value: /usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/lib64:/usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/devlib:/usr/local/Ascend/driver/lib64:/usr/local/lib
               - name: PYTORCH_NPU_ALLOC_CONF
@@ -79,8 +73,6 @@ spec:
                 value: '22222'
               - name: ASCEND_MF_STORE_URL
                 value: 'tcp://$(ASCEND_MF_STORE_HOST):$(ASCEND_MF_STORE_PORT)'
-              - name: KV_TRANSFER_BACKEND
-                value: ascend
               - name: POD_IP
                 valueFrom:
                   fieldRef:
@@ -91,8 +83,6 @@ spec:
                     name: llm-d-hf-token
                     key: HF_TOKEN
                     optional: true
-              - name: MEM_FRACTION_STATIC
-                value: '0.8'
               ports:
               - $patch: replace
               - containerPort: 8200

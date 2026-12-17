@@ -46,38 +46,28 @@ spec:
               - --host
               - 0.0.0.0
               - --port
-              - $(HTTP_PORT)
+              - '8002'
               - --tensor-parallel-size
-              - $(TP_SIZE)
+              - '2'
               - --max-model-len
-              - $(MAX_MODEL_LEN)
+              - '4096'
               - --max-num-batched-tokens
               - '4096'
               - --max-num-seqs
               - '8'
               - --gpu-memory-utilization
-              - $(GPU_MEMORY_UTILIZATION)
+              - '0.85'
               - --enforce-eager
               - --no-enable-prefix-caching
               - --kv-transfer-config
-              - $(KV_TRANSFER_CONFIG)
+              - '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_producer","kv_port":30000,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":2},"decode":{"dp_size":1,"tp_size":2}}}'
               env:
-              - name: KV_TRANSFER_CONFIG
-                value: '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_producer","kv_port":30000,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":2},"decode":{"dp_size":1,"tp_size":2}}}'
-              - name: HTTP_PORT
-                value: '8002'
-              - name: TP_SIZE
-                value: '2'
               - name: HF_TOKEN
                 valueFrom:
                   secretKeyRef:
                     name: llm-d-hf-token
                     key: HF_TOKEN
                     optional: true
-              - name: GPU_MEMORY_UTILIZATION
-                value: '0.85'
-              - name: MAX_MODEL_LEN
-                value: '4096'
               - name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE
                 value: '120'
               - name: LD_LIBRARY_PATH
