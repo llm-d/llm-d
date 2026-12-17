@@ -55,10 +55,16 @@ spec:
         volumeMounts:
         - name: config
           mountPath: /etc/coordinator
+        - name: caller-auth
+          mountPath: /etc/llm-d/caller-auth
+          readOnly: true
       volumes:
       - name: config
         configMap:
           name: llm-d-coordinator-config
+      - name: caller-auth
+        secret:
+          secretName: llm-d-coordinator-caller-auth
 ---
 apiVersion: v1
 kind: Service
