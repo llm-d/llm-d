@@ -24,7 +24,7 @@ on:
 #      - main
 
   schedule:
-    - cron: '0 20 * * *'  # 20:00 UTC daily (two hours after the 18:00 SGLang UMBP nightly)
+    - cron: '0 14 * * *'  # 14:00 UTC daily
 
 jobs:
   check_for_success:

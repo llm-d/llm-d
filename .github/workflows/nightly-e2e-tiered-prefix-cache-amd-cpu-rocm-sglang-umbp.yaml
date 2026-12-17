@@ -68,7 +68,7 @@ on:
 #      - main
 
   schedule:
-    - cron: '0 18 * * *'  # 18:00 UTC daily (after the 17:00 SGLang HiCache lane)
+    - cron: '20 10 * * *'  # 10:20 UTC daily (20 minutes after the ROCm vLLM LMCache CPU tiered nightly)
 
 permissions:
   contents: write

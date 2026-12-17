@@ -24,7 +24,7 @@ on:
 #      - main
 
   schedule:
-    - cron: '0 21 * * *'  # 21:00 UTC daily (two hours after the 19:00 SGLang UMBP NVMe nightly)
+    - cron: '0 14 * * *'  # 14:00 UTC daily
 
 jobs:
   check_for_success:

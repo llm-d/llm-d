@@ -68,7 +68,7 @@ on:
 #      - main
 
   schedule:
-    - cron: '0 17 * * *'  # 17:00 UTC daily (after the AMD vLLM tiered lanes)
+    - cron: '20 9 * * *'  # 09:20 UTC daily (20 minutes after the ROCm vLLM native CPU tiered nightly)
 
 permissions:
   contents: write

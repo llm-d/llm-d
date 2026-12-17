@@ -24,7 +24,7 @@ on:
 #      - main
 
   schedule:
-    - cron: '0 19 * * *'  # 19:00 UTC daily (two hours after the 17:00 SGLang nightly)
+    - cron: '0 14 * * *'  # 14:00 UTC daily
 
 jobs:
   check_for_success:

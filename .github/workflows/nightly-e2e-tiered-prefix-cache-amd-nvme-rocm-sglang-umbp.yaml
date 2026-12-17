@@ -68,7 +68,7 @@ on:
 #      - main
 
   schedule:
-    - cron: '0 19 * * *'  # 19:00 UTC daily (after the 18:00 SGLang UMBP DRAM lane)
+    - cron: '20 11 * * *'  # 11:20 UTC daily (20 minutes after the ROCm vLLM native FS tiered nightly)
 
 permissions:
   contents: write
