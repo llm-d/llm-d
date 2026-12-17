@@ -12,10 +12,9 @@ data:
       # (kubelet probes, the Gateway's backendRef, the GKE HealthCheckPolicy)
       # speaks plain HTTP to it.
       # The key is secure_serving as of llm-d-router#2908, which the main
-      # image (see kustomization.yaml) contains. An
-      # unknown key here is ignored, so the listener would keep TLS on and
-      # every plain-HTTP caller would fail: the kubelet probes return 400 and
-      # the pod never goes Ready.
+      # image (see kustomization.yaml) contains. An unknown key here is
+      # ignored, so the listener would keep TLS on and every plain-HTTP caller
+      # would fail: the kubelet probes return 400 and the pod never goes Ready.
       secure_serving: false
       read_timeout: 30s
       # Matches the Gateway/HTTPRoute request timeout (coordinator/base/httproute.yaml,
