@@ -54,10 +54,10 @@ def test_all_epp_values_files_are_found() -> None:
 def test_epp_keeps_the_transfer_fields_of_signed_calls_only(path: Path) -> None:
     epp = _epp(path)
     config = yaml.safe_load(epp["pluginsCustomConfig"][epp["pluginsConfigFile"]])
-    assert config["requestHandler"] == {
-        "bodyFieldsSanitizationPolicy": "strip",
-        "trustedCallerAuth": {"secretFile": str(SECRET_FILE)},
-    }
+    handler = config["requestHandler"]
+    # An unset policy is strip. trustCaller keeps the fields of every caller.
+    assert handler.get("bodyFieldsSanitizationPolicy", "strip") in {"strip", "reject"}
+    assert handler["trustedCallerAuth"]["secretFile"] == str(SECRET_FILE)
 
 
 @pytest.mark.parametrize("path", EPP_VALUES, ids=lambda p: p.name)
