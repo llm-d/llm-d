@@ -5,13 +5,15 @@
 #   export BRANCH=<value>
 #   export branch="<value>"
 # in tracked markdown/yaml files under docs/ and guides/, preserving indentation,
-# quoting and trailing comments.
+# quoting and trailing comments, and runs `scripts/guide.py set-branch` so
+# `env.static.BRANCH` in guide.yaml and generated README.md blocks stay in sync.
 #
 # Also rewrites the defaults of GATEWAY_API_VERSION, GAIE_VERSION,
 # ROUTER_RELEASE_VERSION, ROUTER_CHART_VERSION, ROUTER_EPP_VERSION and
 # ROUTER_COORDINATOR_VERSION and LWS_VERSION (see guides/env.sh): release-X.Y
 # pins them to concrete upstream releases, main restores the floating defaults.
-# Release runs require curl, oras and skopeo.
+# Release runs require curl, oras and skopeo; updating guide.yaml-backed guides
+# requires uv (for ./scripts/guide.py) or python3 with PyYAML.
 #
 # Runs on bash 3.2 and later with either GNU or BSD userland, so it works on
 # Linux and on macOS without GNU coreutils.
@@ -217,6 +219,26 @@ for var in "${PIN_VARS[@]}"; do
     || abort "no tracked file contains 'export ${var}=\${${var}:-...}'"
 done
 
+read_into GUIDE_YAMLS < <(git ls-files -- 'guides/**/guide.yaml' || true)
+GUIDE_DIRS=()
+for gy in ${GUIDE_YAMLS[@]+"${GUIDE_YAMLS[@]}"}; do
+  d="${gy%/guide.yaml}"
+  if git ls-files --error-unmatch -- "${d}/README.md" >/dev/null 2>&1; then
+    GUIDE_DIRS+=("${d}")
+  fi
+done
+
+GUIDE_CMD=()
+if [[ ${#GUIDE_DIRS[@]} -gt 0 ]]; then
+  if command -v uv >/dev/null 2>&1 && ./scripts/guide.py --help >/dev/null 2>&1; then
+    GUIDE_CMD=(./scripts/guide.py)
+  elif command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+    GUIDE_CMD=(python3 scripts/guide.py)
+  else
+    abort "scripts/guide.py requires uv or python3 with PyYAML"
+  fi
+fi
+
 ### Phase 2: apply the changes.
 for i in "${!PIN_VARS[@]}"; do
   pin_version "${PIN_VARS[$i]}" "${PIN_VALUES[$i]}"
@@ -228,16 +250,22 @@ ESCAPED=$(printf '%s' "${RELEASE}" | sed -e 's/[\/&]/\\&/g')
 read_into FILES < <(git ls-files -z -- 'docs/*.md' 'guides/*.md' 'guides/*.yaml' 'guides/*.yml' \
   | xargs -0 grep -lE 'export (BRANCH=|branch=")' || true)
 
-if [[ ${#FILES[@]} -eq 0 ]]; then
+if [[ ${#FILES[@]} -eq 0 && ${#GUIDE_DIRS[@]} -eq 0 ]]; then
   echo "No branch entries found."
   exit 0
 fi
 
-for f in "${FILES[@]}"; do
+for f in ${FILES[@]+"${FILES[@]}"}; do
   sed_inplace "$f" \
     -e "s/^([[:space:]]*export BRANCH=)[^[:space:]#]+/\1${ESCAPED}/" \
     -e "s/^([[:space:]]*export branch=\")[^\"]*\"/\1${ESCAPED}\"/"
 done
 
+# Pin env.static.BRANCH (and export BRANCH=) in tracked guide.yaml files and
+# re-render their READMEs so generated marker blocks match guide.yaml.
+if [[ ${#GUIDE_DIRS[@]} -gt 0 ]]; then
+  "${GUIDE_CMD[@]}" set-branch "${RELEASE}" "${GUIDE_DIRS[@]}" >/dev/null
+fi
+
 echo "Updated branch to '${RELEASE}' in:"
-git diff --name-only -- "${FILES[@]}" | sed 's/^/  /'
+git diff --name-only -- ${FILES[@]+"${FILES[@]}"} ${GUIDE_DIRS[@]+"${GUIDE_DIRS[@]}"} | sed 's/^/  /'
