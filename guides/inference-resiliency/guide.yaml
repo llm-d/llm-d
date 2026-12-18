@@ -1,0 +1,129 @@
+name: inference-resiliency
+
+support:
+  engines: {vllm: vLLM}
+  accelerators:
+    gpu:
+      label: NVIDIA GPU
+      model: Qwen/Qwen3-30B-A3B
+      notes: Four H100 80 GB GPUs, one per Pod. NIXL EP uses GPU-initiated RDMA across Pods.
+      providers:
+        - {name: ocp, label: "OpenShift with RoCE"}
+      engines: {vllm: community}
+
+env:
+  static:
+    REPO_ROOT: '"$(git rev-parse --show-toplevel)"'
+    GUIDE_NAME: inference-resiliency
+    GUIDE_DIR: '"${REPO_ROOT}/guides/${GUIDE_NAME}"'
+    NAMESPACE: llm-d-iro
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu]}
+    MODEL_SERVER: {default: vllm, values: [vllm]}
+    INFRA_PROVIDER: {default: ocp, values: [ocp]}
+    MODEL: Qwen/Qwen3-30B-A3B
+    KUBECONFIG: '"${KUBECONFIG:?Set the path to your test kubeconfig}"'
+    CTX: '"${CTX:?Set the name of your test context}"'
+    LAYOUT: '"${LAYOUT:-distributed}"'
+    IRO_TAG: '"${IRO_TAG:?Set the integrated IRO image tag}"'
+    VLLM_TAG: '"${VLLM_TAG:?Set the matching vLLM image tag}"'
+    ROUTER_CHART_VERSION: '"${ROUTER_CHART_VERSION:?Set the llm-d Router chart version}"'
+  source:
+    - '"${REPO_ROOT}/guides/env.sh"'
+
+prerequisites:
+  clone:
+    - skip_in: [ci]
+      run: |
+        git clone https://github.com/llm-d/llm-d.git
+        cd llm-d
+  cluster:
+    - run: |
+        kubectl --context "$CTX" get crd leaderworkersets.leaderworkerset.x-k8s.io \
+          inferencepools.inference.networking.k8s.io \
+          -o 'custom-columns=NAME:.metadata.name,SERVED:.spec.versions[?(@.served==true)].name'
+  namespace:
+    - run: |
+        case "$LAYOUT" in
+          distributed|shared)
+            NS_UID=$(kubectl --context "$CTX" create namespace "$NAMESPACE" -o jsonpath='{.metadata.uid}') &&
+              export NS_UID && (
+                set -o pipefail
+                openssl rand -hex 32 |
+                  kubectl --context "$CTX" -n "$NAMESPACE" create secret generic iro-auth --from-file=token=/dev/stdin
+              ) ;;
+          *) echo "Choose distributed or shared." >&2; false ;;
+        esac
+
+deploy:
+  standalone:
+    - run: |
+        (
+          set -euo pipefail
+          : "${NS_UID:?Create the test namespace first}"
+          VALUES=()
+          if [[ "$LAYOUT" == shared ]]; then VALUES=(-f "$GUIDE_DIR/quickstart/ports.yaml"); fi
+          helm install "$GUIDE_NAME" "$ROUTER_STANDALONE_CHART" \
+            --kube-context "$CTX" --namespace "$NAMESPACE" --version "$ROUTER_CHART_VERSION" \
+            -f "$REPO_ROOT/guides/recipes/router/base.values.yaml" \
+            -f "$GUIDE_DIR/router/$GUIDE_NAME.values.yaml" ${VALUES[@]+"${VALUES[@]}"} --wait --timeout 5m
+        )
+  modelserver:
+    - run: |
+        (
+          set -euo pipefail
+          : "${NS_UID:?Create the test namespace first}"
+          OVERLAY="$GUIDE_DIR/modelserver/$ACCELERATOR_TYPE/$MODEL_SERVER/$INFRA_PROVIDER"
+          if [[ "$LAYOUT" == shared ]]; then OVERLAY="$GUIDE_DIR/quickstart"; fi
+          bash "$GUIDE_DIR/render.sh" "$OVERLAY" | kubectl --context "$CTX" -n "$NAMESPACE" apply -f -
+          kubectl --context "$CTX" -n "$NAMESPACE" rollout status deployment/iro --timeout=5m
+          python3 "$GUIDE_DIR/verify.py" --bootstrap
+          kubectl --context "$CTX" -n "$NAMESPACE" get pods -l "llm-d.ai/guide=$GUIDE_NAME" -o wide
+        )
+
+verify:
+  endpoint:
+    standalone:
+      - run: kubectl --context "$CTX" -n "$NAMESPACE" get service "$GUIDE_NAME-epp"
+  tests:
+    request:
+      - run: python3 "$GUIDE_DIR/verify.py"
+    transient:
+      - skip_in: [ci]
+        run: python3 "$GUIDE_DIR/verify.py" --stall
+    mechanism:
+      - skip_in: [ci]
+        run: python3 "$GUIDE_DIR/verify.py" --fail-dp3
+    journal:
+      - skip_in: [ci]
+        run: |
+          kubectl --context "$CTX" -n "$NAMESPACE" get configmap iro-qwen-ft-state -o json |
+            jq '.data["state.json"] | fromjson | .last_incident |
+              {outcome, serving_restored, capacity_restored, target_members,
+               steps: [.reconfigs[] | {remove: .reconfig.Remove, add: .reconfig.Add, result: .progress.State}]}'
+          kubectl --context "$CTX" -n "$NAMESPACE" logs deployment/iro |
+            grep -E 'reconfig started|incident closed|group reset requested'
+    ports:
+      - skip_in: [ci]
+        run: |
+          kubectl --context "$CTX" -n "$NAMESPACE" get pods -l "llm-d.ai/guide=$GUIDE_NAME" -o json |
+            jq -r '.items[] | [.metadata.name, .metadata.uid, .metadata.annotations["llm-d.ai/active-ports"]] | @tsv'
+          kubectl --context "$CTX" -n "$NAMESPACE" exec iro-qwen-0 -c vllm -- \
+            curl -fsS http://127.0.0.1:8000/metrics | grep '^vllm:engine_healthy'
+    logs:
+      - skip_in: [ci]
+        run: |
+          kubectl --context "$CTX" -n "$NAMESPACE" get events --sort-by=.metadata.creationTimestamp
+          kubectl --context "$CTX" -n "$NAMESPACE" logs -l "llm-d.ai/guide=$GUIDE_NAME" -c vllm --prefix --tail=20
+          kubectl --context "$CTX" -n "$NAMESPACE" logs deployment/iro --tail=30
+          kubectl --context "$CTX" -n "$NAMESPACE" logs "deployment/$GUIDE_NAME-epp" -c envoy-proxy --tail=10
+
+cleanup:
+  resources:
+    - run: |
+        if [[ $(kubectl --context "$CTX" get namespace "$NAMESPACE" -o jsonpath='{.metadata.uid}') == "${NS_UID:?}" ]]; then
+          helm uninstall "$GUIDE_NAME" --kube-context "$CTX" -n "$NAMESPACE" --ignore-not-found &&
+            kubectl --context "$CTX" delete namespace "$NAMESPACE"
+        else
+          echo "Namespace changed. Skipping cleanup." >&2
+          false
+        fi
