@@ -465,8 +465,16 @@ prefill: 4 replicas, decode: 4 replicas, per slice), each role's pods labeled wi
 for scaling and rollouts:
 
 ```bash
-export INFRA_PROVIDER=base # base | coreweave | gke
+export INFRA_PROVIDER=base # base | model-cache | coreweave | coreweave-model-cache | gke | gke-model-cache
 kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}/
+```
+
+The `model-cache`, `coreweave-model-cache`, and `gke-model-cache` overlays mount an
+RWX PVC named `model-pvc` at `/model-cache` and set `HF_HOME=/model-cache` for the
+prefill and decode roles. Create the PVC before applying one of these overlays:
+
+```bash
+kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/model-cache/model-cache-pvc.yaml
 ```
 
 Then deploy the render Service. The Coordinator's `render` step (step 3) sends its
@@ -480,14 +488,12 @@ kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/render/
 ```
 
 > [!NOTE]
-> Each model server pod pulls
-> its own copy of the model from the HuggingFace Hub independently — there's no shared
-> model cache between them, matching the default convention used by other guides in
-> this repo (e.g. [P/D Disaggregation](../pd-disaggregation/README.md)). Expect the
-> first cold start to take a while on every pod, not just one; if that's a problem in
-> your cluster (slow/metered egress, many replicas), add an RWX-backed
-> `PersistentVolumeClaim` mounted at a shared `HF_HOME` path across these manifests
-> instead.
+> The default overlays let each model server pod pull its own copy of the model from
+> the HuggingFace Hub independently, matching the default convention used by other
+> guides in this repo (e.g. [P/D Disaggregation](../pd-disaggregation/README.md)).
+> Use a `model-cache` overlay when the cluster has an RWX-capable default
+> `StorageClass` and shared model weights are preferable to independent per-pod
+> downloads.
 
 ### 3. Deploy the Coordinator
 
