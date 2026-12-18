@@ -1,0 +1,38 @@
+# EgressPolicy for interactive developer coding actors (Agent Substrate v1.0.0+).
+#
+# Agent Substrate denies all actor egress by default, including DNS for hostnames
+# no rule covers. This policy allows:
+#   1. Cleartext HTTP on port 80 to the in-cluster llm-d Router (`${LLMD_HOST}`,
+#      the host in the ActorTemplate's MODEL_BASE_URL; must be a DNS name, not
+#      an IP).
+#   2. Unauthenticated HTTPS TLS passthrough on port 443 to GitHub, Go module
+#      mirrors, and `storage.googleapis.com` so sandboxes can clone public
+#      repositories and fetch Go dependencies with zero embedded credentials.
+#
+# Security caveats:
+#   - TLS passthrough operates at L4 and cannot inspect or restrict HTTP verbs
+#     (for example, an unauthenticated POST still reaches an allowlisted host),
+#     though the sandbox carries no embedded credentials or secret injection.
+#   - `storage.googleapis.com` fronts all public GCS buckets, not only Go
+#     module downloads.
+#   - For strictly air-gapped, router-only sandboxes (such as `fleet-benchmark/`),
+#     use `hermes-egress-policy.yaml.tmpl` instead.
+#
+# Render with `envsubst '${LLMD_HOST}'` before applying per actor with
+# `kubectl ate create egress-policy <actor> -a <atespace> -f -`.
+rules:
+  - http:
+      hostnames: ["${LLMD_HOST}"]
+      ports:
+        numbers: [80]
+  - tlsPassthrough:
+      hostnames:
+        - github.com
+        - api.github.com
+        - objects.githubusercontent.com
+        - codeload.github.com
+        - proxy.golang.org
+        - sum.golang.org
+        - storage.googleapis.com
+      ports:
+        numbers: [443]

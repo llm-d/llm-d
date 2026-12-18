@@ -31,6 +31,7 @@ router:
           - type: agent-identity
             parameters:
               additionalSessionHeaders:
+                - x-session-id
                 - x-hermes-session-id
           # Consumed by concurrency-detector. No prefix-cache or session plugins:
           # every top-level plugin runs on each request even when the scheduling
