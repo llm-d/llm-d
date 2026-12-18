@@ -49,154 +49,189 @@ Before increasing the candidate's traffic share or deleting the old pool, follow
 
 ## Example
 
-This is an example of InferencePool rollout with node (compute, accelerator) update roll out
+This example moves traffic between two NVIDIA GPU vLLM deployments serving `Qwen/Qwen3-32B`.
+Both must be able to serve the same client requests throughout the rollout.
 
 ### Prerequisites
 
-To deploy llm-d Router in Gateway Mode follow the below instructions:
+- Follow the [Optimized Baseline prerequisites](../optimized-baseline/README.md#prerequisites) and run the example commands from the repository root. The default model server needs four GPUs per deployment. Allow capacity for both deployments to run at the same time.
+- Set up a [compatible Gateway](../../docs/infrastructure/gateway/README.md) named `llm-d-inference-gateway` with an HTTP listener in `${NAMESPACE}`. The Gateway implementation must support weighted `InferencePool` backends in a single `HTTPRoute` rule.
+- Manage the traffic `HTTPRoute` independently of the two router Helm releases. An `HTTPRoute` created with `httpRoute.create=true` is part of that Helm release and is deleted when the release is uninstalled.
 
-1. Deploy a Kubernetes Gateway (see [gateway guides](../../docs/infrastructure/gateway))
-2. Install llm-d router with HTTPRoute enabled (see [optimized-baseline guide](../optimized-baseline/README.md#1-deploy-the-llm-d-router)) and set the deployment namespace:
+For an existing deployment, use the names and selectors of your actual resources. If the current
+`HTTPRoute` is managed independently of the router releases, update the relevant rule in that
+route's source of truth and preserve its other settings. Use `helm get manifest` to check whether
+the blue release contains the route. If it does, move route ownership out of the blue router
+release before following this procedure. Disabling
+`httpRoute.create` on that release or uninstalling it while it still owns a live route removes the
+route.
+
+### Start with the blue pool
+
+For a new demonstration, use a fresh namespace. Install the blue router without a chart-managed
+route and deploy its model servers. The Helm release and its `InferencePool` are both named `optimized-baseline`.
 
 ```bash
-export NAMESPACE=${NAMESPACE:-llm-d-optimized-baseline}
+helm install optimized-baseline "${ROUTER_GATEWAY_CHART}" \
+  --namespace "${NAMESPACE}" --version "${ROUTER_CHART_VERSION}" \
+  -f guides/recipes/router/base.values.yaml \
+  -f guides/optimized-baseline/router/optimized-baseline.values.yaml \
+  --set provider.name=none --set httpRoute.create=false --wait
+
+kubectl apply -n "${NAMESPACE}" -k guides/optimized-baseline/modelserver/gpu/vllm/base
+kubectl rollout status -n "${NAMESPACE}" deployment/optimized-baseline-nvidia-gpu-vllm-decode --timeout=30m
+```
+
+Apply an independent route to send all initial traffic to blue.
+
+```bash
+kubectl apply -n "${NAMESPACE}" -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: llm-route
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: llm-d-inference-gateway
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: inference.networking.k8s.io
+          kind: InferencePool
+          name: optimized-baseline
+          weight: 100
+EOF
+```
+
+Check the route status after each change.
+
+```bash
+kubectl get httproute llm-route -n "${NAMESPACE}" -o yaml
+```
+
+Wait for `Accepted=True` and `ResolvedRefs=True` on the intended Gateway parent, with
+`observedGeneration` matching the route's `metadata.generation`. Send a request to confirm the
+route works before you deploy the green pool.
+
+```bash
+IP=$(kubectl get gateway llm-d-inference-gateway -n "${NAMESPACE}" -o jsonpath='{.status.addresses[0].value}')
+
+curl -fsS "http://${IP}/v1/completions" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "Qwen/Qwen3-32B",
+    "prompt": "Write one sentence about San Francisco.",
+    "max_tokens": 40
+  }'
 ```
 
 ### Deploy new infrastructure
 
-You start with an existing InferencePool named vllm-qwen3-32b.
-To replace the original InferencePool, you create a new InferencePool (the green InferencePool) with your desired configuration.
+Install a separate Helm release for the green pool. Set a unique selector so each pool only
+discovers its own model servers. Keep `httpRoute.create=false` so both pools can use `llm-route`.
 
-Assuming the new model servers already exist, simply:
-**Create a new helm-managed InferencePool of a different name, with a new selector specified**
+```bash
+helm install optimized-baseline-green "${ROUTER_GATEWAY_CHART}" \
+  --namespace "${NAMESPACE}" --version "${ROUTER_CHART_VERSION}" \
+  -f guides/recipes/router/base.values.yaml \
+  -f guides/optimized-baseline/router/optimized-baseline.values.yaml \
+  --set provider.name=none --set httpRoute.create=false \
+  --set-string 'router.modelServers.matchLabels.llm-d\.ai/guide=optimized-baseline-green' \
+  --wait
+```
+
+Deploy the candidate model servers with distinct Deployment names and the matching green pod
+label. The following overlay uses the same model server with a separate name and selector.
+
+```bash
+GREEN_MODEL_DIR=$(mktemp -d guides/optimized-baseline/modelserver/gpu/vllm/rollout-green.XXXXXX)
+
+cat > "${GREEN_MODEL_DIR}/kustomization.yaml" <<'EOF'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+namePrefix: green-
+labels:
+  - pairs:
+      llm-d.ai/guide: optimized-baseline-green
+    includeSelectors: true
+    includeTemplates: true
+EOF
+
+kubectl apply -n "${NAMESPACE}" -k "${GREEN_MODEL_DIR}"
+kubectl rollout status -n "${NAMESPACE}" deployment/green-optimized-baseline-nvidia-gpu-vllm-decode --timeout=30m
+```
 
 ### Optional: mirror traffic first
 
-Before shifting any weight, you can send a copy of live requests to the new pool with the Gateway API [`RequestMirror`](https://gateway-api.sigs.k8s.io/guides/user-guides/http-request-mirroring/) filter.
-Clients are still served only by the current pool, and the mirrored response is discarded.
-Before applying, confirm your gateway supports the `HTTPRouteRequestPercentageMirror` extended feature, which `percent` requires.
+If the Gateway supports `HTTPRouteRequestPercentageMirror` with `InferencePool` targets, edit
+`llm-route` and add the mirroring filter to the rule that sends requests to blue.
 
 ```yaml
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: llm-route
-spec:
-  parentRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: llm-d-inference-gateway
-  rules:
-    - backendRefs:
-        - group: inference.networking.k8s.io
-          kind: InferencePool
-          name: vllm-qwen3-32b
-      filters:
-        - type: RequestMirror
-          requestMirror:
-            backendRef:
-              group: inference.networking.k8s.io
-              kind: InferencePool
-              name: vllm-qwen3-32b-new
-            percent: 10
-      matches:
-        - path:
-            type: PathPrefix
-            value: /
+filters:
+  - type: RequestMirror
+    requestMirror:
+      backendRef:
+        group: inference.networking.k8s.io
+        kind: InferencePool
+        name: optimized-baseline-green
+      percent: 10
 ```
 
-- `percent` limits the share of requests that are copied. Mirrored requests use real accelerator capacity in the new pool.
-- `RequestMirror` is an extended Gateway API feature, and the spec only defines it for Kubernetes Service backends. Support for an InferencePool target is implementation-specific, so check your gateway's documentation.
-- The spec sends each mirrored request to a single endpoint of the backend. Depending on the gateway, the copy may not get the new pool's endpoint picking.
-- Responses are dropped, so confirm the new pool is receiving traffic from its model server logs and metrics.
-
-When you are satisfied, remove the filter and continue with traffic splitting.
+The mirrored requests consume capacity in the green pool. Clients receive the blue pool's
+responses. Confirm the green pool is receiving requests through its logs and metrics, then remove
+the mirroring filter before splitting live traffic.
 
 ### Direct traffic to the new inference pool
 
-By configuring an **HTTPRoute**, as shown below, you can incrementally split traffic between the original `vllm-qwen3-32b` and new `vllm-qwen3-32b-new`.
+Edit the route that currently sends requests to blue.
 
 ```bash
-kubectl edit httproute llm-route -n ${NAMESPACE}
+kubectl edit httproute llm-route -n "${NAMESPACE}"
 ```
 
-Change the backendRefs list in HTTPRoute to match the following:
+Give green a weight of 10 and blue a weight of 90 in the rule's `backendRefs`.
 
 ```yaml
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: llm-route
-spec:
-  parentRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: llm-d-inference-gateway
-  rules:
-    - backendRefs:
-        - group: inference.networking.k8s.io
-          kind: InferencePool
-          name: vllm-qwen3-32b
-          weight: 90
-        - group: inference.networking.k8s.io
-          kind: InferencePool
-          name: vllm-qwen3-32b-new
-          weight: 10
-      matches:
-        - path:
-            type: PathPrefix
-            value: /
+backendRefs:
+  - group: inference.networking.k8s.io
+    kind: InferencePool
+    name: optimized-baseline
+    weight: 90
+  - group: inference.networking.k8s.io
+    kind: InferencePool
+    name: optimized-baseline-green
+    weight: 10
 ```
 
-The above configuration means one in every ten requests should be sent to the new version. Try it out:
-
-1. Get the gateway IP:
-
-```bash
-IP=$(kubectl get gateway/llm-d-inference-gateway -n ${NAMESPACE} -o jsonpath='{.status.addresses[0].value}'); PORT=80
-```
-
-1. Send a few requests as follows:
-
-```bash
-curl -i ${IP}:${PORT}/v1/completions -H 'Content-Type: application/json' -d '{
-"model": "small-segment-lora",
-"prompt": "Write as if you were a critic: San Francisco",
-"max_tokens": 100,
-"temperature": 0
-}'
-```
+Check the route conditions again and repeat the test request. Use the
+[rollout observability and troubleshooting checklist](./README.md#observability--troubleshooting)
+to check traffic, errors, latency, and capacity for both pools before increasing green's weight.
+To roll back while blue is still available, restore the blue-only `backendRefs` and verify the
+route and request again.
 
 ### Finish the rollout
 
-Modify the HTTPRoute to direct 100% of the traffic to the latest version of the InferencePool.
+Replace the same rule's `backendRefs` with a single reference to green.
 
 ```yaml
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: llm-route
-spec:
-  parentRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: llm-d-inference-gateway
-  rules:
-    - backendRefs:
-        - group: inference.networking.k8s.io
-          kind: InferencePool
-          name: vllm-qwen3-32b-new
-          weight: 100
-      matches:
-        - path:
-            type: PathPrefix
-            value: /
+backendRefs:
+  - group: inference.networking.k8s.io
+    kind: InferencePool
+    name: optimized-baseline-green
+    weight: 100
 ```
 
-### Delete old version of InferencePool and Endpoint Picker Extension
+Confirm both route conditions for the new generation, send a successful test request, and wait
+for the blue pool to finish in-flight requests. When the rollback window ends, remove the blue router
+release. The independent `llm-route` continues to route requests to the green pool.
 
-```shell
-helm uninstall <old-inference-pool-name> -n ${NAMESPACE}
+```bash
+helm uninstall optimized-baseline -n "${NAMESPACE}"
 ```
-
-With this, all requests should be served by the new Inference Pool.
