@@ -1,7 +1,7 @@
 # In-cluster Hermes Fleet Driver client pod.
 #
 # Expects:
-#   - ConfigMap `hermes-fleet-driver-script` (created from scripts/hermes_fleet_driver.py)
+#   - ConfigMap `hermes-fleet-driver-script` (created from fleet-benchmark/hermes_fleet_driver.py)
 #   - ConfigMap `hermes-fleet-driver-config` (`LLMD_BASE_URL`, `MODEL_NAME`, `ATENET_ADDR`, `ATESPACE`)
 #   - Secret `hermes-api-key` (`HERMES_API_KEY`, >= 16 hex chars, never committed)
 #
