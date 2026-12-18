@@ -84,6 +84,7 @@ spec:
         activationThreshold: "0"
         ignoreNullValues: "false"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # Prompt tokens/s the prefill pods computed (not cached, not transferred).
@@ -100,6 +101,7 @@ spec:
         activationThreshold: "0"
         ignoreNullValues: "false"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
     # All prompt tokens/s of the prefills the prefill pods finished.
@@ -115,6 +117,7 @@ spec:
         activationThreshold: "0"
         ignoreNullValues: "false"
         unsafeSsl: "false"
+        authModes: "bearer"
       authenticationRef:
         name: prometheus-auth
   advanced:
