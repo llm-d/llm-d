@@ -18,47 +18,53 @@ spec:
     spec:
       terminationGracePeriodSeconds: 30
       containers:
-      - name: coordinator
-        image: REPLACE_COORDINATOR_IMAGE
-        args:
-        - --config
-        - /etc/coordinator/coordinator.yaml
-        env:
-        - name: GOMAXPROCS
-          value: "16"
-        - name: GOMEMLIMIT
-          value: "28800MiB"
-        resources:
-          requests:
-            cpu: "8"
-            memory: 16Gi
-          limits:
-            cpu: "16"
-            memory: 32Gi
-        ports:
-        - name: http
-          containerPort: 8080
-        - name: metrics
-          containerPort: 9090
-        livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 8080
-          initialDelaySeconds: 5
-          periodSeconds: 10
-        readinessProbe:
-          httpGet:
-            path: /readyz
-            port: 8080
-          initialDelaySeconds: 5
-          periodSeconds: 10
-        volumeMounts:
-        - name: config
-          mountPath: /etc/coordinator
+        - name: coordinator
+          image: REPLACE_COORDINATOR_IMAGE
+          args:
+            - --config
+            - /etc/coordinator/coordinator.yaml
+          env:
+            - name: GOMAXPROCS
+              value: "16"
+            - name: GOMEMLIMIT
+              value: "28800MiB"
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+            limits:
+              cpu: "16"
+              memory: 32Gi
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/coordinator
+            - name: caller-auth
+              mountPath: /etc/llm-d/caller-auth
+              readOnly: true
       volumes:
-      - name: config
-        configMap:
-          name: llm-d-coordinator-config
+        - name: config
+          configMap:
+            name: llm-d-coordinator-config
+        - name: caller-auth
+          secret:
+            secretName: llm-d-coordinator-caller-auth
 ---
 apiVersion: v1
 kind: Service
@@ -71,7 +77,7 @@ spec:
     app: llm-d-coordinator
   type: ClusterIP
   ports:
-  - name: http
-    protocol: TCP
-    port: 8080
-    targetPort: 8080
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080

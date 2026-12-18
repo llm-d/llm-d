@@ -11,11 +11,10 @@ data:
       # (llm-d-router#2805); keep it plaintext -- every caller in this guide
       # (kubelet probes, the Gateway's backendRef, the GKE HealthCheckPolicy)
       # speaks plain HTTP to it.
-      # The key is secure_serving as of llm-d-router#2908, which the pinned
-      # release image (v1.0.0, see ../base/kustomization.yaml) contains. An
-      # unknown key here is ignored, so the listener would keep TLS on and
-      # every plain-HTTP caller would fail: the kubelet probes return 400 and
-      # the pod never goes Ready.
+      # The key is secure_serving as of llm-d-router#2908, which the main
+      # image (see kustomization.yaml) contains. An unknown key here is
+      # ignored, so the listener would keep TLS on and every plain-HTTP caller
+      # would fail: the kubelet probes return 400 and the pod never goes Ready.
       secure_serving: false
       read_timeout: 30s
       # Matches the Gateway/HTTPRoute request timeout (coordinator/base/httproute.yaml,
@@ -37,6 +36,11 @@ data:
       # Matches the end-to-end Gateway/HTTPRoute request budget above so a
       # queued phase call is not cut off before the user request budget expires.
       timeout: 300s
+      # Signs each phase call with the key from the llm-d-coordinator-caller-auth
+      # Secret (mounted in deployment.yaml). The EPP keeps kv_transfer_params and
+      # ec_transfer_params only on a signed call; see requestHandler in
+      # ../../router/coord-disaggregation.values.yaml.
+      auth_secret_file: /etc/llm-d/caller-auth/secret
 
     # The pipeline is a plain list of steps: add, remove, or reorder them here to
     # change what happens to a request without touching any code. See the guide's
