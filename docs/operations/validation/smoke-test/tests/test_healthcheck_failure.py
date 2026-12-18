@@ -1,8 +1,11 @@
 import http.server
 import json
 import pathlib
+import shutil
 import subprocess
 import threading
+
+import pytest
 
 
 SCRIPT = pathlib.Path(__file__).parents[1] / "healthcheck.sh"
@@ -184,3 +187,125 @@ def test_unknown_option_exits_nonzero():
 
     assert result.returncode != 0, result.stdout + result.stderr
     assert "Unknown option: --bogus-flag" in result.stderr
+
+
+class ChatOnlyHandler(http.server.BaseHTTPRequestHandler):
+    requests = []
+
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        self.requests.append(self.path)
+        if self.path == "/v1/models":
+            self._send_json(200, {"data": [{"id": "test-model"}]})
+        else:
+            self.send_response(200)
+            self.end_headers()
+
+    def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.requests.append(self.path)
+        if self.path == "/v1/chat/completions":
+            self._send_json(200, {"choices": [{"message": {"content": "ok"}}]})
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    _send_json = CompletionsFallbackHandler._send_json
+
+    def log_message(self, *_args):
+        pass
+
+
+def run_against_chat_only_server(*args):
+    ChatOnlyHandler.requests = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ChatOnlyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        return subprocess.run(
+            [
+                str(SCRIPT),
+                "--endpoint",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "test-model",
+                "--timeout",
+                "2",
+                *args,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--api", "Chat"),
+        ("--api", "chta"),
+        ("--api", ""),
+        ("-o", "jsn"),
+        ("-o", "JSON"),
+        ("-o", ""),
+    ],
+    ids=[
+        "api-mixed-case",
+        "api-typo",
+        "api-empty",
+        "output-typo",
+        "output-mixed-case",
+        "output-empty",
+    ],
+)
+def test_invalid_option_value_is_rejected_before_probing(flag, value):
+    result = run_against_chat_only_server(flag, value)
+
+    # Validation must run before any probe, otherwise a typo tests the wrong
+    # endpoint and blames a healthy deployment.
+    assert ChatOnlyHandler.requests == []
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"Unknown {'API mode' if flag == '--api' else 'output format'}: {value}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("flag", "rest"),
+    [
+        ("--api", []),
+        ("-o", []),
+        ("--endpoint", []),
+        ("--model", ["--require-health"]),
+        ("-o", ["--api", "chat"]),
+    ],
+    ids=["api-last", "output-last", "endpoint-last", "model-before-flag", "output-before-flag"],
+)
+def test_option_without_value_exits_with_usage_error(flag, rest):
+    result = run_against_chat_only_server(flag, *rest)
+
+    assert "unbound variable" not in result.stderr
+    assert ChatOnlyHandler.requests == []
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"{flag} requires a value" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--api", "chat"],
+        ["--api", "auto"],
+        ["-o", "text"],
+        pytest.param(
+            ["-o", "json"],
+            marks=pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq"),
+        ),
+    ],
+    ids=["api-chat", "api-auto", "output-text", "output-json"],
+)
+def test_valid_option_values_pass_against_chat_only_server(args):
+    result = run_against_chat_only_server(*args)
+
+    assert result.returncode == 0, result.stdout + result.stderr
