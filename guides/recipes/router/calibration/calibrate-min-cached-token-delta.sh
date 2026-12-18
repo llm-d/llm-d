@@ -66,7 +66,7 @@ export DP_RANKS="${DP_RANKS:-1}"
 
 CAL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JOB_TEMPLATE="${CAL_DIR}/calibration-min-cached-token-delta.yaml"
-RENDERED_JOB="/tmp/calibrate-min-cached-token-delta.yaml"
+RENDERED_JOB="${TMPDIR:-/tmp}/calibrate-min-cached-token-delta.yaml"
 
 command -v envsubst >/dev/null \
   || { echo "ERROR: envsubst not installed (try: apt-get install gettext-base)"; exit 1; }
@@ -119,11 +119,12 @@ kubectl wait --for=condition=complete --timeout=1200s -n "$NAMESPACE" \
     exit 1
   }
 
+# Read the logs once so the printed output and the parsed value come from the same read.
+JOB_LOGS=$(kubectl logs -n "$NAMESPACE" job/calibrate-min-cached-token-delta)
 echo "--- Job output ---"
-kubectl logs -n "$NAMESPACE" job/calibrate-min-cached-token-delta
+echo "$JOB_LOGS"
 
-VALUE=$(kubectl logs -n "$NAMESPACE" job/calibrate-min-cached-token-delta \
-  | grep '^MIN_CACHED_TOKEN_DELTA=' | tail -1 | cut -d= -f2)
+VALUE=$(grep '^MIN_CACHED_TOKEN_DELTA=' <<<"$JOB_LOGS" | tail -1 | cut -d= -f2 || true)
 [[ -n "$VALUE" ]] || { echo "ERROR: Job completed but emitted no MIN_CACHED_TOKEN_DELTA= line"; exit 1; }
 
 echo ""
