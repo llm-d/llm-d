@@ -6,6 +6,20 @@ spec:
   replicas: 2
   template:
     spec:
+      # Spread replicas across nodes. vLLM on CPU binds its memory to the NUMA node of
+      # the first CPU it may run on (node 0 without an exclusive cpuset), so replicas
+      # sharing a node fill the same NUMA node. Use requiredDuringScheduling... to
+      # enforce it; replicas then stay Pending when there are fewer nodes than replicas,
+      # and a rolling update needs a spare node or maxSurge: 0, maxUnavailable: 1.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    llm-d.ai/role: decode
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: modelserver
           command: ["vllm", "serve"]
