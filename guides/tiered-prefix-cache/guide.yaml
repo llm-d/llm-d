@@ -29,7 +29,7 @@ support:
       engines: {vllm: validated}
     xpu:
       label: Intel XPU
-      notes: "Intel B60 · 1 replica × TP=4 via DRA · `CONNECTOR`: `native`, `lmcache-connector` (LMCache MP: `Qwen/Qwen3-8B`, 1 XPU, server per node)"
+      notes: "Intel B60 · 1 replica × TP=4 via DRA · `CONNECTOR`: `native`, `lmcache-connector` (LMCache MP: `Qwen/Qwen3-8B`, 1 XPU, server per node), `mooncake-store` (`VARIANT=fs`, RDMA NIC via DRA)"
       model: Qwen/Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -186,7 +186,7 @@ deploy:
       skip_in: [ci]
       run: |
         # Mooncake Client DaemonSet that owns the CPU DRAM + SSD pool, sized for Qwen3-32B
-        kubectl apply -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/mooncake-store/fs/mooncake-client/
+        kubectl apply -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/vllm/mooncake-store/fs/mooncake-client/
 
   modelserver:
     - when: {HOST_TYPE: [single-host]}
@@ -342,7 +342,7 @@ cleanup:
   mooncake:
     - when: {CONNECTOR: [mooncake-store], VARIANT: [fs]}
       skip_in: [ci]
-      run: kubectl delete -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/mooncake-store/fs/mooncake-client/ --ignore-not-found=true
+      run: kubectl delete -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/vllm/mooncake-store/fs/mooncake-client/ --ignore-not-found=true
     - when: {CONNECTOR: [mooncake-store]}
       skip_in: [ci]
       run: kubectl delete -k ${REPO_ROOT}/helpers/mooncake-master-store/base/ --ignore-not-found=true
