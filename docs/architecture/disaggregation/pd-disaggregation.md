@@ -105,6 +105,15 @@ sequenceDiagram
 
 In this way, disaggregated serving functionality composes with the existing set of scheduling functionality, enabling use of the existing set of scorers for prefix and load aware routing in the disaggregated setting.
 
+#### Stage Order: Decode-First vs. Prefill-First
+
+By default, `disagg-profile-handler` runs in `decode-first` mode (shown in the sequence diagram).
+This mode lets `deciders.prefill` skip prefill when the chosen decode pod holds the cached prefix.
+To pick prefill first by KV-cache locality and colocate decode in the same domain, set `stageOrder: prefill-first`.
+In `prefill-first` mode, the handler runs the `prefill` profile on every P/D route without `deciders.prefill`.
+It publishes the selected prefill pod on `peer-endpoint`, then runs the `decode` profile so topology-affinity plugins match that domain.
+See [Topology-Aware P/D Colocation](../../operations/disaggregation/topology-affinity.md) for complete single-EPP and Coordinator configurations.
+
 Note that both the prefill and decode endpoints are part of one `InferencePool`. The `decode-profile` and `prefill-profile` are responsible for selecting only D workers or P workers in the `filter` step. llm-d uses the label `llm-d.ai/role` with the following values to filter:
 
 * `prefill` → prefill-only pods
