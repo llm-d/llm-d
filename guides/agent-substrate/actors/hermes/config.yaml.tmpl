@@ -1,7 +1,10 @@
 # Hermes configuration rendered at startup from ActorTemplate environment vars.
 #
-# - Shared system prompt (`AGENTS.md`) gives all 1,000 agents an identical
-#   prefix (~700 tokens) so llm-d prefix-cache routing serves Turn 1 from memory.
+# - Shared system prompt (`AGENTS.md`) gives fleet agents an identical prefix
+#   (~700 tokens) so llm-d prefix-cache routing serves Turn 1 from memory.
+# - `HERMES_TOOLSETS` defaults to `[]` (benchmark) and can be set to
+#   `[terminal, file]` for interactive coding sandboxes.
+# - `HERMES_CWD` defaults to `/data` (or `/workspace` for interactive sessions).
 # - `context_length` must be >= 65536 (Hermes refuses models below 64k context).
 # - `compression.enabled: false` avoids extra background summarization calls.
 model:
@@ -14,8 +17,9 @@ providers:
     base_url: ${MODEL_BASE_URL}
 terminal:
   backend: local
+  cwd: ${HERMES_CWD}
 platform_toolsets:
-  api_server: []
+  api_server: ${HERMES_TOOLSETS}
 approvals:
   mode: "off"
 compression:

@@ -1,18 +1,31 @@
-# Agent Substrate ActorTemplate ("hermes-dense"), in the Substrate v1.0.0 API.
+# Agent Substrate ActorTemplate in the Substrate v1.0.0 API.
 # It is a Substrate API resource, not a Kubernetes object:
-#   kubectl ate create atespace agent-hermes
+#   kubectl ate create atespace ${ATESPACE}
 #   envsubst < manifests/hermes-template.yaml.tmpl | kubectl ate create actor-template -f -
 #
+# Defaults (1,000-agent fleet benchmark):
+#   - ACTOR_TEMPLATE=hermes-dense, WORKLOAD_LABEL=hermes
+#   - MAX_TOKENS=64, CONTEXT_LENGTH=65536
+#   - HERMES_TOOLSETS=[], HERMES_CWD=/data, AGENT_TURN_TRACE=0
+#   - ACTOR_CPU_MILLICORES=1000, ACTOR_MEM_BYTES=1073741824 (1Gi)
+# Note: `envsubst` does not evaluate shell defaults, so every variable listed
+# above (plus ATESPACE, HERMES_IMAGE, HERMES_API_KEY, LLMD_BASE_URL, and
+# MODEL_NAME) must be exported before rendering this template.
+#
+# Interactive coding templates can override with HERMES_TOOLSETS="[terminal, file]",
+# HERMES_CWD=/workspace, AGENT_TURN_TRACE=1, MAX_TOKENS=4096,
+# ACTOR_CPU_MILLICORES=2000, and ACTOR_MEM_BYTES=4294967296 (4Gi).
+#
 # `SNAPSHOT_FIDELITY_MEMORY` captures process memory and the container's root
-# filesystem writes on every suspend, which preserves each agent's SQLite
-# session store (`/data/.hermes`) across suspend/resume cycles. Snapshots are
-# stored under the snapshot location Substrate was installed with.
+# filesystem writes on every suspend, preserving `/data/.hermes` SQLite session
+# state (and `/workspace` files in dev images) across suspend/resume cycles.
+# Snapshots are stored under the snapshot location Substrate was installed with.
 metadata:
   atespace: ${ATESPACE}
-  name: hermes-dense
+  name: ${ACTOR_TEMPLATE}
 workerSelector:
   matchLabels:
-    workload: hermes
+    workload: ${WORKLOAD_LABEL}
 containers:
   - name: hermes
     image: ${HERMES_IMAGE}
@@ -24,9 +37,15 @@ containers:
       - name: MODEL_NAME
         value: "${MODEL_NAME}"
       - name: MAX_TOKENS
-        value: "64"
+        value: "${MAX_TOKENS}"
       - name: CONTEXT_LENGTH
-        value: "65536"
+        value: "${CONTEXT_LENGTH}"
+      - name: HERMES_TOOLSETS
+        value: "${HERMES_TOOLSETS}"
+      - name: HERMES_CWD
+        value: "${HERMES_CWD}"
+      - name: AGENT_TURN_TRACE
+        value: "${AGENT_TURN_TRACE}"
     # Resume returns, and the golden snapshot is taken, only after this probe
     # answers 200, which warmup.py does once the warm-up turns have completed.
     wakeupProbe:
@@ -35,7 +54,7 @@ containers:
         port: 8081
 resources:
   limits:
-    cpuMillicores: 1000
-    memoryBytes: 1073741824 # 1Gi
+    cpuMillicores: ${ACTOR_CPU_MILLICORES}
+    memoryBytes: ${ACTOR_MEM_BYTES}
 snapshotConfig:
   preferredFidelity: SNAPSHOT_FIDELITY_MEMORY

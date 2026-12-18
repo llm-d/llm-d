@@ -1,4 +1,4 @@
-"""Unit tests for guides/agent-substrate/scripts/hermes_fleet_driver.py."""
+"""Unit tests for guides/agent-substrate/fleet-benchmark/hermes_fleet_driver.py."""
 
 import importlib.util
 import io
@@ -10,7 +10,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "guides/agent-substrate/scripts/hermes_fleet_driver.py"
+SCRIPT = ROOT / "guides/agent-substrate/fleet-benchmark/hermes_fleet_driver.py"
 
 
 @pytest.fixture(scope="module")
