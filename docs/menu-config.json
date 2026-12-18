@@ -54,6 +54,7 @@
     "architecture/router/datalayer": { "position": 7, "label": "Data Layer" },
     "architecture/router/configuration": { "position": 8, "label": "EPP Configuration" },
     "architecture/router/latency-predictor": { "position": 9, "label": "Latency Predictor" },
+    "architecture/router/custom-scorer": { "position": 10, "label": "Write a Custom Scorer" },
     "architecture/router/ipp": { "hidden": true },
 
     "architecture/model-servers/vllm": { "position": 1, "label": "vLLM" },
