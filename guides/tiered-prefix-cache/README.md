@@ -652,10 +652,11 @@ kubectl delete -k ${REPO_ROOT}/helpers/mooncake-master-store/base/ --ignore-not-
 ```bash
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
+# only when MONITORING=true:
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
 
-# only when ACCELERATOR_TYPE=xpu and MODEL_SERVER=vllm and CONNECTOR=lmcache-connector:
-if [ "${ACCELERATOR_TYPE}" = xpu ] && [ "${MODEL_SERVER}" = vllm ] && [ "${CONNECTOR}" = lmcache-connector ]; then
+# only when MONITORING=true and ACCELERATOR_TYPE=xpu and MODEL_SERVER=vllm and CONNECTOR=lmcache-connector:
+if [ "${MONITORING}" = true ] && [ "${ACCELERATOR_TYPE}" = xpu ] && [ "${MODEL_SERVER}" = vllm ] && [ "${CONNECTOR}" = lmcache-connector ]; then
   kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/xpu/vllm/lmcache-connector/monitoring --ignore-not-found=true
 fi
 ```
