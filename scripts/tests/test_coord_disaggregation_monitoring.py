@@ -50,14 +50,31 @@ def _podmonitors() -> dict[str, dict]:
     return {d["metadata"]["name"]: d for d in docs}
 
 
+def _selects(selector: dict, labels: dict) -> bool:
+    """Whether a Kubernetes label selector (matchLabels and matchExpressions) matches labels."""
+    if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
+        return False
+    for expr in selector.get("matchExpressions", []):
+        key, op, values = expr["key"], expr["operator"], expr.get("values", [])
+        if op == "In" and labels.get(key) not in values:
+            return False
+        if op == "NotIn" and key in labels and labels[key] in values:
+            return False
+        if op == "Exists" and key not in labels:
+            return False
+        if op == "DoesNotExist" and key in labels:
+            return False
+    return True
+
+
 def test_monitoring_has_one_podmonitor_per_role():
     assert sorted(_podmonitors()) == sorted(ROLES)
 
 
 @pytest.mark.parametrize("role", ROLES)
 def test_podmonitor_selects_exactly_its_roles_pods(role):
-    pods, selector = _role_pods(), _podmonitors()[role]["spec"]["selector"]["matchLabels"]
-    matches = [r for r, p in pods.items() if all(p["labels"].get(k) == v for k, v in selector.items())]
+    pods, selector = _role_pods(), _podmonitors()[role]["spec"]["selector"]
+    matches = [r for r, p in pods.items() if _selects(selector, p["labels"])]
     assert matches == [role]
 
 
