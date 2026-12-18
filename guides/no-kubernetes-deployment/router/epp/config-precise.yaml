@@ -1,0 +1,82 @@
+apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+
+# Precise prefix cache routing without Kubernetes. Plugin set mirrors the
+# precise-prefix-cache-routing guide
+# (guides/precise-prefix-cache-routing/router/precise-prefix-cache-routing.values.yaml),
+# with file discovery in place of the Kubernetes pod reconciler, and
+# token-producer rendering on the model servers listed in endpoints-precise.yaml
+# (vllm.endpointDiscovery) instead of a tokenizer pool Service. vLLM needs
+# --enable-scale-out to serve /v1/*/render.
+# Requires router v1.1.0 or later (per-entry zmqPort, model-only KV-events topic).
+# The precise producer registers endpoint-notification-source itself; the
+# dataLayer source wiring below mirrors the Kubernetes guide.
+plugins:
+  - name: file-discovery
+    type: file-discovery
+    parameters:
+      path: /etc/epp/endpoints.yaml  # EPP must reach every worker's HTTP and ZMQ port
+      watchFile: true
+
+  - type: token-producer
+    parameters:
+      modelName: Qwen/Qwen3-32B
+      vllm:
+        endpointDiscovery:
+          attemptTimeout: 2s
+        messagesRenderMode: auto
+        responsesRenderMode: auto
+  - type: endpoint-notification-source
+  - type: precise-prefix-cache-producer
+    parameters:
+      tokenProcessorConfig:
+        blockSizeTokens: 64  # must equal vLLM's --block-size
+        hashAlgorithm: xxh64
+      speculativeIndexing: true
+      indexerConfig:
+        kvBlockIndexConfig:
+          enableMetrics: true
+      kvEventsConfig:
+        engineType: "vllm"
+        topicFilter: "kv@"
+        concurrency: 8
+        discoverPods: true
+        podDiscoveryConfig:
+          # Used for endpoints without zmqPort (plus rankIndex); give entries
+          # that share an address their own zmqPort.
+          socketPort: 5556
+          replaySocketPort: 5559
+  - type: inflight-load-producer
+    parameters:
+      prefixMatchInfoProducerName: precise-prefix-cache-producer
+  - type: prefix-cache-affinity-filter
+    parameters:
+      prefixMatchInfoProducerName: precise-prefix-cache-producer
+      # Calibrated for Qwen3-32B on H100 80 GB, TP=2. Re-measure with
+      # guides/recipes/router/calibration for other hardware or models.
+      peakPrefillThroughput: 15926
+  - type: token-load-scorer
+
+  - name: metrics-source
+    type: metrics-data-source
+  - name: metrics-extractor
+    type: core-metrics-extractor
+
+schedulingProfiles:
+  - name: default
+    plugins:
+      - pluginRef: prefix-cache-affinity-filter
+      - pluginRef: token-load-scorer
+
+dataLayer:
+  injectDefaults: false
+  discovery:
+    endpoints:
+      pluginRef: file-discovery
+  sources:
+    - pluginRef: metrics-source
+      extractors:
+        - pluginRef: metrics-extractor
+    - pluginRef: endpoint-notification-source
+      extractors:
+        - pluginRef: precise-prefix-cache-producer
