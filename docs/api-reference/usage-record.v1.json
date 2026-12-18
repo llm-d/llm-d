@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/llm-d/llm-d/blob/main/docs/api-reference/usage-record.v1.json",
+  "title": "llm-d usage record v1",
+  "description": "One usage record for one finished inference request. schema_version is 1. The requesting layer emits the record. llm-d publishes this schema and does not POST the record. Adding an optional field keeps schema_version at 1 and updates this file. Removing, renaming, or retyping a field, or adding a required field, is published as usage-record.v2.json. This file stays published while consumers move.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "request_id",
+    "tenant_id",
+    "model",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "outcome"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Schema major version. This file is version 1.",
+      "const": 1
+    },
+    "request_id": {
+      "description": "The original x-request-id. An empty string means the header did not reach the picker. llm-d does not generate a replacement.",
+      "type": "string"
+    },
+    "tenant_id": {
+      "description": "The fairness id from x-llm-d-inference-fairness-id. A missing fairness id is unattributed. unattributed is the same bucket as the Endpoint Picker metric label default-flow. This schema does not add a user, group, or subscription field.",
+      "type": "string",
+      "minLength": 1
+    },
+    "model": {
+      "description": "The target model name.",
+      "type": "string"
+    },
+    "prompt_tokens": {
+      "description": "Prompt tokens from the engine usage object. A shed, an error, and a completed response with no usage object use 0. llm-d does not estimate a missing count.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "completion_tokens": {
+      "description": "Completion tokens from the engine usage object. A shed, an error, and a completed response with no usage object use 0.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_tokens": {
+      "description": "Total tokens from the engine usage object. A shed, an error, and a completed response with no usage object use 0.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "outcome": {
+      "description": "How the request finished. completed is a response the engine returned. shed is the picker HTTP 429 before a body. error is any other failure before a usage object.",
+      "enum": ["completed", "shed", "error"]
+    }
+  }
+}
