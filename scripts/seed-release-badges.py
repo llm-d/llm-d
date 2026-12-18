@@ -214,6 +214,14 @@ def write_step_summary(matrix_type: str, seeded: list[str], total: int) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
+def positive_int(value: str) -> int:
+    # retries < 1 would skip seed()'s loop and report success with nothing seeded.
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -234,9 +242,9 @@ def main() -> int:
     parser.add_argument("--color", default=PLACEHOLDER_COLOR)
     parser.add_argument(
         "--retries",
-        type=int,
+        type=positive_int,
         default=3,
-        help="attempts when the branch moves under us (default: 3)",
+        help="attempts when the branch moves under us (default: 3, at least 1)",
     )
     parser.add_argument(
         "--dry-run",
