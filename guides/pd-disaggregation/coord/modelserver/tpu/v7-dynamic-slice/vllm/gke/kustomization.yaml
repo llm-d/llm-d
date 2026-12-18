@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Model servers on GKE TPU7x dynamic sub-slices (2x2x1) for the Coordinator P/D
+# guide: a prefill and a decode role in one DisaggregatedSet, with no routing
+# sidecar, so decode serves port 8000 directly. Each role's LeaderWorkerSet is
+# admitted by Kueue; see the cluster prerequisites in
+# docs/infrastructure/providers/gke/README.md#tpu-dynamic-slicing-on-gke.
+#
+# Untested: no end-to-end run of the Coordinator on TPU7x sub-slices yet. The
+# routing sidecar drives TPUConnectorHMA with its nixlv2 protocol, which is the
+# exchange the Coordinator's kv-nixl connector runs.
+#
+# No namePrefix: the generated LeaderWorkerSet names derive from the set name
+# (see disaggregatedset.yaml), and Kueue bounds them to 39 characters.
+resources:
+  - serviceaccount.yaml
+  - disaggregatedset.yaml
+
+components:
+  - ../../../../../../../recipes/modelserver/components/images/tpu-vllm/release
+  - ../../../../../../../recipes/modelserver/components/graceful-shutdown
