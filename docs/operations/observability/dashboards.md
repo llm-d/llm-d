@@ -5,6 +5,9 @@ llm-d provides pre-built Grafana dashboards for common monitoring scenarios.
 > [!NOTE]
 > On GKE, out-of-the-box Cloud Monitoring dashboards are available without installing Grafana; see [GKE Monitoring & Telemetry](../../infrastructure/providers/gke/README.md#monitoring--telemetry). You can also connect Grafana to GMP using the [GMP Grafana integration guide](https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/query#ui-grafana) to use the Grafana dashboards below.
 
+> [!NOTE]
+> Panels in these dashboards are keyed by the `namespace` and `pod` labels on the scraped EPP target. A `ServiceMonitor` or `PodMonitoring` resource for the EPP (see [Collect Metrics — Step 2](./metrics.md#step-2-scrape-epp-metrics)) normally supplies both automatically. If you scrape the EPP without one — for example a hand-written Prometheus scrape config with no Prometheus Operator — add the `namespace` and `pod` labels yourself, or panels that group by pod will show no data.
+
 ## Access Grafana
 
 > [!NOTE]
@@ -100,4 +103,4 @@ For the metrics behind these panels, see [Model Server Metrics](./model-server-m
 3. If using TLS, ensure the Grafana datasource is configured for HTTPS with the correct CA certificate
 
 If only **Scheduler Health** is empty, set **EPP scrape job** in the Failure & Saturation dashboard to a regex that matches your Prometheus `job` label. The default matches job names such as `gaie-optimized-baseline-epp` and `llm-d-epp`.
-For a setup with no `namespace` label on the EPP target, select **All** for `namespace` when the selector is populated.
+If your EPP target has no `namespace` label, selecting **All** for `namespace` is a read-only workaround: it unblocks the selector but does not restore the `pod` label the panels group by, so per-pod panels can still show no data. Add the `namespace` and `pod` labels at the scrape config instead (see the note above) for panels to populate fully.
