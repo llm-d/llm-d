@@ -4,11 +4,11 @@ Each one of the [guides](../../guides) in `llm-d` (also known as "well-lit paths
 
 ## Container vulnerability scans
 
-Image builds attach a full Trivy JSON report for each image digest to their workflow run. The scheduled [dev image build](nightly-build-image.yaml) publishes the default branch's Code Scanning baseline for vLLM XPU, vLLM-Omni XPU, and RDMA tools. Pull request and manual build reports are available as workflow artifacts. Release scans report against the release tags.
+Image builds attach a full Trivy JSON report for each image digest to their workflow run. The scheduled [dev image build](nightly-build-image.yaml) publishes the default branch's Code Scanning baseline for RDMA tools. Pull request and manual build reports are available as workflow artifacts. Release scans report against the release tags.
 
 The scheduled run also attaches `dependency-upgrades.csv`. Each row groups findings by image, package ecosystem, installed version, and the fixed versions reported by Trivy. The count uses distinct vulnerability IDs so repeated findings at multiple paths do not inflate an upgrade's ranking. The original reports include findings without an available fix.
 
-After GitHub shows a fresh baseline for all three images, use [Trivy tool status](https://github.com/llm-d/llm-d/security/code-scanning/tools/Trivy/status) to verify and remove retired configurations from the default branch. Review the old `build-image.yml` workflow, the previous PR and manual upload configurations, and the retired CPU, CUDA, ROCm, HPU, and SGLang XPU nightly configurations. [GitHub documents the removal procedure](https://docs.github.com/en/code-security/how-tos/manage-security-alerts/manage-code-scanning-alerts/resolve-alerts#removing-stale-configurations-and-alerts-from-a-branch).
+After GitHub shows a fresh baseline for the RDMA tools image, use [Trivy tool status](https://github.com/llm-d/llm-d/security/code-scanning/tools/Trivy/status) to verify and remove retired configurations from the default branch. Review the old `build-image.yml` workflow, the previous PR and manual upload configurations, and the retired CPU, CUDA, ROCm, HPU, SGLang XPU, vLLM XPU, and vLLM-Omni XPU nightly configurations. [GitHub documents the removal procedure](https://docs.github.com/en/code-security/how-tos/manage-security-alerts/manage-code-scanning-alerts/resolve-alerts#removing-stale-configurations-and-alerts-from-a-branch).
 
 ## Components
 
@@ -64,6 +64,69 @@ workflow files:
   its own. Older sections keep working because their badge files are never
   rewritten. Step-by-step commands are in the [new release issue
   template](../ISSUE_TEMPLATE/new-release.md).
+
+### Cluster maintenance
+
+When a provider's cluster is down, its Nightly Testing cells show a static
+`maintenance` badge (`blueviolet`) in place of the live result. The flag is the
+`MAINTENANCE` set in [`scripts/matrix_common.py`](../../scripts/matrix_common.py),
+keyed by provider (`ibm`, `cks`, `gke`, `amd`, `intel`), and it covers that
+provider's whole column. The badge URL is written into `release/README.md`, so no
+lane run can change it: lanes keep writing `badges/<badge_name>.json`, and the
+matrix does not read those files while the provider is flagged. The Release
+Testing sections are unaffected.
+
+`scripts/sync-nightly-matrix.py` runs only when a `.release-team` file exists at
+the repository root (it is gitignored); without it the script exits 0 and changes
+nothing.
+
+To start maintenance (IBM shown):
+
+1. Add the provider to the flag in `scripts/matrix_common.py`:
+
+   ```python
+   MAINTENANCE: set[str] = {"ibm"}
+   ```
+
+2. Re-render the matrix and confirm only that provider's column changed:
+
+   ```bash
+   python scripts/sync-nightly-matrix.py --fix
+   git diff release/README.md
+   ```
+
+3. Commit with `git commit -s -S` and open a PR. The matrix shows `maintenance`
+   once it merges.
+4. Optionally, stop the provider's lanes so they do not fail and alert every night.
+   A disabled workflow also cannot be dispatched, including by `release-e2e.yaml`.
+
+   ```bash
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh workflow disable "$(basename "$wf")"
+   done
+   ```
+
+To end maintenance:
+
+1. Re-enable the lanes if they were disabled, dispatch one run of each, and check
+   the results. The cells read the live badge files again once the flag is
+   cleared, and those files hold whatever the last run wrote, usually an
+   `infra-error` from the outage.
+
+   ```bash
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh workflow enable "$(basename "$wf")"
+     gh workflow run "$(basename "$wf")"
+   done
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh run list --workflow "$(basename "$wf")" --limit 1 \
+       --json conclusion,name --jq '.[] | "\(.conclusion)\t\(.name)"'
+   done
+   ```
+
+2. Remove the provider from `MAINTENANCE`, run
+   `python scripts/sync-nightly-matrix.py --fix`, commit with `git commit -s -S`,
+   and open a PR.
 
 ## Slack notifications
 

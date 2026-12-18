@@ -45,7 +45,9 @@ See the [Prometheus Adapter guide](./promadapter.md) for installation instructio
 The [KEDA + EPP Metrics](./keda-epp/README.md) path uses KEDA's Prometheus
 scaler with signals emitted directly by the Endpoint Picker (EPP). KEDA creates
 and owns the HPA that scales the model server Deployment. It ships three scaling
-signals as selectable overlays; the guide covers
+signals as selectable overlays, plus a `queue-policy` variant that shapes the
+queue signal with a full flow-control policy (priority bands, per-band holdback
+ceilings, request TTL) and scales per traffic class; the guide covers
 [choosing between them](../../docs/architecture/autoscaling/keda-epp.md#scaling-signals):
 
 - **In-flight load (default, recommended)** scales on EPP in-flight requests, a
