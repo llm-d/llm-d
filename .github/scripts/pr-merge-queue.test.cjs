@@ -249,6 +249,72 @@ describe('evaluateAndEnqueue', () => {
     assert.equal(fetchCount, 2);
     assert.equal(res.enqueued, true);
   });
+
+  it('enqueues an UNSTABLE PR when statusCheckRollup state is SUCCESS', async () => {
+    let fetchCount = 0;
+    const github = {
+      graphql: async (query) => {
+        if (query.includes('enqueuePullRequest')) {
+          return {
+            enqueuePullRequest: {
+              mergeQueueEntry: { id: 'MQE_5', position: 1, state: 'AWAITING_CHECKS' },
+            },
+          };
+        }
+        fetchCount++;
+        return {
+          repository: {
+            pullRequest: makePr({
+              mergeStateStatus: 'UNSTABLE',
+              commits: {
+                nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }],
+              },
+            }),
+          },
+        };
+      },
+    };
+
+    const res = await evaluateAndEnqueue({
+      github,
+      owner: 'llm-d',
+      repo: 'llm-d',
+      pull_number: 42,
+      sleep: async () => {},
+    });
+
+    assert.equal(fetchCount, 1);
+    assert.equal(res.enqueued, true);
+  });
+
+  for (const rollupState of ['FAILURE', 'PENDING', 'ERROR', null]) {
+    it(`skips an UNSTABLE PR when statusCheckRollup state is ${rollupState}`, async () => {
+      const github = {
+        graphql: async () => ({
+          repository: {
+            pullRequest: makePr({
+              mergeStateStatus: 'UNSTABLE',
+              commits: rollupState
+                ? { nodes: [{ commit: { statusCheckRollup: { state: rollupState } } }] }
+                : { nodes: [] },
+            }),
+          },
+        }),
+      };
+
+      const res = await evaluateAndEnqueue({
+        github,
+        owner: 'llm-d',
+        repo: 'llm-d',
+        pull_number: 42,
+        retryBlocked: false,
+        sleep: async () => {},
+      });
+
+      assert.equal(res.enqueued, false);
+      assert.equal(res.reason, 'checks_incomplete');
+    });
+  }
 });
 
 describe('listApprovedCandidatePullRequestNumbers', () => {
