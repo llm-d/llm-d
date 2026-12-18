@@ -1,0 +1,13 @@
+# Image prefixes whose pull failures the CI Verify Component Images workflow
+# reports as warnings instead of errors. Use only for vendor registries that a
+# GitHub-hosted runner cannot reach; the image must still be public to its users.
+# Format: <image prefix> <reason>. The reason is required and is printed in the log.
+# Lines starting with # are comments. Blank lines are ignored.
+
+# Pullable only from a mainland China IP
+harbor.sourcefind.cn:5443/hcu/ Hygon registry serves mainland China IPs only
+
+# Pullable only after signing in to the vendor developer portal
+cr.metax-tech.com/public-ai-release/ MetaX registry requires a developer portal login
+registry-egc.enflame-tech.com/enflame/ Enflame registry requires a developer portal login
+developer-registry.birentech.com/software-stack-prod/ Biren registry requires a developer portal login
