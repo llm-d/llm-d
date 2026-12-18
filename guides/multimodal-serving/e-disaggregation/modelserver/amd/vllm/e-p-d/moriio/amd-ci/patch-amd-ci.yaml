@@ -1,6 +1,5 @@
 # AMD CI overlay for E/P/D multimodal disaggregation over MoRI-IO.
-# Gives every role the RDMA NICs MoRI-IO uses for the embeddings and the KV cache, and the
-# persistent model cache. GPU count is inherited from base. Every role is TP=2, so each pod
+# Gives every role the RDMA NICs MoRI-IO uses for the embeddings and the KV cache, and the shared HF cache. GPU count is inherited from base. Every role is TP=2, so each pod
 # takes one vnic (and one network attachment) per GPU: 2.
 apiVersion: disaggregatedset.x-k8s.io/v1
 kind: DisaggregatedSet
@@ -34,8 +33,10 @@ spec:
                     requests:
                       amd.com/vnic: "2"
                   env:
-                    - name: HF_HOME
-                      value: /model-cache
+                    - name: HF_HUB_CACHE
+                      value: /mnt/hf_cache
+                    - name: HF_HUB_OFFLINE
+                      value: "1"
                     # MoRI-IO settings for this cluster's NICs: DMABUF memory registration
                     # and the RoCE GID index of the fabric.
                     - name: MORI_ENABLE_DMABUF_REG
@@ -43,12 +44,14 @@ spec:
                     - name: MORI_IB_GID_INDEX
                       value: "1"
                   volumeMounts:
-                    - mountPath: /model-cache
-                      name: model-cache
+                    - mountPath: /mnt/hf_cache
+                      name: shared-hfc
+                      readOnly: true
               volumes:
-                - name: model-cache
-                  persistentVolumeClaim:
-                    claimName: model-pvc
+                - name: shared-hfc
+                  hostPath:
+                    path: /mnt/hf_cache
+                    type: Directory
     - name: prefill
       spec: *amd-ci
     - name: decode

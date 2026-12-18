@@ -5,7 +5,7 @@ resources:
   - ../base
 
 components:
-  - ../../../../../../recipes/modelserver/components/model-cache
+  - ../../../../../../recipes/modelserver/components/shared-hfc
 
 patches:
   - path: patch-amd-ci.yaml
