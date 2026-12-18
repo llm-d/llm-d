@@ -4,11 +4,10 @@ resources:
   - serviceaccount.yaml
   - disaggregatedset.yaml
 
-# NOTE: the model server image component is intentionally not set here.
-# Each overlay sets its own (e.g. gpu-vllm/release, gpu-vllm/aws-efa) because
-# kustomize resolves component image transforms at the base level, preventing
-# overlays from overriding the resolved image name with a different component.
+# Overlays overriding the model server image match docker.io/vllm/vllm-openai
+# rather than REPLACE_MODEL_SERVER_IMAGE; see components/images/README.md#overriding.
 components:
+  - ../../../../../recipes/modelserver/components/images/gpu-vllm/release
   - ../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
   - ../../../../../recipes/modelserver/components/graceful-shutdown
   - ../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist
