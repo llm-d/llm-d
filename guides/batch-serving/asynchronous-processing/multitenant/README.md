@@ -103,7 +103,7 @@ When llm-d Router operates in standard baseline mode (without the `flowControl` 
 - **Saturation Telemetry:** The router still exposes real-time pool saturation metrics (`llm_d_epp_flow_control_pool_saturation` or vLLM metrics).
 - **Upstream Priority & Backpressure in `llm-d-async`:** Priority enforcement shifts entirely **upstream to the Async Processor**:
   - The `tier-priority` merge policy ensures that all `reserved` requests are dequeued and dispatched before `overflow` traffic, and higher tiers dispatch before lower tiers.
-  - When downstream saturation is detected via Prometheus, the worker pool gate (`wait-on-refuse` or `tier-priority-admission`) intervenes directly in `llm-d-async` by parking workers in-memory (`ActionWait`), refusing messages (`ActionRefuse`), or dropping them (`ActionDrop`).
+  - When downstream saturation is detected via router HTTP responses, the worker pool gate (`response-feedback` or `tier-priority-admission` backed by `response-feedback`) paces concurrency directly in `llm-d-async` by refusing messages before claiming from Redis (`ActionRefuse`), parking workers in-memory (`ActionWait`), or dropping overflow interactive traffic (`ActionDrop`).
   - As a result, model servers remain protected against overload even without router-side priority queuing.
 
 #### With Flow Control OFF (Baseline Router without Saturation Detection)
@@ -184,17 +184,15 @@ Then set this guide's environment (on top of the base guide's variables). `GPUS`
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 export MT=${REPO_ROOT}/guides/batch-serving/asynchronous-processing/multitenant
 export NAMESPACE=llm-d-async
-export ASYNC_VERSION=v1.1.0 # llm-d-async release (supports lane_objectives & tier-priority)
+export ASYNC_VERSION=v0 # llm-d-async chart version (v0 tracks main with response-feedback; pin to v1.2.0+ once released)
 export INFRA_PROVIDER=base # options: base, gke; model server overlay variant
 export GPUS=2 # options: 2, 1; GPUs for the model server; 1 serves Qwen/Qwen3-8B instead
 export FLOW_CONTROL=evictable # options: evictable, holdback; router values: in-flight eviction (recommended), or priority holdback
 export QUEUE_BACKEND=redis # options: redis, pubsub
-export MONITORING=false # options: false, true; router EPP ServiceMonitor; needs the monitoring stack, required for Scenarios C and D
+export MONITORING=false # options: false, true; router EPP ServiceMonitor; opt-in for Observability dashboards (not required for response-feedback)
 export MONITORING_VALUES=
-export POOL_NAME=llm-d-router # constant: the router release and its InferencePool (objectives, PodMonitor, saturation gates)
+export POOL_NAME=llm-d-router # constant: the router release and its InferencePool (objectives, PodMonitor)
 export MODEL=Qwen/Qwen3-32B # served model name (goes in payload.model)
-export PROM_URL=http://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090 # Scenarios C and D only: the Prometheus the saturation gates read
-export SAT_CAP=4 # Scenario C only: concurrent requests at which the pool counts as saturated; keep it below the worker pool's 16 workers
 ```
 <!-- llm-d-cicd:skip start -->
 ```bash
@@ -212,17 +210,14 @@ source ${REPO_ROOT}/guides/env.sh
 The guide's Kubernetes manifests are kustomize overlays ([`modelserver/`](modelserver/) and
 [`manifests/`](manifests/)), applied into `${NAMESPACE}` with `kubectl apply -k`. Everything runs in that one
 namespace, so components address each other by Service name (`llm-d-router-epp`, `redis`), and the default
-llm-d-async values ([`values/redis/quota-only.yaml`](values/redis/quota-only.yaml)) install as they are.
+llm-d-async values ([`values/redis/response-feedback.yaml`](values/redis/response-feedback.yaml)) install as they are.
 
-The alternative llm-d-async values for Scenarios C and D and the GCP paths carry literal placeholders
-(`POOL_NAME`, `SAT_CAP` and `PROM_URL` in the saturation overlays, `PROJECT_ID` on the GCP paths). Render one
-for your environment before installing it:
+The GCP Pub/Sub values carry a literal `PROJECT_ID` placeholder (and `manifests/gmp-frontend.yaml` carries
+`POOL_NAME` / `PROJECT_ID`). Render one for your environment before installing it:
 
 ```bash
 render() {   # render <overlay-path> -> stdout
   sed -e "s/POOL_NAME/${POOL_NAME}/g" \
-      -e "s/SAT_CAP/${SAT_CAP:-4}/g" \
-      -e "s#PROM_URL#${PROM_URL:-http://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090}#g" \
       -e "s/PROJECT_ID/${PROJECT_ID}/g" "$1"
 }
 ```
@@ -383,7 +378,7 @@ kubectl -n ${NAMESPACE} rollout status deploy/redis --timeout=300s
 
 helm upgrade --install llm-d-async \
     oci://ghcr.io/llm-d/charts/llm-d-async \
-    -f ${MT}/values/redis/quota-only.yaml \
+    -f ${MT}/values/redis/response-feedback.yaml \
     -n ${NAMESPACE} --version ${ASYNC_VERSION}
 ```
 <!-- guide:deploy.async[0] end -->
@@ -415,7 +410,7 @@ ${MT}/scripts/gcp-setup.sh                         # topics, subscriptions, resu
 kubectl apply -n ${NAMESPACE} -k ${MT}/manifests/redis   # still needed for the quota counters
 kubectl -n ${NAMESPACE} rollout status deploy/redis --timeout=300s
 
-sed "s/PROJECT_ID/${PROJECT_ID}/g" ${MT}/values/pubsub/quota-only.yaml > /tmp/mt-pubsub.yaml
+sed "s/PROJECT_ID/${PROJECT_ID}/g" ${MT}/values/pubsub/response-feedback.yaml > /tmp/mt-pubsub.yaml
 helm upgrade --install llm-d-async \
     oci://ghcr.io/llm-d/charts/llm-d-async \
     -f /tmp/mt-pubsub.yaml \
@@ -580,8 +575,7 @@ Two end-to-end stress testing scripts are provided in [`scripts/`](scripts/) to 
 
 [`scripts/benchmark-heavy-redis.py`](scripts/benchmark-heavy-redis.py) enqueues 600 requests across the three team
 queues and reports how they drain. It reads in-flight and queue-depth gauges from Prometheus at `BENCH_PROM_URL`
-(default `http://localhost:9090`, port-forwarded to the central Prometheus automatically), not the in-cluster
-`PROM_URL` the gates use:
+(default `http://localhost:9090`, port-forwarded to the central Prometheus automatically; see [Observability](#observability)):
 
 ```bash
 NAMESPACE=${NAMESPACE} ${MT}/scripts/benchmark-heavy-redis.py
@@ -627,93 +621,57 @@ wait
 - **Team isolation:** premium has its own counter, so batch's overload does not use up premium's reserved
   quota — premium's 20 requests finish ahead of batch's overflow.
 
-## Scenario C — priority under saturation
+## Scenario C — priority and pacing under saturation (`response-feedback`)
 
-Switch to the saturation overlay (adds the worker pool's `wait-on-refuse(prometheus-query)` gate) after
-bringing up [self-hosted Prometheus](#observability), then drive sustained load:
+The default deployment in step 3 already enables the **`response-feedback`** worker pool gate
+([`values/redis/response-feedback.yaml`](values/redis/response-feedback.yaml), or
+[`values/pubsub/response-feedback.yaml`](values/pubsub/response-feedback.yaml) on Pub/Sub) with **zero required
+`gate_params` and no Prometheus dependency**.
 
-```bash
-render ${MT}/values/redis/saturation-prometheus.yaml > /tmp/mt-redis-sat.yaml
-grep prometheusURL /tmp/mt-redis-sat.yaml    # must be your Prometheus, not the literal PROM_URL
-helm upgrade llm-d-async \
-    oci://ghcr.io/llm-d/charts/llm-d-async \
-    -f /tmp/mt-redis-sat.yaml -n ${NAMESPACE} --version ${ASYNC_VERSION}
-```
+Each `(classification, tier)` band maintains an independent concurrency window `W` driven directly by live
+`llm-d-router` HTTP responses:
 
-**Confirm the gates can reach Prometheus before you read anything into the result.** The gates are
-`wait-on-refuse(prometheus-query)` with `"fallback":"1"` — a budget of 1 is a wide-open gate, so an
-unreachable Prometheus produces a run that looks perfect and demonstrates nothing.
+- **2xx completions:** compares router queue wait (`x-llm-d-flow-queue-duration-ms`) against a smoothed
+  service-time estimate `S`, converging to roughly one ready queued request per replica regardless of model speed.
+- **429 evictions (`evicted*`):** pulls `W` back by `D / (D + S)`, draining lower-priority bands cleanly under
+  100 % realtime load while preserving spare GPU capacity under light load.
+- **429 saturation rejections / 502–504 outages:** halves `W` (deduplicated per wave) and pauses for `Retry-After`
+  (capped and jittered); `503 rejected-no-endpoints` resets `W` to `min_window` and re-enables startup ramp.
+- **Pre-claim admission on `redis-sortedset`:** refused requests stay pending in Redis with zero lease/requeue
+  churn, while higher-priority bands remain unaffected.
 
-```bash
-# 1. The URL the gates use resolves and answers, from inside the cluster:
-kubectl run --rm -i promcheck --image=curlimages/curl --restart=Never -n ${NAMESPACE} -- \
-    curl -sS --max-time 5 "${PROM_URL}/api/v1/query?query=up" | head -c 120
-# -> {"status":"success",...}   anything else means the gates are blind
-
-# 2. vLLM is actually being scraped (the metric the gates read):
-kubectl run --rm -i promcheck-vllm --image=curlimages/curl --restart=Never -n ${NAMESPACE} -- \
-    curl -sS --max-time 5 --data-urlencode "query=sum(vllm:num_requests_running{inference_pool=\"${POOL_NAME}\"})" \
-    "${PROM_URL}/api/v1/query" | head -c 200
-# -> a result with a value; an empty "result":[] means the PodMonitor is not matching
-
-# 3. The processor is not silently falling back:
-kubectl logs -n ${NAMESPACE} deploy/llm-d-async --tail=200 | grep -i "using fallback value" \
-    && echo ">>> gates are on the fallback budget (1 = wide open), not on live metrics"
-```
-
-Then drive sustained load:
+Verify that the pre-claim `response-feedback` gate is active, then drive sustained load:
 
 ```bash
+# Confirm the processor initialized response-feedback as a pre-claim pool gate:
+kubectl logs -n ${NAMESPACE} deploy/llm-d-async | grep -iE "response-feedback|pre-claim"
+
+# Drive sustained mixed-tier load:
 publish premium 200 & publish batch 200 &
 wait
 ```
 
-As the `InferencePool` saturates, the budget → 0 and the `teams` workers **park in-memory (`ActionWait`)** —
-the pool stops pulling new work without churning the backlog. As capacity frees, the merge policy drains the
-highest lanes first. With several `InferencePool`s, each worker pool's gate reads its own pool, so only the
-workers feeding the saturated pool park. Query the budget:
+Inspect the live per-band concurrency windows, pause state, and pre-claim refusals directly from the processor's
+`/metrics` endpoint (no Prometheus server required):
 
 ```bash
-# Assumes the central Prometheus install from Observability below; point this at
-# whatever ${PROM_URL} resolves to if your Prometheus lives elsewhere.
-kubectl port-forward -n llm-d-monitoring svc/llmd-kube-prometheus-stack-prometheus 9090:9090 &
-curl -s localhost:9090/api/v1/query --data-urlencode \
-  "query=clamp(1 - sum(vllm:num_requests_running{inference_pool=\"${POOL_NAME}\"})/${SAT_CAP}, 0, 1)"  # budget -> 0
-
-# Parked workers hold their message instead of dispatching, so the pool's in-flight count
-# hovers near ${SAT_CAP} instead of climbing to its 16 workers:
-curl -s localhost:9090/api/v1/query --data-urlencode \
-  "query=sum by (pool_name) (llm_d_async_async_inflight_requests)"
+ASYNC_POD_IP=$(kubectl get pod -l app.kubernetes.io/name=llm-d-async -n ${NAMESPACE} -o jsonpath='{.items[0].status.podIP}')
+kubectl run curl-rf --rm -i --restart=Never -n ${NAMESPACE} --image=curlimages/curl -- \
+    curl -s "http://${ASYNC_POD_IP}:9090/metrics" | grep -E "^llm_d_async_async_(feedback_|gate_decisions_total|dispatched_requests_total)"
 ```
 
-**What "saturated" should look like:** under this load the budget reaches **exactly `0`** and stays there in
-stretches. If it never reaches 0, the scenario is
-not actually happening — nothing parks, and the run still completes and looks healthy. Check `SAT_CAP`
-against the sizing rule below before concluding the gate worked.
+Under saturation you should see `llm_d_async_async_feedback_window{band="overflow:batch",pool_name="teams"}`
+adapt near pool capacity (and drain toward `1` during realtime spikes), while excess requests are counted under
+`llm_d_async_async_gate_decisions_total{reason="gate_closed"}` before being claimed from Redis.
 
-> [!IMPORTANT]
-> **`SAT_CAP` must be smaller than the pool's `workers`.** `prometheus-query` closes its gate at
-> budget `<= 0`, and `clamp(..., 0, 1)` floors the budget at 0 — so the gate closes only once
-> `SAT_CAP` requests are running on that model. Scenario C's load is entirely async, so the only
-> thing driving that count is the pool's own workers (`16` in the overlays), and a worker
-> evaluates the gate while holding a message it has not dispatched yet: at most `workers - 1` of the
-> pool's requests are running at that moment. Set `SAT_CAP` at or above `workers` and the budget can
-> never reach 0. The default `SAT_CAP=4` leaves margin on two counts: `vllm:num_requests_running`
-> counts only requests the model server is actively running, not ones waiting in its queue, and the
-> gate reads it through a 15s `PodMonitor` scrape plus `prometheusCacheTTL: 5s`, so the count it acts
-> on is up to ~20s behind the pool.
->
-> In production the divisor is a capacity number, not a demo knob: size it to the pool's real
-> concurrent-request capacity (`ready pods × per-pod concurrency`) and give the pool enough workers
-> to reach it. The gate is back-pressure against **all** traffic on the pool — including synchronous
-> traffic that does not go through llm-d-async — so there the count is not bounded by this processor's workers.
+## Scenario D — `tier-priority-admission` backed by `response-feedback`
 
-## Scenario D — tier-priority-admission with prometheus-saturation
+An alternative to using `response-feedback` directly is wrapping it inside the **`tier-priority-admission`**
+worker pool gate (`saturation_gate: "response-feedback"`, `saturation_gate_params: '{}'`).
+`TierPriorityAdmissionGate` implements `pipeline.FeedbackObserver` and forwards live router HTTP outcomes to its
+inner `response-feedback` gate, so it also requires **no Prometheus server**.
 
-An advanced alternative to `wait-on-refuse(prometheus-query)` is the **`tier-priority-admission`** worker pool gate,
-paired with **`prometheus-saturation`** as its inner saturation detector.
-
-While `wait-on-refuse` applies a uniform park action to all requests when the pool is saturated, `tier-priority-admission`
+While direct `response-feedback` refuses excess requests before claiming them from Redis, `tier-priority-admission`
 issues a **three-way verdict** based on saturation × tier × classification:
 
 | Pool Status | Request Classification & Tier | Gate Verdict | Behavior |
@@ -723,6 +681,14 @@ issues a **three-way verdict** based on saturation × tier × classification:
 | **Saturated** | `overflow` + `interactive` | `ActionDrop` | Drops immediately with an HTTP 429 payload |
 | **Saturated** | `overflow` + `async` / `batch` | `ActionRefuse` | Refuses message and re-enqueues for later delivery |
 
+> [!NOTE]
+> **Pre-claim vs. worker-side trade-off on `redis-sortedset`:** wrapping `response-feedback` inside
+> `tier-priority-admission` evaluates the gate **on workers after claiming** messages from Redis (disabling
+> pre-claim admission). Refused `overflow` messages incur Redis claim/requeue writes, and parked `reserved`
+> requests hold a worker goroutine. Prefer direct `response-feedback` ([Scenario C](#scenario-c--priority-and-pacing-under-saturation-response-feedback))
+> unless you specifically need fast-`429` drops on `overflow:interactive` or in-memory `ActionWait` for `reserved`
+> traffic.
+
 The configurations are provided in:
 
 - **Redis SortedSet:** [`values/redis/tier-priority-admission.yaml`](values/redis/tier-priority-admission.yaml)
@@ -731,10 +697,9 @@ The configurations are provided in:
 To deploy on **Redis**:
 
 ```bash
-render ${MT}/values/redis/tier-priority-admission.yaml > /tmp/mt-tier-priority-admission.yaml
 helm upgrade llm-d-async \
     oci://ghcr.io/llm-d/charts/llm-d-async \
-    -f /tmp/mt-tier-priority-admission.yaml -n ${NAMESPACE} --version ${ASYNC_VERSION}
+    -f ${MT}/values/redis/tier-priority-admission.yaml -n ${NAMESPACE} --version ${ASYNC_VERSION}
 # Worker pools ship in a ConfigMap the processor reads at startup; this upgrade changes only the
 # pools, so restart the processor to pick up the new gate.
 kubectl rollout restart deploy/llm-d-async -n ${NAMESPACE}
@@ -756,35 +721,23 @@ kubectl rollout status deploy/llm-d-async -n ${NAMESPACE}
 
 </details>
 
-The inner `prometheus-saturation` gate queries the Prometheus server (`${PROM_URL}`) for the metric `llm_d_epp_flow_control_pool_saturation` exported by llm-d Router's EPP `/metrics` endpoint.
-
-> [!IMPORTANT]
-> **Router Metrics Scraping:** the EPP's `ServiceMonitor/llm-d-router-epp-monitor` exists only if the router was installed with `MONITORING=true` (step 2). Prometheus must be scraping `llm_d_epp_flow_control_pool_saturation`; otherwise the gate receives empty data and silently falls back to `fallback: 1.0` (budget 1.0, wide open), and never closes under saturation. If you installed the router with the default `MONITORING=false`, add the scrape with the router upgrade in [Observability](#observability) before running this scenario.
-
-Verify that the metric is being scraped and that the gate evaluates metrics live:
+Verify that `tier-priority-admission` initialized with `response-feedback` and is tracking per-band feedback windows:
 
 ```bash
-# 1. Verify Prometheus has scraped the saturation metric from llm-d-router:
-curl -s localhost:9090/api/v1/query --data-urlencode \
-    "query=llm_d_epp_flow_control_pool_saturation{inference_pool=\"${POOL_NAME}\"}"
-
-# 2. Verify the gate initialized with the inner prometheus-saturation source. Empty output means
+# 1. Verify the gate initialized with tier-priority-admission. Empty output means
 #    the processor is still running the previous gate: restart it as above.
 kubectl logs -n ${NAMESPACE} deploy/llm-d-async | grep -i "tier-priority-admission"
 
-# 3. Check gate evaluation and verify source availability (must report 1, not 0):
+# 2. Check live response-feedback windows and gate decisions:
 ASYNC_POD_IP=$(kubectl get pod -l app.kubernetes.io/name=llm-d-async -n ${NAMESPACE} -o jsonpath='{.items[0].status.podIP}')
-kubectl run curl-prom --rm -i --restart=Never -n ${NAMESPACE} --image=curlimages/curl -- \
-    curl -s "http://${ASYNC_POD_IP}:9090/metrics" | grep "async_gate_metric_source_available"
+kubectl run curl-rf --rm -i --restart=Never -n ${NAMESPACE} --image=curlimages/curl -- \
+    curl -s "http://${ASYNC_POD_IP}:9090/metrics" | grep -E "^llm_d_async_async_(feedback_|gate_decisions_total)"
 ```
-
-> [!NOTE]
-> `async_gate_metric_source_available` must be `1`. If it reports `0`, the gate failed to query Prometheus or received no metric samples, causing it to fall back to an open budget (`fallback: 1.0`). A value of `1` confirms that the gate is receiving real live measurements from Prometheus.
 
 ## Observability
 
-Self-hosted Prometheus + Grafana works on any cluster and the gates query it in **real time**; it is
-the path for the Redis backend. You can leverage the centralized [Observability Setup Guide](../../../../docs/operations/observability/setup.md)
+Self-hosted Prometheus + Grafana is optional for dashboards and alerting (the `response-feedback` pool gate
+does not query Prometheus). You can leverage the centralized [Observability Setup Guide](../../../../docs/operations/observability/setup.md)
 to install the standard Prometheus and Grafana stack:
 
 ```bash
@@ -812,20 +765,13 @@ Open Grafana (`admin`/`admin` in the demo values) and run the Scenario-C load; t
 dashboard shows `async_dispatch_budget`, `async_inflight_requests`, `async_gate_decisions_total`, and
 `async_broker_backlog{queue_name,pool_name}`. Break panels down by **`pool_name`** (`teams`) for the per-pool view and by **`queue_name`** for the per-team
 view.
-`async_dispatch_budget` is the **queue** gates' budget (the per-team quota gates), so it says nothing
-about the per-pool saturation gates. Those report through `async_gate_metric_value` — the value the
-gate last read, i.e. the `clamp(...)` result — against `async_gate_metric_threshold`, which the gate
-closes at (`value <= threshold`, and `prometheus-query` pins the threshold to `0`). Both are labelled
-by the owning `pool_name`:
+For the `response-feedback` pool gate, per-band pacing state is exposed through `async_feedback_window` and
+`async_feedback_paused`, labelled by `pool_name` and `band` (`classification:tier`):
 
 ```promql
-llm_d_async_async_gate_metric_value{pool_name="teams"}       # -> 0 while the pool is parked
-llm_d_async_async_gate_metric_threshold{pool_name="teams"}   # -> 0
+llm_d_async_async_feedback_window{pool_name="teams"}
+llm_d_async_async_feedback_paused{pool_name="teams"}
 ```
-
-Their absence is itself a signal: the gauges are only written on a **successful** read, so a missing
-or frozen `async_gate_metric_value` means the gate is running on its fallback budget. Cross-check
-against Prometheus directly as in [Scenario C](#scenario-c--priority-under-saturation).
 
 <details>
 <summary><b>GCP Cloud Monitoring (GKE)</b></summary>
@@ -837,13 +783,6 @@ kubectl apply -n ${NAMESPACE} -f ${MT}/manifests/gmp-podmonitoring.yaml    # AP 
 # Deploy Cloud Monitoring dashboard (supports both Redis and Pub/Sub backends):
 gcloud monitoring dashboards create --project ${PROJECT_ID} \
   --config-from-file=${MT}/dashboards/cloud-monitoring.json
-
-# For the gates' in-cluster PromQL reads on Pub/Sub (option A), deploy the GMP query frontend and
-# upgrade to the GMP saturation overlay:
-render ${MT}/manifests/gmp-frontend.yaml | kubectl apply -n ${NAMESPACE} -f -
-render ${MT}/values/pubsub/saturation-gmp.yaml > /tmp/mt-pubsub-sat.yaml
-helm upgrade llm-d-async oci://ghcr.io/llm-d/charts/llm-d-async \
-  -f /tmp/mt-pubsub-sat.yaml -n ${NAMESPACE} --version ${ASYNC_VERSION}
 ```
 <!-- llm-d-cicd:skip end -->
 
@@ -851,8 +790,6 @@ The `PodMonitoring` resources ingest the AP metrics and, once step 4 has deploye
 latency, broker backlog (`llm_d_async_async_broker_backlog`), in-process queue depth (`llm_d_async_async_queue_depth`),
 exceeded deadlines, deadline proximity (`llm_d_async_async_deadline_proximity_millis`), and token throughput.
 Note that deadline proximity only works when Redis Sorted Set queues are used (`--transport=redis-sortedset`).
-The gate-metric panels need an image newer than v0.7.2. GMP / Monarch lags real time ~1–2 min, so gate control
-is bang-bang on that timescale; the self-hosted Prometheus path reacts within one scrape.
 </details>
 
 ## Nightly test
@@ -894,17 +831,14 @@ Gaps to Tier 4: no reviewed benchmark results for the guide yet.
 - **Quota counters** are keyed `quota:team:<team>`. When one `llm-d-async` feeds several `InferencePool`s,
   give each pool's queues a distinct quota `prefix` so a team's reserved capacity on one pool is independent
   of its capacity on another.
-- **Saturation gate.** The Scenario C overlays use `prometheus-query` over `vllm:num_requests_running`. The
-  `prometheus-saturation` gate (Scenario D) instead expects the EPP metric
-  `llm_d_epp_flow_control_pool_saturation`.
-- **Saturation divisor vs. pool size.** `SAT_CAP` is the concurrency at which the pool counts as
-  saturated, and the gate closes only when the budget hits 0 — i.e. only once `SAT_CAP` requests are
-  running. Keep it **below** that pool's `workers`, or async load alone can never close the gate; see
-  [Scenario C](#scenario-c--priority-under-saturation).
-- **An unreachable Prometheus fails open, not closed.** The saturation gates set `"fallback":"1"`, and
-  a budget of 1 is a fully open gate. If `PROM_URL` is wrong, or the vLLM `PodMonitor` matches nothing,
-  Scenario C completes cleanly and demonstrates nothing — no error, no parked pool. Run the three
-  checks in [Scenario C](#scenario-c--priority-under-saturation) before drawing conclusions from a run.
+- **Pool gate (`response-feedback`).** Both Scenario C (direct `response-feedback`) and Scenario D
+  (`tier-priority-admission` backed by `response-feedback`) pace concurrency from `llm-d-router` HTTP response
+  headers (`x-llm-d-flow-queue-duration-ms`, `429` evictions, `Retry-After`) and require no Prometheus server.
+  Direct `response-feedback` runs pre-claim on `redis-sortedset`; wrapping it in `tier-priority-admission`
+  evaluates on workers after claiming.
+- **No-pool-gate baseline.** [`values/redis/quota-only.yaml`](values/redis/quota-only.yaml) and
+  [`values/pubsub/quota-only.yaml`](values/pubsub/quota-only.yaml) remain available if you want to run per-team
+  classification quotas without a worker pool gate.
 - **Deadline Proximity.** `llm_d_async_async_deadline_proximity_millis` is only supported when using Redis Sorted Set queues (`--transport=redis-sortedset`). Cloud Pub/Sub cannot expose per-item deadlines, so this metric is only emitted on Redis.
 
 ## Cleanup

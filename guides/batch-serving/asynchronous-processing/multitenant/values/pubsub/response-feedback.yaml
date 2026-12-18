@@ -1,16 +1,16 @@
-# Redis SortedSet backend + Prometheus — team × tier with saturation back-off
-# (Scenario C), one model behind one InferencePool.
+# Values for Multi-Tenant Async Processing using the `response-feedback` worker
+# pool gate (GCP Pub/Sub backend), one model behind one InferencePool.
 #
-#  - SATURATION: the worker pool's wait-on-refuse(prometheus-query) gate reads
-#    vLLM running requests for the InferencePool (POOL_NAME) and parks the pool's
-#    workers once SAT_CAP requests are running.
+# Replace: PROJECT_ID.
+#
+#  - Worker Pool Gate: `response-feedback` (zero required gate_params, no Prometheus)
+#    Paces per-(classification, tier) concurrency directly from live llm-d-router
+#    HTTP responses (x-llm-d-flow-queue-duration-ms, 429 evictions and Retry-After,
+#    and 502/503/504). Runs on workers for gcp-pubsub and forwards response feedback.
 #  - TEAM quota (redis-quota, classifying): within quota -> reserved, over ->
 #    overflow.
-#  - TIER: per-queue label; the tier-priority merge policy orders the
-#    reserved/overflow × tier lanes and stamps x-llm-d-inference-objective.
-#
-# Replace: POOL_NAME (InferencePool name), PROM_URL,
-# SAT_CAP (concurrent requests at which the pool is considered saturated).
+#  - Merge Policy: tier-priority with lane_objectives mapping to InferenceObjectives
+#    and x-llm-d-inference-fairness-id stamped from the team attribute.
 #
 # The router (llm-d-router-epp) and Redis are addressed by Service name: llm-d-async
 # runs in their namespace.
@@ -21,10 +21,7 @@
 # (http://<release>-epp.<namespace>.svc.cluster.local:80).
 ap:
 
-  transport: "redis-sortedset"
-
-  prometheusURL: "PROM_URL"
-  prometheusCacheTTL: "5s"
+  transport: "gcp-pubsub"
 
   requestMergePolicyConfig:
     type: "tier-priority"
@@ -41,23 +38,14 @@ ap:
         overflow-batch: "overflow-batch"
 
   transportConfig:
-    urlSecret:
-      url: "redis://redis:6379"
-    # Results go to the destination a request carries (the optional coordinator
-    # gives each request its own result key) or, for requests published straight
-    # to Redis, to this list. A per-queue result_queue_name would override both
-    # and break the coordinator's wait and enqueue modes. result_ttl_seconds
-    # expires result keys nobody collects.
-    result_queue_name: "results-list"
-    poll_interval_ms: 500
-    batch_size: 10
-    queues:
+    project_id: "PROJECT_ID"
+    result_topic_id: "projects/PROJECT_ID/topics/results"
+    topics:
       # ---------- team queues (pool teams, payload.model = MODEL) ----------
-      - queue_name: "team-premium"
+      - subscriber_id: "projects/PROJECT_ID/subscriptions/team-premium-requests-sub"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
-        result_ttl_seconds: 3600
         labels: {tier: "interactive"}
         gate_type: "redis-quota"
         gate_params:
@@ -67,11 +55,10 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
-      - queue_name: "team-standard"
+      - subscriber_id: "projects/PROJECT_ID/subscriptions/team-standard-requests-sub"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
-        result_ttl_seconds: 3600
         labels: {tier: "async"}
         gate_type: "redis-quota"
         gate_params:
@@ -81,11 +68,10 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
-      - queue_name: "team-batch"
+      - subscriber_id: "projects/PROJECT_ID/subscriptions/team-batch-requests-sub"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
-        result_ttl_seconds: 3600
         labels: {tier: "batch"}
         gate_type: "redis-quota"
         gate_params:
@@ -96,18 +82,11 @@ ap:
           limit: "1"
           prefix: "quota:"
 
-  # The pool parks on its InferencePool's saturation.
-  #
-  # SAT_CAP is the divisor: the concurrent-request count at which the pool counts as
-  # saturated. prometheus-query closes the gate at budget <= 0 and clamp() floors the
-  # budget at 0, so the gate closes only once SAT_CAP requests are running.
+  # Response-feedback worker pool gate (zero required params, no Prometheus).
   workerPools:
     - id: "teams"
       workers: 16
-      gate_type: "wait-on-refuse"
-      gate_params:
-        gate: |
-          {"gate_type":"prometheus-query","gate_params":{"query":"clamp(1 - sum(vllm:num_requests_running{inference_pool=\"POOL_NAME\"})/SAT_CAP, 0, 1)","fallback":"1"}}
+      gate_type: "response-feedback"
 
   resources:
     requests:
@@ -120,12 +99,11 @@ ap:
   metrics:
     enabled: true
   podMonitor:
-    enabled: true
-    interval: "15s"
+    enabled: false
   modelServerMonitor:
     enabled: false
   prometheusRule:
-    enabled: true
+    enabled: false
   grafana:
     dashboards:
-      enabled: true
+      enabled: false
