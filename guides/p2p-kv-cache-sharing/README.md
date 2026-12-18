@@ -64,7 +64,7 @@ SGLang has no equivalent of the `OffloadingConnector` P2P secondary tier, so thi
 
 - Ensure your cluster has enough accelerators for your configuration (default NVIDIA GPU configuration: 2 replicas with tensor parallelism 1, 2 GPUs in total, each with enough HBM for `openai/gpt-oss-120b`, e.g. H100 or H200). Each pod also requests 160 GiB of memory for its 88 GiB CPU tier; to change the replica count or the tier size, edit the model server patch for your environment (e.g., [patch for vLLM on GPU](./modelserver/gpu/vllm/base/patch-vllm.yaml)).
 
-- Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell. The router also reads it to reach gated tokenizers.
+- Create a [HuggingFace token](../../helpers/hf-token.md) and export it as `HF_TOKEN` in your shell.
 
 - The shipped images meet these requirements; check them if you swap images:
   - **Engine**: a vLLM image with the `OffloadingConnector` P2P secondary tier. Its robustness fixes ([vllm#48021](https://github.com/vllm-project/vllm/pull/48021), [vllm#49671](https://github.com/vllm-project/vllm/pull/49671), [vllm#49823](https://github.com/vllm-project/vllm/pull/49823), [vllm#49877](https://github.com/vllm-project/vllm/pull/49877)) and the wide-EP block-table alignment fix ([vllm#50302](https://github.com/vllm-project/vllm/pull/50302)) are all contained in vLLM `v0.27.0`, the first tagged release with the full set;
@@ -124,7 +124,7 @@ kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -
 ```
 <!-- guide:prerequisites.namespace end -->
 
-**Create the `llm-d-hf-token` secret** in your target namespace with the key [`HF_TOKEN`](../../helpers/hf-token.md) matching a valid HuggingFace token. `openai/gpt-oss-120b` is public, but the router reads the secret for gated tokenizers, so swapping in a gated model needs no other change:
+**Create the `llm-d-hf-token` secret** in your target namespace with the key [`HF_TOKEN`](../../helpers/hf-token.md) matching a valid HuggingFace token. `openai/gpt-oss-120b` is public. The model server pods and the opt-in `render/standalone/` pods read the secret for gated models:
 
 <!-- guide:prerequisites.secrets start -->
 <!-- llm-d-cicd:skip start -->
