@@ -61,15 +61,22 @@ if [[ -n "${GUIDE_NAME:-}" && -n "${ACCELERATOR_TYPE:-}" && -n "${MODEL_SERVER:-
   if [[ -f "${_llmd_guide_dir}/guide.yaml" ]] && grep -q '^support:' "${_llmd_guide_dir}/guide.yaml" \
       && [[ -d "${_llmd_guide_dir}/modelserver" ]] \
       && [[ ! -d "${_llmd_guide_dir}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}" ]]; then
-    _llmd_engines=$(cd "${_llmd_guide_dir}/modelserver/${ACCELERATOR_TYPE}" 2>/dev/null \
-      && for d in vllm sglang trtllm vllmomni; do [[ -d "$d" ]] && printf '%s ' "$d"; done)
+    # Scripts emitted by scripts/guide.py source this file under `set -e`, where
+    # a statement that returns non-zero ends the shell before the error is
+    # reported. Probing with `if` keeps a missing directory from being a failure.
+    _llmd_engines=""
+    for _llmd_engine in vllm sglang trtllm vllmomni atom; do
+      if [[ -d "${_llmd_guide_dir}/modelserver/${ACCELERATOR_TYPE}/${_llmd_engine}" ]]; then
+        _llmd_engines+="${_llmd_engine} "
+      fi
+    done
     echo "error: ${GUIDE_NAME} does not support MODEL_SERVER=${MODEL_SERVER} on ACCELERATOR_TYPE=${ACCELERATOR_TYPE}." >&2
     if [[ -n "${_llmd_engines}" ]]; then
       echo "       supported MODEL_SERVER values on ${ACCELERATOR_TYPE}: ${_llmd_engines}" >&2
     else
       echo "       ${ACCELERATOR_TYPE} has no configuration in this guide; see the support table in ${_llmd_guide_dir#"${REPO_ROOT}/"}/README.md" >&2
     fi
-    unset _llmd_guide_dir _llmd_engines
+    unset _llmd_guide_dir _llmd_engines _llmd_engine
     return 1 2>/dev/null || exit 1
   fi
   unset _llmd_guide_dir
