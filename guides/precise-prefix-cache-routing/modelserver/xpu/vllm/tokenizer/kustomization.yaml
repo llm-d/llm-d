@@ -3,7 +3,7 @@ kind: Kustomization
 
 # Tokenizer pool of the Intel XPU vLLM model server (../base): its vLLM release,
 # its model and its rendering flags, so the pool returns the model server's
-# token IDs. That model server sets no rendering flag.
+# token IDs.
 resources:
   - ../../../../tokenizer
 
@@ -25,3 +25,14 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/args/0
         value: "Qwen/Qwen3-0.6B"
+      # The rendering flags of ../base/patch-vllm.yaml. A pool without the tool
+      # flags answers 400 to every request that carries tools.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-auto-tool-choice"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--tool-call-parser=hermes"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--reasoning-parser=qwen3"
