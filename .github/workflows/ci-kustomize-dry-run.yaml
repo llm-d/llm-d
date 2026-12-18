@@ -218,7 +218,7 @@ jobs:
             # Skip directories listed in the exclusions file (top-level match)
             skip=0
             for excl in "${exclusions[@]}"; do
-              if [[ "${guide_name}" == "${excl}" || "${guide_name}" == "${excl%%/*}" ]]; then
+              if [[ "${guide_name}" == "${excl}" ]]; then
                 skip=1; break
               fi
             done
