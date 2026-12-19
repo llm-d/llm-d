@@ -5,9 +5,6 @@
 **Group:** `llm-d.ai`
 **Version:** `v1`
 
-> [!NOTE]
-> `llm-d.ai/v1` is the only accepted version. The EPP fails to load a configuration with `apiVersion: llm-d.ai/v1alpha1`. See [Configuration](../architecture/router/configuration.md) for the field migration.
-
 ---
 
 **Required** marks fields the EPP rejects a configuration without. The Go API types also annotate `plugins` and `schedulingProfiles` as required, but the loader accepts a configuration without them and supplies defaults.
