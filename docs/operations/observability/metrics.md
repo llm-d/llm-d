@@ -303,28 +303,10 @@ kubectl get podmonitors -n ${NAMESPACE}
 <details>
 <summary><b>GKE (Managed Prometheus)</b></summary>
 
-```yaml
-apiVersion: monitoring.googleapis.com/v1
-kind: PodMonitoring
-metadata:
-  name: llm-d-disagg-sidecar
-  namespace: ${NAMESPACE}
-  labels:
-    app: llm-d-disagg-sidecar
-spec:
-  selector:
-    matchLabels:
-      llm-d.ai/inference-serving: "true"
-  endpoints:
-    - port: sc-metrics
-      path: /metrics
-      interval: 30s
-```
-
-Apply it and verify the resource exists:
+GKE automatic application monitoring does not create a `PodMonitoring` for the sidecar. Apply [`gmp-podmonitoring.yaml`](../../../guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml), which scrapes the `sc-metrics` port of the decode pods (`llm-d.ai/role: decode`), and verify the resource exists:
 
 ```bash
-kubectl apply -n ${NAMESPACE} -f sidecar-podmonitoring.yaml
+kubectl apply -n ${NAMESPACE} -f guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml
 kubectl get podmonitoring -n ${NAMESPACE}
 ```
 

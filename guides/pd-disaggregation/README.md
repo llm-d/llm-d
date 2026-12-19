@@ -648,18 +648,29 @@ Treat the vLLM path as a compatibility smoke test until a clean multi-hour soak 
 <details open>
 <summary><b>OSS Prometheus / OpenShift</b></summary>
 
-<!-- guide:deploy.monitoring start -->
+<!-- guide:deploy.monitoring.standard start -->
 ```bash
 # only when MONITORING=true:
 kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd
 ```
-<!-- guide:deploy.monitoring end -->
+<!-- guide:deploy.monitoring.standard end -->
 
 </details>
 <details>
 <summary><b>GKE (Managed Prometheus)</b></summary>
 
 No manual `PodMonitor` deployment is required when [GKE automatic application monitoring](../../docs/operations/observability/metrics.md#step-1-scrape-model-server-metrics) is enabled; GKE automatically provisions `PodMonitoring` resources for the model servers.
+
+To collect the routing sidecar's metrics (`llm_d_disagg_sidecar_*`) from the decode pods, apply its `PodMonitoring` (see [Scrape Disaggregation Sidecar Metrics](../../docs/operations/observability/metrics.md#step-4-scrape-disaggregation-sidecar-metrics)):
+
+<!-- guide:deploy.monitoring.gke start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+# only when MONITORING=true and INFRA_PROVIDER=gke or gke/a4x or gke/a4xmax:
+kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.monitoring.gke end -->
 
 </details>
 <!-- tabs:end -->
@@ -824,6 +835,9 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/compon
 ```
 <!-- llm-d-cicd:skip start -->
 ```bash
+# only when MONITORING=true and INFRA_PROVIDER=gke or gke/a4x or gke/a4xmax:
+kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml --ignore-not-found=true
+
 kubectl delete namespace ${NAMESPACE}
 ```
 <!-- llm-d-cicd:skip end -->
