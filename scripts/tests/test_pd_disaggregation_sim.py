@@ -49,6 +49,7 @@ def test_guide_emit_sim_end_to_end() -> None:
     assert "modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/" in out
     assert "external_kv_transfer" in out
     assert "FAIL: simulator did not record a KV transfer" in out
+    assert "recipes/modelserver/components/monitoring-pd" not in out
 
 
 def test_secrets_allowlist_covers_all_non_sim_accelerators() -> None:
@@ -98,15 +99,20 @@ def test_kustomize_render_sim_overlays(overlay_dir: Path) -> None:
     prefill = by_role["prefill"]
     assert prefill["metadata"]["name"] == "pd-disaggregation-sim-vllm-prefill"
     assert prefill["spec"]["replicas"] == 1
-    prefill_c = prefill["spec"]["template"]["spec"]["containers"][0]
+    prefill_spec = prefill["spec"]["template"]["spec"]
+    assert prefill_spec["automountServiceAccountToken"] is False
+    prefill_c = prefill_spec["containers"][0]
     assert prefill_c["image"].startswith("ghcr.io/llm-d/llm-d-inference-sim:")
     assert "--port=8000" in prefill_c["args"]
     assert prefill_c["resources"]["requests"]["cpu"] == "100m"
-    assert "HF_TOKEN" not in {e["name"] for e in prefill_c.get("env", [])}
+    prefill_env = {e["name"] for e in prefill_c.get("env", [])}
+    assert {"POD_NAME", "POD_NAMESPACE", "POD_IP"} <= prefill_env
+    assert "HF_TOKEN" not in prefill_env
 
     decode = by_role["decode"]
     assert decode["metadata"]["name"] == "pd-disaggregation-sim-vllm-decode"
     spec = decode["spec"]["template"]["spec"]
+    assert spec["automountServiceAccountToken"] is False
     sidecar = spec["initContainers"][0]
     assert sidecar["name"] == "routing-proxy"
     assert sidecar["image"].startswith("ghcr.io/llm-d/llm-d-router-disagg-sidecar:")
@@ -117,3 +123,5 @@ def test_kustomize_render_sim_overlays(overlay_dir: Path) -> None:
     assert "--port=8200" in engine["args"]
     assert "--kv-cache-transfer-time-per-token=10us" in engine["args"]
     assert engine["ports"][0]["containerPort"] == 8200
+    decode_env = {e["name"] for e in engine.get("env", [])}
+    assert {"POD_NAME", "POD_NAMESPACE", "POD_IP"} <= decode_env

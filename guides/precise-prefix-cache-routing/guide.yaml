@@ -72,7 +72,7 @@ support:
       engines: {vllm: community}
     sim:
       label: Simulator (CPU-only)
-      notes: "`llm-d-inference-sim` · ZMQ KV events · CPU `vllm launch render` tokenizer · 2 replicas × 100m CPU / 128 MiB"
+      notes: "`llm-d-inference-sim` · ZMQ KV events · CPU `vllm launch render` tokenizer · 2 replicas × 100m CPU / 128 MiB · empty `llm-d-hf-token` secret still required"
       model: Qwen/Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -156,7 +156,9 @@ deploy:
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/npu.rbln.values.yaml"
     # Lightweight EPP and Envoy requests. The tokenizer pool is a real CPU
     # vLLM render process and is sized in the sim tokenizer overlay.
-    # skip_in: [ci] keeps README-parsing nightlies from harvesting the export.
+    # skip_in: [ci] keeps README-parsing nightlies from harvesting the export;
+    # guide.py emit --context ci also omits it, so a sim run under that context
+    # must pass -f guides/recipes/router/features/sim.values.yaml itself.
     - when: {ACCELERATOR_TYPE: [sim]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
@@ -339,7 +341,8 @@ cleanup:
     - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/tokenizer/
   rest:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
-    - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+    - when: {MONITORING: ["true"]}
+      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
     - run: |
         kubectl delete clusterrolebinding ${GUIDE_NAME}-metrics-reader --ignore-not-found=true
         kubectl delete clusterrole ${GUIDE_NAME}-metrics-reader --ignore-not-found=true

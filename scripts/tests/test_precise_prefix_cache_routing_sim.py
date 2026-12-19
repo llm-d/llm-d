@@ -42,6 +42,7 @@ def test_guide_emit_sim_end_to_end() -> None:
         "verify.tests",
         "cleanup.modelserver",
         "cleanup.tokenizer",
+        "cleanup.rest",
     )
     assert "export ACCELERATOR_TYPE=sim" in out
     assert "export MODEL_SERVER=vllm" in out
@@ -51,6 +52,7 @@ def test_guide_emit_sim_end_to_end() -> None:
     assert "modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/tokenizer/" in out
     assert "modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/" in out
     assert "FAIL: simulator prefix cache recorded no hits" in out
+    assert "recipes/modelserver/components/monitoring" not in out
 
 
 def test_env_sh_accepts_sim_vllm() -> None:
@@ -91,7 +93,7 @@ def test_kustomize_render_sim_overlays(overlay_dir: Path) -> None:
     assert labels["llm-d.ai/guide"] == "precise-prefix-cache-routing"
     assert labels["llm-d.ai/accelerator-variant"] == "sim"
     spec = dep["spec"]["template"]["spec"]
-    assert spec["initContainers"][0]["name"] == "wait-tokenizer"
+    assert "initContainers" not in spec
     c = spec["containers"][0]
     assert c["image"].startswith("ghcr.io/llm-d/llm-d-inference-sim:")
     assert "--render-url=http://precise-prefix-cache-routing-tokenizer:8000" in c["args"]
@@ -99,6 +101,7 @@ def test_kustomize_render_sim_overlays(overlay_dir: Path) -> None:
     assert "--use-vllm-map-event-format=true" in c["args"]
     assert "--zmq-endpoint=tcp://*:5556" in c["args"]
     assert "--kv-events-replay-endpoint=tcp://*:5559" in c["args"]
+    assert not any(arg.startswith("--zmq-topic=") for arg in c["args"])
     ports = {p["name"]: p["containerPort"] for p in c["ports"]}
     assert ports["kv-events"] == 5556
     assert ports["kv-replay"] == 5559

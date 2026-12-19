@@ -142,7 +142,9 @@ deploy:
         run: export MONITORING_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/monitoring-gke.values.yaml"
 
   # Lightweight EPP and Envoy, plus Kind-sized predictor sidecars.
-  # skip_in: [ci] keeps README-parsing nightlies from harvesting the export.
+  # skip_in: [ci] keeps README-parsing nightlies from harvesting the export;
+  # guide.py emit --context ci also omits it, so a sim run under that context
+  # must pass the sim values files itself.
   accelerator_values:
     - when: {ACCELERATOR_TYPE: [sim]}
       skip_in: [ci]
@@ -294,6 +296,7 @@ cleanup:
     - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}
   rest:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
-    - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+    - when: {MONITORING: ["true"]}
+      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
     - skip_in: [ci]
       run: kubectl delete namespace ${NAMESPACE}

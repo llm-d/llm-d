@@ -4,25 +4,11 @@ metadata:
   name: decode
 spec:
   replicas: 2
-  # The simulator tokenizes its dataset through the render Service at startup
-  # and exits if that dial fails. The CPU image pull can outlast the default
-  # 10 minute progress deadline.
+  # The CPU tokenizer image pull can outlast the default 10 minute progress
+  # deadline. The simulator dials --render-url on the first request.
   progressDeadlineSeconds: 1800
   template:
     spec:
-      initContainers:
-        - name: wait-tokenizer
-          image: cfmanteiga/alpine-bash-curl-jq:latest
-          imagePullPolicy: IfNotPresent
-          command: ["bash", "-c"]
-          args:
-            - |
-              for i in $(seq 1 600); do
-                curl -sf http://precise-prefix-cache-routing-tokenizer:8000/health && exit 0
-                sleep 2
-              done
-              echo "tokenizer did not become ready" >&2
-              exit 1
       containers:
         - name: modelserver
           args:
@@ -32,6 +18,7 @@ spec:
             # Token IDs come from the guide tokenizer pool so block hashes match
             # the router's render. ZMQ ports match precise-prefix-cache-producer
             # (socket 5556, replay 5559) and the vLLM map event format.
+            # The default ZMQ topic is kv@<pod-ip>:<port>@<model>.
             - "--render-url=http://precise-prefix-cache-routing-tokenizer:8000"
             - "--latency-calculator=per-token"
             - "--prefill-overhead=18ms"
@@ -48,7 +35,6 @@ spec:
             - "--use-vllm-map-event-format=true"
             - "--zmq-endpoint=tcp://*:5556"
             - "--kv-events-replay-endpoint=tcp://*:5559"
-            - "--zmq-topic=kv@$(POD_IP):8000@Qwen/Qwen3-32B"
           env:
             - name: POD_NAME
               valueFrom:

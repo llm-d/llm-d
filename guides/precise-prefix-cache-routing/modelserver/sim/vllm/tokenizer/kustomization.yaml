@@ -1,14 +1,20 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Tokenizer pool for the simulator. The sim pods do not load weights; this
-# CPU `vllm launch render` process is what returns token IDs to the router and,
-# through --render-url, to the simulator's KV-cache block hashes.
+# Tokenizer pool of the simulator path: the same CPU `vllm launch render`
+# release the GPU tokenizer uses, so the pool returns the token IDs the router
+# and the simulator's KV-cache block hashes both expect.
 resources:
   - ../../../../tokenizer
 
 components:
-  - ../../../../../recipes/modelserver/components/images/cpu-vllm/release
+  # The GPU model server's image component: the pool follows that release.
+  - ../../../../../recipes/modelserver/components/images/gpu-vllm/release
+
+images:
+  # The CPU build of that release. Only the name changes; the tag stays.
+  - name: docker.io/vllm/vllm-openai
+    newName: docker.io/vllm/vllm-openai-cpu
 
 patches:
   - target:
@@ -29,6 +35,8 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: "--mm-processor-cache-gb=0"
+      # The rendering flags of the GPU vLLM overlay. A pool without the tool
+      # flags answers 400 to every request that carries tools.
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: "--enable-auto-tool-choice"

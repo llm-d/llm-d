@@ -50,6 +50,7 @@ def test_guide_emit_sim_end_to_end() -> None:
     assert "router/sim.values.yaml" in out
     assert "modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/" in out
     assert "FAIL: latency predictor recorded no TTFT samples" in out
+    assert "recipes/modelserver/components/monitoring" not in out
 
 
 def test_secrets_allowlist_covers_all_non_sim_accelerators() -> None:

@@ -295,6 +295,16 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[1] end -->
 
+**(Simulator only) Layer the lightweight simulator router values**, which size EPP and Envoy for Kind clusters and standard CI runners:
+
+<!-- guide:deploy.accelerator_values[2] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml"
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.accelerator_values[2] end -->
+
 **Deploy the router** in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in front of the router. The release name `${GUIDE_NAME}` is mandatory: the `InferencePool` selector matches a guide label that pairs with this release. To front the router with a Kubernetes Gateway instead, see Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
 
 <!-- guide:deploy.standalone start -->
@@ -646,6 +656,21 @@ Edit the overlay's example values before applying: the VF PCI addresses and IPAM
 Treat the vLLM path as a compatibility smoke test until a clean multi-hour soak and hardware-specific calibration have been completed.
 
 </details>
+<details data-when="ACCELERATOR_TYPE=sim">
+<summary><b>Simulator (CPU-only)</b></summary>
+
+<!-- guide:deploy.modelserver.sim[0] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.modelserver.sim[0] end -->
+
+The simulator overlay deploys plain Prefill and Decode Deployments (`llm-d-inference-sim`) with the routing sidecar in front of Decode. It needs no GPU, RDMA, LWS, or HuggingFace token. Set `ACCELERATOR_TYPE=sim` and `MODEL_SERVER=vllm`.
+
+</details>
 <!-- tabs:end -->
 
 ### 3. Enable Monitoring (optional)
@@ -858,6 +883,7 @@ On DisaggregatedSet paths, deleting the set cascades to its LeaderWorkerSets, th
 ```bash
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
+# only when MONITORING=true:
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd --ignore-not-found=true
 ```
 <!-- llm-d-cicd:skip start -->
