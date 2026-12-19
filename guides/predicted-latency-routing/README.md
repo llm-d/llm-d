@@ -61,6 +61,7 @@ This guide includes configurations for the following accelerator and model serve
 | Intel XPU | `xpu` | `Qwen/Qwen3-0.6B` | ✅ validated | 🟡 community | vLLM: Data Center GPU Max 1550+ · SGLang: Arc Pro B60 · 2 replicas × 1 XPU via DRA · fp16 |
 | Google TPU v6e | `tpu/v6` | `Qwen/Qwen3-32B` | 🟡 community | — | GKE only · 2 replicas × 8 chips (`2x4`, TP=8) · `INFRA_PROVIDER`: `base`, `gke` |
 | Google TPU v7 | `tpu/v7` | `Qwen/Qwen3.5-397B-A17B-FP8` | 🟡 community | — | GKE only · 2 replicas × 4 chips (`2x2x1`, DP=8 × TP=1, EP, 262k context) · `INFRA_PROVIDER`: `base`, `gke` |
+| Simulator (CPU-only) | `sim` | `Qwen/Qwen3-32B` | 🟡 community | — | `llm-d-inference-sim` · H100 TP=2 latency profile from optimized-baseline · 2 replicas × 100m CPU / 128 MiB · no GPU or HF token |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -110,7 +111,8 @@ export NAMESPACE=llm-d-predicted-latency
 export MONITORING=false # options: false, true
 export MONITORING_VALUES=
 export SLO_AWARE=false # options: false, true
-export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v6, tpu/v7
+export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v6, tpu/v7, sim
+export ACCELERATOR_VALUES=
 export MODEL_SERVER=vllm # options: vllm, sglang
 export INFRA_PROVIDER=base # options: base, gke
 export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); Intel XPU serves Qwen/Qwen3-0.6B and TPU v7 serves Qwen/Qwen3.5-397B-A17B-FP8
@@ -138,6 +140,10 @@ kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -
 **Create the `llm-d-hf-token` secret** in your target namespace with the key [`HF_TOKEN`](../../helpers/hf-token.md) matching a valid HuggingFace token to pull models:
 
 <!-- guide:prerequisites.secrets start -->
+<!-- variants:start -->
+<details open data-when="ACCELERATOR_TYPE=gpu,amd,xpu,tpu/v6,tpu/v7">
+<summary><b>NVIDIA GPU / AMD GPU / Intel XPU / Google TPU v6e / Google TPU v7</b></summary>
+
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl create secret generic llm-d-hf-token \
@@ -146,6 +152,9 @@ kubectl create secret generic llm-d-hf-token \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 <!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:prerequisites.secrets end -->
 
 ## Installation Instructions
@@ -218,6 +227,16 @@ export MONITORING_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/monitor
 </details>
 <!-- tabs:end -->
 
+**(Simulator only) Layer the lightweight simulator router values**, which size EPP, Envoy, and the latency predictor sidecars for Kind clusters and standard CI runners:
+
+<!-- guide:deploy.accelerator_values[0] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/sim.values.yaml -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/sim.values.yaml"
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.accelerator_values[0] end -->
+
 **Deploy the router** in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in front of the router and the latency predictor sidecars (one training server, one prediction server) next to it. To front the router with a Kubernetes Gateway instead, see Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
 
 <!-- guide:deploy.standalone start -->
@@ -227,6 +246,7 @@ helm install ${GUIDE_NAME} \
   -f ${ROUTER_BASE_VALUES} \
   ${MONITORING_VALUES} \
   -f ${ROUTER_VALUES} \
+  ${ACCELERATOR_VALUES:-} \
   -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
 <!-- guide:deploy.standalone end -->
@@ -412,6 +432,24 @@ kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${EPP_POD}:8000/proxy/me
   | awk '/^training_samples_count\{model="ttft"/ {ttft += $NF} /^training_samples_count\{model="tpot"/ {tpot += $NF} END {printf "training samples: ttft=%d tpot=%d\n", ttft, tpot}'
 kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${EPP_POD}:8001/proxy/status"; echo
 ```
+<!-- variants:start -->
+<details data-when="ACCELERATOR_TYPE=sim">
+<summary><b>Simulator (CPU-only)</b></summary>
+
+<!-- llm-d-cicd:skip start -->
+```bash
+# The print above does not fail a GPU run that has not trained yet.
+# The simulator path must actually record TTFT samples.
+EPP_POD=$(kubectl get pods -n ${NAMESPACE} -o name | grep "^pod/${GUIDE_NAME}-epp-" | head -1 | cut -d/ -f2)
+ttft=$(kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${EPP_POD}:8000/proxy/metrics" \
+  | awk '/^training_samples_count\{model="ttft"/ {s += $NF} END {print s + 0}')
+echo "simulator training samples: ttft=${ttft}"
+[ "${ttft}" -gt 0 ] || { echo "FAIL: latency predictor recorded no TTFT samples"; exit 1; }
+```
+<!-- llm-d-cicd:skip end -->
+
+</details>
+<!-- variants:end -->
 <!-- guide:verify.tests.predictor end -->
 
 What to expect: after 200 requests, `training_samples_count` reports roughly `175–190` samples rather than `200` because `LATENCY_TEST_TRAIN_RATIO=0.1` holds out about 10% of samples as a test set (each training bucket is also capped, so the count stops growing on long runs). The prediction server reports `"is_ready": true` from startup (see the placeholder-model note in [Observability & Troubleshooting](#observability--troubleshooting)); a `last_model_load` that advances after the traffic shows it loaded a model trained on these samples:
@@ -602,6 +640,7 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/
 ```bash
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
+# only when MONITORING=true:
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
 ```
 <!-- llm-d-cicd:skip start -->
