@@ -504,6 +504,8 @@ another vLLM topology on GKE, point its `resources` entry at `../../providers/gk
 `ALL2ALL_BACKEND=deepep_v2` on both roles: the NVSHMEM-based DeepEP backends fail on GKE COS nodes with the
 NVSHMEM version in the vLLM image
 ([known issue](../../../docs/infrastructure/providers/gke/README.md#nvshmem-reports-unable-to-create-ah-on-initialization-for-deepep)).
+It also drops the base's `NVSHMEM_REMOTE_TRANSPORT` and `NVSHMEM_IB_ENABLE_IBGDA`, which the wide-EP GKE
+overlay does not set either.
 
 The SGLang overlays all build on the GKE provider overlay (`modelserver/gpu/sglang/providers/gke`),
 the only one so far; other providers need their own `providers/<name>` overlay (RDMA device

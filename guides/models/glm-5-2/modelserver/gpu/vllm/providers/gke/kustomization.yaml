@@ -106,6 +106,12 @@ patches:
                           # DeepEP v2 runs over NCCL, as in the wide-EP GKE overlay.
                           - name: ALL2ALL_BACKEND
                             value: "deepep_v2"
+                          # The base's NVSHMEM IBGDA settings are for those
+                          # backends; the wide-EP GKE env does not set them.
+                          - name: NVSHMEM_REMOTE_TRANSPORT
+                            $patch: delete
+                          - name: NVSHMEM_IB_ENABLE_IBGDA
+                            $patch: delete
                           # Disable GKE's built-in NCCL tuner plugin
                           # (same env var as the disable-gke-nccl-tuner-patch
                           # component sets for Deployment/LWS).
