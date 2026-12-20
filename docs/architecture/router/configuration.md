@@ -485,10 +485,18 @@ dataLayer:
 
 #### Fields
 
+- `injectDefaults`: Whether the EPP injects the default metrics source and extractor. Defaults to `true`; see the note below.
 - `sources`: A list of data sources to be polled or monitored.
   - `pluginRef`: References a plugin instance defined in the global `plugins` section that implements the `DataSource` interface.
   - `extractors`: A list of extractors associated with this data source.
     - `pluginRef`: References a plugin instance defined in the global `plugins` section that implements the `Extractor` interface.
+- `discovery`: The discovery plugins. If omitted, the EPP uses Kubernetes-based endpoint discovery and disables peer discovery.
+  - `endpoints.pluginRef`: References a plugin that implements `EndpointDiscovery`. When set, the EPP bypasses the Kubernetes reconcilers and relies on the plugin to enumerate endpoints, so the EPP can run without a Kubernetes cluster.
+  - `peers.pluginRef`: References a plugin that implements `PeerDiscovery`, used to discover peer EPP replicas.
+- `crossReplica`: Publishes local per-endpoint state to other EPP replicas and reads theirs back. If omitted, no cross-replica syncer is used and plugins that read cross-replica state fall back to local data. Independent of `flowControl.crossReplica`.
+  - `syncerPluginRef`: References the plugin instance used as the cross-replica syncer.
+  - `syncInterval`: How often each replica publishes its local per-endpoint state, independent of the data layer polling interval. A default is used if omitted.
+  - `publishTimeout`: Bound on one endpoint publish, or on one batch chunk per contributor when the syncer supports batching. A default is used if omitted.
 
 > [!NOTE]
 > The `metrics-data-source` and `core-metrics-extractor` are injected **by default**, so standard metrics collection works without configuring `dataLayer` at all. Injection is additive: even when you supply your own `dataLayer`, the default metrics source is appended unless you set `injectDefaults: false` or `dataLayer.sources` already contains a `metrics-data-source` source.

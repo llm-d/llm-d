@@ -142,7 +142,7 @@ Bucket edges, in seconds, for the EPP's streaming latency histograms. A list tha
 | --- | --- |
 | `syncerPluginRef` | `string` <br/> Reference to the plugin instance used as the cross-replica syncer. |
 | `syncInterval` | `duration` <br/> Cadence at which each replica publishes its local per-endpoint state, independent of the datalayer polling interval. A default is used if omitted. |
-| `publishTimeout` | `duration` <br/> Bound on one endpoint publish, including all concurrent contributor writes. A default is used if omitted. |
+| `publishTimeout` | `duration` <br/> Bound on one endpoint publish, including all concurrent contributor writes, or on one batch chunk per contributor when the syncer supports batching. A default is used if omitted. |
 
 ## DataLayerSource
 
