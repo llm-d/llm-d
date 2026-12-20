@@ -21,6 +21,8 @@ schedulingProfiles:
 - ....
 dataLayer:
   ...
+metrics:
+  ...
 ```
 
 > [!IMPORTANT]
@@ -35,6 +37,7 @@ Use `apiVersion: llm-d.ai/v1` for new configurations. The router still accepts `
 - **Flow Control**: Manages pool defense and multi-tenancy by queuing requests at the gateway to enforce priority and fairness, while evaluating pool saturation to prevent overload (configured via the `flowControl` field, including its nested `saturationDetector`).
 - **Scheduling**: Defines the profiles and plugins used to select the optimal model server candidate for each request (via Filter -> Score -> Pick lifecycle).
 - **Data Layer**: Configures the backend sources and metrics collection used for smart scheduling decisions and observability.
+- **Metrics**: Configures the bucket edges of the EPP's own streaming latency histograms.
 
 ## Configuration Mental Model: Plugins and Wiring
 
@@ -500,6 +503,21 @@ dataLayer:
 
 > [!NOTE]
 > The `metrics-data-source` and `core-metrics-extractor` are injected **by default**, so standard metrics collection works without configuring `dataLayer` at all. Injection is additive: even when you supply your own `dataLayer`, the default metrics source is appended unless you set `injectDefaults: false` or `dataLayer.sources` already contains a `metrics-data-source` source.
+
+### `metrics`
+
+The `metrics` section configures the EPP's own metric collectors. They are built once at startup, so they are configured here rather than on a plugin. It sets the bucket edges, in seconds, of the two streaming latency histograms:
+
+```yaml
+metrics:
+  requestTPOTBuckets: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1]
+  requestITLBuckets: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1]
+```
+
+- `requestTPOTBuckets`: Bucket edges of `llm_d_epp_request_streaming_tpot_seconds`.
+- `requestITLBuckets`: Bucket edges of `llm_d_epp_request_streaming_itl_seconds`.
+
+A list that is omitted keeps the built-in edges. A list that is set must hold 1 to 64 edges that are finite, positive and strictly increasing; otherwise the EPP fails to load the configuration. Each edge adds one time series per label combination.
 
 ## High Availability
 
