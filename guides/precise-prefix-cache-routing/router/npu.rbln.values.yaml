@@ -68,11 +68,10 @@ router:
                 # tracing: true
                 podDiscoveryConfig:
                   socketPort: 5556
-                  # Replay buffered events on connect and after a sequence gap.
-                  # Every vLLM overlay binds this ZMQ ROUTER socket
-                  # (KV_EVENTS_REPLAY_ENDPOINT); the SGLang values drop it.
-                  # The NPU overlay's four ranks take 5556-5559 for events.
-                  replaySocketPort: 5560
+                  # No replaySocketPort: the router has no replay client, so the
+                  # pod's replay buffer on 5560 is not read. Without
+                  # snapshotSocketPort below, a restarted router indexes each
+                  # rank from live events only.
                   # Subscribe only to pool members that publish KV events, e.g.
                   # prefill pods in a P/D pool. Empty (default) matches every pod.
                   # podLabelSelector: "llm-d.ai/role=prefill"
