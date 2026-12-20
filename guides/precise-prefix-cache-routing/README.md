@@ -536,7 +536,7 @@ The router has no replay client: `podDiscoveryConfig.replaySocketPort` is deprec
 
 - On a router restart the index starts empty and each pod is indexed from live events only. Everything the pod cached before the router started, and every block later built on it, stays out of the index until the pod evicts it.
 - vLLM publishes `BlockStored` only when it computes and caches a new block; a prefix-cache hit publishes nothing. A shared system prompt cached before the restart therefore keeps every conversation that extends it out of the index.
-- A store whose parent block is missing from the index is dropped (the router logs `Failed to get request key for parent block` at debug level; `stores_skipped_total` does not count it).
+- A store whose parent block is missing from the index is dropped: the router logs `Failed to get request key for parent block` at debug level and `stores_skipped_total` stays unchanged. That holds when the engine block size matches `blockSizeTokens`, which the overlays here set; with a smaller engine block the same gap is counted instead, under `stores_skipped_total{reason="unresolved_sub_canonical_parent"}`.
 
 The model servers keep their caches throughout: recovery never requires restarting vLLM. With `snapshotSocketPort` set (see [Optional Configuration](#optional-configuration)), a late-starting router covers each pod's whole cache instead of starting empty.
 
