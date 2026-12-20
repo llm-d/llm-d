@@ -29,8 +29,8 @@ spec:
               value: "8000"
             - name: KV_EVENTS_ENDPOINT
               value: "tcp://*:5556"
-            # Replay buffer: the router asks for buffered events here on connect
-            # and after a sequence gap (podDiscoveryConfig.replaySocketPort).
+            # Replay buffer: kept for engines that publish one; the router no
+            # longer asks for a replay (see Index recovery in the README).
             - name: KV_EVENTS_REPLAY_ENDPOINT
               value: "tcp://*:5559"
             - name: DO_NOT_TRACK
