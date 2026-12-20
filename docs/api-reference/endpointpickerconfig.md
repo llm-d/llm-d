@@ -22,6 +22,7 @@
 | `dataLayer` | [DataLayerConfig](#datalayerconfig) <br/> Configures the DataLayer for metadata extraction and processing. |
 | `flowControl` | [FlowControlConfig](#flowcontrolconfig) <br/> Configures global and per-priority admission control. Most fields are respected only if the `flowControl` feature gate is enabled; `saturationDetector` is honored regardless. |
 | `requestHandler` | [RequestHandlerConfig](#requesthandlerconfig) <br/> Specifies the handling logic used by the EPP to process incoming requests. |
+| `metrics` | [MetricsConfig](#metricsconfig) <br/> Configures the EPP's own metric collectors. They are built once at startup, so they are configured here rather than on a plugin. |
 
 ## PluginSpec
 
@@ -97,6 +98,15 @@ Configures request handling behavior.
 | `httpAllowedPaths` | `[]string` <br/> Exact client HTTP paths to allow in addition to the supported API paths and the paths claimed by active parsers. |
 | `grpcAllowedMethods` | `[]string` <br/> Full gRPC method names a client may call in addition to the methods claimed by a parser and the health checks (`/grpc.health.v1.Health/Check`, `/grpc.health.v1.Health/Watch`, `/sglang.api.v1.SglangService/HealthCheck`, `/vllm.grpc.engine.VllmEngine/HealthCheck`), for example `/vllm.Control/GetModelInfo`. The EPP answers any other gRPC method with `PERMISSION_DENIED`, because a model server serves admin RPCs on its generation port. |
 | `dataProducers` | [][DataProducerConfig](#dataproducerconfig) <br/> Data producers that run during request handling, on the located endpoints before screeners, so screeners can consume their data. A producer not listed also runs there when a screener or a listed producer consumes its data. Every other producer runs after screeners. See [Data Producer Phases](../architecture/router/configuration.md#data-producer-phases). |
+
+## MetricsConfig
+
+Bucket edges, in seconds, for the EPP's streaming latency histograms. A list that is omitted keeps the built-in edges. A list that is set must hold 1 to 64 edges that are finite, positive and strictly increasing; the `+Inf` bucket is implicit. Otherwise the EPP fails to load the configuration. Each edge adds one time series per label combination.
+
+| Field | Description |
+| --- | --- |
+| `requestTPOTBuckets` | `[]float64` <br/> Bucket edges of `llm_d_epp_request_streaming_tpot_seconds`. |
+| `requestITLBuckets` | `[]float64` <br/> Bucket edges of `llm_d_epp_request_streaming_itl_seconds`. |
 
 ## DataLayerConfig
 
