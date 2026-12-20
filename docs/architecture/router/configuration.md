@@ -168,6 +168,8 @@ This section covers components that process requests and responses before they r
 
 > For full architectural details and a list of available parsers, admitters, and data producers, see the [Request Handling reference](request-handling.md).
 
+The `requestHandler` section configures the parsers and the data producers that run before screeners, described below. Its other fields control what the EPP changes on a request: priority propagation, fairness-ID composition, stream usage reporting, input-control header forwarding, router-owned body field sanitization and trusted-caller authentication, and the allowed HTTP paths and gRPC methods. See [RequestHandlerConfig](../../api-reference/endpointpickerconfig.md#requesthandlerconfig) for each field and its default.
+
 #### Parsers
 
 The `requestHandler.parsers` section configures how the EPP understands protocol messages (e.g., OpenAI or vLLM payloads). By default, when `requestHandler.parsers` is unspecified, the EPP configures three built-in parsers, `openai-parser`, `anthropic-parser`, and `vllmhttp-parser`, instantiated automatically without `plugins` entries. A request is handled by the first configured parser that claims its path (for example `/v1/chat/completions` by `openai-parser`, `/v1/messages` by `anthropic-parser`, `/inference/v1/generate` by `vllmhttp-parser`).
