@@ -89,6 +89,13 @@ Configures request handling behavior.
 | --- | --- |
 | `parsers` | [][ParserConfig](#parserconfig) <br/> List of parsing plugins used to process protocol messages. If unspecified, `openai-parser`, `anthropic-parser`, and `vllmhttp-parser` are configured by default. |
 | `propagatePriority` | `bool` <br/> Injects the resolved request priority into the outbound request body for backend-native priority scheduling. Defaults to `false`. |
+| `composeFairnessIDs` | `bool` <br/> Combines the fairness-ID header (the tenant) with the agent-identity attribute (the session) into one `<tenant>/<session>` flow key. `%` and `/` in the header are percent-encoded. Defaults to `false`: the fairness-ID header alone keys the flow. |
+| `requestStreamUsage` | `bool` <br/> Adds `stream_options.include_usage` to a streamed OpenAI chat completions or completions request that does not ask for usage, so the model server reports the token usage that the EPP's token metrics and usage-reading plugins depend on. The EPP removes the added usage-only frame before the response reaches the client. Defaults to `false`. |
+| `forwardInputControlHeaders` | `bool` <br/> Forwards the client's input-control headers (objective, fairness ID, TTL, and so on) to the chosen endpoint instead of stripping them. Set it only on a multi-cluster hub, whose endpoints are cluster EPPs that apply those headers. Defaults to `false`. |
+| `bodyFieldsSanitizationPolicy` | `string` <br/> How the EPP handles caller-supplied router-owned body fields (`prompt_token_ids`, `prompt_render_fingerprint`, `render_fingerprint`, `kv_transfer_params`, `ec_transfer_params`, `input_ids`, `bootstrap_host`, `bootstrap_port`, `bootstrap_room`). One of: <br/> `strip` (default): removes those fields on external text routes, and removes `kv_transfer_params`, `ec_transfer_params`, `bootstrap_host`, `bootstrap_port` and `bootstrap_room` on non-render routes. <br/> `reject`: rejects external text-route requests carrying any of those fields with 400 Bad Request, and strips transfer fields on other non-render routes. <br/> `trustCaller`: preserves caller-supplied fields. Use it only when a trusted ingress component such as the Coordinator sanitizes external client requests in front of the EPP. |
+| `trustedCallerAuth` | [TrustedCallerAuthConfig](#trustedcallerauthconfig) <br/> Shared-secret HMAC verification for trusted internal callers such as the Coordinator. A request carrying router-owned body fields and a valid `x-llm-d-trusted-caller-auth` signature keeps those fields, while requests from other callers are still sanitized. Cannot be combined with `bodyFieldsSanitizationPolicy: trustCaller`. |
+| `httpAllowedPaths` | `[]string` <br/> Exact client HTTP paths to allow in addition to the supported API paths and the paths claimed by active parsers. |
+| `grpcAllowedMethods` | `[]string` <br/> Full gRPC method names a client may call in addition to the methods claimed by a parser and the health checks (`/grpc.health.v1.Health/Check`, `/grpc.health.v1.Health/Watch`, `/sglang.api.v1.SglangService/HealthCheck`, `/vllm.grpc.engine.VllmEngine/HealthCheck`), for example `/vllm.Control/GetModelInfo`. The EPP answers any other gRPC method with `PERMISSION_DENIED`, because a model server serves admin RPCs on its generation port. |
 | `dataProducers` | [][DataProducerConfig](#dataproducerconfig) <br/> Data producers that run during request handling, on the located endpoints before screeners, so screeners can consume their data. A producer not listed also runs there when a screener or a listed producer consumes its data. Every other producer runs after screeners. See [Data Producer Phases](../architecture/router/configuration.md#data-producer-phases). |
 
 ## DataLayerConfig
@@ -157,3 +164,13 @@ Configures request handling behavior.
 | Field | Description |
 | --- | --- |
 | `pluginRef` | `string` <br/> **Required** <br/> Reference to a plugin instance that implements `DataProducer`. Each producer may be listed once. |
+
+## TrustedCallerAuthConfig
+
+Configures HMAC-SHA256 caller authentication, so the EPP can preserve router-owned body fields from a trusted caller such as the Coordinator while still sanitizing requests from other callers. Set exactly one of `secretEnv` and `secretFile`. The secret may hold several newline-separated keys, each at least 32 bytes, to support key rotation.
+
+| Field | Description |
+| --- | --- |
+| `secretEnv` | `string` <br/> Name of the environment variable that holds the shared HMAC secret. Mutually exclusive with `secretFile`. |
+| `secretFile` | `string` <br/> Path to a file that holds the shared HMAC secret, such as a mounted Kubernetes Secret. Mutually exclusive with `secretEnv`. |
+| `maxClockSkew` | `duration` <br/> Largest allowed difference between the signing caller's timestamp and the EPP's clock. Defaults to `60s`. Must be at least `1s`. |
