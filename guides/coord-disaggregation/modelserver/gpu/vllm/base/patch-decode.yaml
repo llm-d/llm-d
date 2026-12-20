@@ -21,7 +21,7 @@ spec:
                     - "--max-model-len=32000"
                     - "--enable-scale-out"
                     - "--kv-transfer-config"
-                    - '{"kv_connector":"NixlConnector", "kv_role":"kv_both"}'
+                    - '{"kv_connector":"NixlConnector", "kv_role":"kv_both", "kv_load_failure_policy":"recompute"}'
                     - "--no-disable-hybrid-kv-cache-manager"
                     - "--shutdown-timeout=45"
                   env:

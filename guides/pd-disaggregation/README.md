@@ -70,6 +70,8 @@ P/D disaggregation requires a KV transfer connector to move KV cache blocks from
 
 NIXL works over TCP, but RDMA networking (InfiniBand, RoCE, EFA) is **highly recommended** for production.
 
+The NVIDIA GPU (except AWS EFA), AMD GPU, and Intel XPU vLLM NIXL profiles set [`kv_load_failure_policy`](../../docs/operations/disaggregation/vllm.md#prefill-instance-failure) to `recompute` on decode workers.
+
 ### vLLM vs SGLang
 
 Both engines run on NVIDIA GPU with the same router configuration and move KV cache over NIXL, but they disaggregate differently:

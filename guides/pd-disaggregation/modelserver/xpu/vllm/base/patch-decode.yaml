@@ -23,7 +23,7 @@ spec:
                     - "--tensor-parallel-size=1"
                     - "--block-size=64"
                     - "--kv-transfer-config"
-                    - '{"kv_connector":"NixlConnector", "kv_role":"kv_consumer", "kv_buffer_device":"cpu"}'
+                    - '{"kv_connector":"NixlConnector", "kv_role":"kv_consumer", "kv_load_failure_policy":"recompute", "kv_buffer_device":"cpu"}'
                     - "--max-model-len=32000"
                     - "--port=8200"
                     - "--shutdown-timeout=45"

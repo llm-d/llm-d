@@ -160,6 +160,7 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 | Tensor Parallelism | 2                                                                                 |
 | GPUs per replica   | 2                                                                                 |
 | Total GPUs         | 20                                                                                |
+| KV load failure    | `kv_load_failure_policy` set to `recompute` on decode workers                     |
 
 ### Supported Hardware Backends
 
@@ -172,10 +173,9 @@ They measure the Coordinator's worst case, not its shipped configuration. See
 > [vllm-project/vllm#47941](https://github.com/vllm-project/vllm/pull/47941)) and the
 > `--enable-scale-out` flag
 > ([vllm-project/vllm#55176](https://github.com/vllm-project/vllm/pull/55176)) require
-> vLLM `v0.30.0` or later, so the model server manifests use the upstream vLLM `v0.30.0`
-> image (`docker.io/vllm/vllm-openai:v0.30.0`), the same one the E/PD and E/P/D profiles
-> of the [Encode Disaggregation guide](../multimodal-serving/e-disaggregation/README.md)
-> use. The encode and prefill model servers set `VLLM_USE_V2_MODEL_RUNNER=1`,
+> vLLM `v0.30.0` or later. The model servers use the
+> [shared NVIDIA GPU release](../recipes/modelserver/components/images/gpu-vllm/release/kustomization.yaml).
+> The encode and prefill model servers set `VLLM_USE_V2_MODEL_RUNNER=1`,
 > which the
 > [CPU EC connector](https://docs.vllm.ai/en/v0.30.0/features/ec_cpu_connector/)
 > requires, and use its P2P NIXL mode (`ec_enable_nixl`, `ec_cpu_bytes`).

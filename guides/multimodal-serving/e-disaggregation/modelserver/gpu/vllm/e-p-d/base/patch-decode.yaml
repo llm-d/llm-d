@@ -28,7 +28,7 @@ spec:
                     - "--mm-processor-cache-gb"
                     - "20"
                     - "--kv-transfer-config"
-                    - '{"kv_connector":"NixlConnector", "kv_role":"kv_both", "kv_connector_extra_config": {"kv_lease_duration": 300}}'
+                    - '{"kv_connector":"NixlConnector", "kv_role":"kv_both", "kv_load_failure_policy":"recompute", "kv_connector_extra_config": {"kv_lease_duration": 300}}'
                     - "--no-disable-hybrid-kv-cache-manager"
                     - "--port=8200"
                     - "--shutdown-timeout=45"
