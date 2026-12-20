@@ -312,14 +312,15 @@ Kubernetes Gateway. Deploy one first if your cluster doesn't already have one:
    `ec_transfer_params` only on a signed call (see
    [Caller fields](https://github.com/llm-d/llm-d-router/blob/main/docs/coordinator_architecture.md#caller-fields)).
    Without a valid signature the EPP removes the fields, each role computes the request
-   locally, and the response is still `200`. The EPP and the Coordinator read the key
-   once at startup, so restart both after a change of the Secret.
+   locally, and the response is still `200`. The command keeps an existing Secret, so
+   a second run does not change the key. The EPP and the Coordinator read the key once
+   at startup, so restart both after a change of the Secret.
 
 ```bash
-kubectl create secret generic llm-d-coordinator-caller-auth \
+kubectl get secret llm-d-coordinator-caller-auth --namespace "${NAMESPACE}" >/dev/null 2>&1 \
+  || kubectl create secret generic llm-d-coordinator-caller-auth \
     --from-literal="secret=$(openssl rand -hex 32)" \
-    --namespace "${NAMESPACE}" \
-    --dry-run=client -o yaml | kubectl apply -f -
+    --namespace "${NAMESPACE}"
 ```
 
 #### Single EPP (default)

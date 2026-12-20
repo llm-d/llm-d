@@ -37,9 +37,8 @@ data:
       # queued phase call is not cut off before the user request budget expires.
       timeout: 300s
       # Signs each phase call with the key from the llm-d-coordinator-caller-auth
-      # Secret (mounted in deployment.yaml). The EPP keeps kv_transfer_params and
-      # ec_transfer_params only on a signed call; see requestHandler in
-      # ../../router/coord-disaggregation.values.yaml.
+      # Secret (mounted in deployment.yaml). For the effect of the signature on
+      # the EPP, see "Create the caller-auth Secret" in ../../README.md.
       auth_secret_file: /etc/llm-d/caller-auth/secret
 
     # The pipeline is a plain list of steps: add, remove, or reorder them here to

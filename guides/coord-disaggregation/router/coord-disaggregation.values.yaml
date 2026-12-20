@@ -186,18 +186,11 @@ router:
             nonCachedTokens: 8192
             prefixMatchInfoProducerName: decode-prefix-producer
         - type: max-score-picker
-        # The Coordinator writes kv_transfer_params and ec_transfer_params on its
-        # prefill and decode calls. Under strip (the default), the EPP removes these
-        # router-owned body fields from a request, which leaves prefill without the
-        # encoder output and decode without the KV cache: each role then computes
-        # the request locally and the response is still HTTP 200.
-        # trustedCallerAuth keeps the fields only on a call that the Coordinator
-        # signed with the shared key (gateway.auth_secret_file in
-        # coordinator/base/configmap.yaml). A client that forges
-        # x-llm-d-epp-profile (see the SECURITY NOTE in
-        # router/httproute/base/httproute.yaml) has no key, so the EPP removes its
-        # transfer fields. caller-auth.values.yaml mounts the Secret that holds
-        # the key.
+        # trustedCallerAuth verifies the signature that the Coordinator adds with
+        # the shared key (gateway.auth_secret_file in
+        # coordinator/base/configmap.yaml). caller-auth.values.yaml mounts the
+        # Secret that holds the key. For the effect of a signed and an unsigned
+        # call, see "Create the caller-auth Secret" in ../README.md.
         requestHandler:
           bodyFieldsSanitizationPolicy: strip
           trustedCallerAuth:

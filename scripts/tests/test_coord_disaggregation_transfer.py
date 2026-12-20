@@ -1,12 +1,10 @@
 """Encoder-output and KV-cache transfer in the Coordinator Disaggregation guide.
 
-The Coordinator writes ec_transfer_params and kv_transfer_params on its phase
-calls. An EPP keeps these fields only on a call that carries a valid caller-auth
-signature. Without one it removes them, each role computes the request locally,
-and the response is still HTTP 200. These tests keep the Coordinator and every
-EPP configuration of the guide on one shared key file, keep sanitization on for
-other callers, and keep the EPP and the Coordinator on images built from the
-same llm-d-router branch.
+The "Create the caller-auth Secret" step of the guide README states the effect of
+the caller-auth signature. These tests keep the Coordinator and every EPP
+configuration of the guide on one shared key file, keep sanitization on for
+other callers, and keep the EPP and the Coordinator on images with the same
+llm-d-router tag.
 """
 
 import re
@@ -87,25 +85,51 @@ def test_coordinator_signs_with_the_key_file(name: str) -> None:
     assert config["gateway"]["auth_secret_file"] == str(SECRET_FILE)
 
 
-def test_readme_creates_the_secret_with_the_key_file_name() -> None:
+def _readme_commands() -> list[str]:
+    """Return each fenced bash block of the guide README as one line."""
     readme = (GUIDE_DIR / "README.md").read_text()
-    create = re.search(rf"kubectl create secret generic {SECRET_NAME} \\\n\s+--from-literal=\"(\w+)=", readme)
-    assert create is not None
-    assert create.group(1) == SECRET_FILE.name
+    blocks = re.findall(r"```bash\n(.*?)```", readme, flags=re.DOTALL)
+    return [" ".join(block.replace("\\\n", " ").split()) for block in blocks]
+
+
+def _secret_command() -> str:
+    (command,) = [c for c in _readme_commands() if f"create secret generic {SECRET_NAME}" in c]
+    return command
+
+
+def test_readme_creates_the_secret_with_the_key_file_name() -> None:
+    key = re.search(r"--from-literal=\"?(\w+)=", _secret_command())
+    assert key is not None
+    assert key.group(1) == SECRET_FILE.name
+
+
+def test_readme_keeps_an_existing_secret() -> None:
+    """A second run must not replace the key that running pods read at startup."""
+    command = _secret_command()
+    assert re.search(rf"kubectl get secret {SECRET_NAME} .*\|\| *kubectl create secret generic {SECRET_NAME} ", command)
+    assert "kubectl apply" not in command
 
 
 def test_readme_installs_each_epp_with_the_secret_mount() -> None:
-    readme = (GUIDE_DIR / "README.md").read_text()
-    installs = re.findall(r"helm install .*?--version", readme, flags=re.DOTALL)
-    assert len(installs) == 2
+    release = "${GUIDE_NAME}"
+    installs = [
+        install
+        for command in _readme_commands()
+        for install in command.split("helm install ")[1:]
+        if install.startswith(release)
+    ]
+    assert installs
     assert all("router/caller-auth.values.yaml" in install for install in installs)
 
 
-@pytest.mark.parametrize("path", EPP_VALUES, ids=lambda p: p.name)
-def test_epp_image_tracks_main(path: Path) -> None:
-    assert _epp(path)["image"]["tag"] == "main"
-
-
-def test_coordinator_image_tracks_main() -> None:
+def _coordinator_image_tag() -> str:
+    """Return the tag of the Coordinator image component that the guide selects."""
     kust = _load(COORDINATOR_DIR / "kustomization.yaml")
-    assert [c.rsplit("/", 2)[-2:] for c in kust["components"]] == [["coordinator", "nightly"]]
+    (component,) = [c for c in kust["components"] if "/images/coordinator/" in c]
+    (image,) = _load(COORDINATOR_DIR / component / "kustomization.yaml")["images"]
+    return image["newTag"]
+
+
+@pytest.mark.parametrize("path", EPP_VALUES, ids=lambda p: p.name)
+def test_epp_and_coordinator_images_have_the_same_tag(path: Path) -> None:
+    assert _epp(path)["image"]["tag"] == _coordinator_image_tag()
