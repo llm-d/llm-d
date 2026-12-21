@@ -65,8 +65,6 @@ spec:
                 value: lo
               - name: GLOO_SOCKET_IFNAME
                 value: lo
-              - name: SGLANG_PORT
-                value: '8000'
               - name: ASCEND_MF_STORE_PORT
                 value: '22222'
               - name: POD_IP

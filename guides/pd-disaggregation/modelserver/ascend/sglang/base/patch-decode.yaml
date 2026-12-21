@@ -65,8 +65,6 @@ spec:
                 value: lo
               - name: GLOO_SOCKET_IFNAME
                 value: lo
-              - name: SGLANG_PORT
-                value: '8200'
               - name: ASCEND_MF_STORE_HOST
                 value: REPLACE_STORE_SERVICE
               - name: ASCEND_MF_STORE_PORT
