@@ -108,7 +108,7 @@ support:
         - {name: base, label: "Kubernetes (base)"}
         - {name: rdma-sriov, label: "RDMA (SR-IOV)", engines: [vllm]}
       engines: {vllm: community, sglang: community}
-    ascend:
+    "ascend/910b3":
       label: Huawei Ascend
       notes: "910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric"
       model: Qwen3-32B
@@ -137,7 +137,7 @@ env:
     # Extra router values for accelerators that need them (set by deploy.accelerator_values).
     ACCELERATOR_VALUES: {default: ""}
 
-    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, ascend, npu]}
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, "ascend/910b3", npu]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang]}
     # The overlay is modelserver/<ACCELERATOR_TYPE>/<MODEL_SERVER>/<INFRA_PROVIDER>/.
     # The leaf selects the platform and, where an accelerator offers multiple
@@ -167,7 +167,7 @@ prerequisites:
   # controller from the GKE cluster preparation). skip_in ci:
   # the nightly clusters already run LWS, and a second release would collide.
   lws:
-    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", iluvatar, metax, hygon, biren, mthreads, ascend, npu]}
+    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", iluvatar, metax, hygon, biren, mthreads, "ascend/910b3", npu]}
       skip_in: [ci]
       run: |
         # helm upgrade never updates CRDs, so apply the chart's CRDs first (see LWS
@@ -230,15 +230,15 @@ deploy:
     - when: {ACCELERATOR_TYPE: ["tpu/v7"], MODEL_SERVER: [vllm]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.values.yaml"
-    - when: {ACCELERATOR_TYPE: [ascend]}
+    - when: {ACCELERATOR_TYPE: ["ascend/910b3"]}
       skip_in: [ci]
       run: |
         export ACCELERATOR_VALUES="--set router.inferencePool.failureMode=FailClose --set router.proxy.failOpen=false"
         export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set-string router.modelServers.matchLabels.llm-d\.ai/deployment=ascend-${MODEL_SERVER}-pd --set-string router.modelServers.matchLabels.leaderworkerset\.sigs\.k8s\.io/worker-index=0"
-    - when: {ACCELERATOR_TYPE: [ascend], MODEL_SERVER: [vllm]}
+    - when: {ACCELERATOR_TYPE: ["ascend/910b3"], MODEL_SERVER: [vllm]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
-    - when: {ACCELERATOR_TYPE: [ascend], MODEL_SERVER: [sglang]}
+    - when: {ACCELERATOR_TYPE: ["ascend/910b3"], MODEL_SERVER: [sglang]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.type=sglang"
 
@@ -310,7 +310,7 @@ deploy:
           kubectl apply -n ${NAMESPACE} \
             -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
     ascend:
-      - when: {ACCELERATOR_TYPE: [ascend]}
+      - when: {ACCELERATOR_TYPE: ["ascend/910b3"]}
         skip_in: [ci]
         run: |
           kubectl apply -n ${NAMESPACE} \
