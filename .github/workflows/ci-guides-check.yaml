@@ -74,7 +74,7 @@ jobs:
           cache-dependency-path: .github/workflows/ci-guides-check.yaml
 
       - name: Install dependencies
-        run: python -m pip install --quiet 'pyyaml==6.*' 'packaging>=24.2' pytest
+        run: python -m pip install --quiet 'pyyaml==6.*' 'packaging>=24.2' pytest 'aiohttp>=3.10.0,<4' 'pytest-asyncio>=0.24.0,<1'
 
       - name: Check rendered READMEs are current
         run: python scripts/guide.py render guides/*/ guides/models/*/ guides/fast-model-actuation/fast-model-actuation-keda/ guides/batch-serving/asynchronous-processing/multitenant/ --check
@@ -84,4 +84,4 @@ jobs:
         run: python scripts/guide.py check-manifest docs/well-lit-paths/guides.yaml
 
       - name: Run Python tests
-        run: python -m pytest scripts/tests/ .github/scripts/nightly-e2e-verification/ docs/operations/validation/smoke-test/tests/ .github/scripts/e2e/async-multitenant/ -v
+        run: python -m pytest scripts/tests/ .github/scripts/nightly-e2e-verification/ docs/operations/validation/smoke-test/tests/ .github/scripts/e2e/async-multitenant/ guides/agent-substrate/always-on-agents/gateway/test_server.py -v

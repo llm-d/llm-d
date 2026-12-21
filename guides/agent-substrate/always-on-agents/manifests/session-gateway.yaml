@@ -96,11 +96,14 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: session-gateway
           image: ${SESSION_GATEWAY_IMAGE}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           ports:
@@ -108,6 +111,12 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
+            - name: HOME
+              value: "/tmp"
+            - name: TMPDIR
+              value: "/tmp"
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
             - name: PORT
               value: "8080"
             - name: DB_PATH
@@ -183,6 +192,8 @@ spec:
             - name: egress-policy
               mountPath: /etc/session-gateway
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: router-client
           projected:
@@ -219,6 +230,9 @@ spec:
         - name: egress-policy
           configMap:
             name: interactive-egress-policy
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
 ---
 apiVersion: v1
 kind: Service
@@ -236,3 +250,25 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: session-gateway
+  labels:
+    app: session-gateway
+    llm-d.ai/guide: agent-substrate
+spec:
+  podSelector:
+    matchLabels:
+      app: session-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              session-gateway-client: "true"
+      ports:
+        - protocol: TCP
+          port: 8080

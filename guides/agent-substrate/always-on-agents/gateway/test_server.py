@@ -9,6 +9,7 @@ import os
 import pathlib
 import ssl
 import subprocess
+import sys
 import tempfile
 import unittest
 from typing import Any
@@ -16,6 +17,10 @@ from unittest import mock
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+
+_GATEWAY_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _GATEWAY_DIR not in sys.path:
+    sys.path.insert(0, _GATEWAY_DIR)
 
 import server as gw
 
@@ -250,6 +255,21 @@ vllm:kv_offload_read_bytes_total 1000
             snap.kv_offload_total_bytes,
             1073741824.0 + 2147483648.0 + 536870912.0 + 1000.0,
         )
+
+    def test_vllm_metrics_unlabeled_direction_tokens(self) -> None:
+        # "load" in "vllm:kv_offload_*" must not shadow gpu_to_cpu/write/store counters.
+        raw = """
+vllm:kv_offload_gpu_to_cpu_bytes_total 100
+vllm:kv_offload_write_bytes_total 200
+vllm:kv_offload_store_bytes_total 300
+vllm:kv_offload_cpu_to_gpu_bytes_total 40
+vllm:kv_offload_read_bytes_total 50
+vllm:kv_offload_load_bytes_total 60
+"""
+        snap = gw.parse_vllm_prometheus_metrics(raw)
+        self.assertAlmostEqual(snap.kv_offload_gpu_to_cpu_bytes, 600.0)
+        self.assertAlmostEqual(snap.kv_offload_cpu_to_gpu_bytes, 150.0)
+        self.assertAlmostEqual(snap.kv_offload_total_bytes, 750.0)
 
     def test_vllm_metrics_zero_queries_has_none_hit_rate(self) -> None:
         snap = gw.parse_vllm_prometheus_metrics(
@@ -555,7 +575,7 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.gateway: gw.SessionGateway = self.app[gw.GATEWAY_KEY]
         self.server = TestServer(self.app, host="127.0.0.1")
-        self.client = TestClient(self.server)
+        self.client = TestClient(self.server, headers={"X-Gateway-Request": "1"})
         await self.client.start_server()
 
     async def asyncTearDown(self) -> None:
@@ -592,6 +612,32 @@ class SessionGatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("onclick=", html)
         self.assertIn("Shallow-clone https://github.com/llm-d/llm-d-router", html)
         self.assertIn("Without re-cloning, read /workspace/llm-d-router/pkg/epp/datalayer/endpoint_scope_bench_test.go", html)
+        self.assertIn("/static/styles.css", html)
+        self.assertIn("/static/js/app.js", html)
+
+        # Static modular assets must be served with security headers and zero innerHTML/em-dash.
+        for asset_path in (
+            "/static/styles.css",
+            "/static/js/state.js",
+            "/static/js/dashboard.js",
+            "/static/js/chat.js",
+            "/static/js/app.js",
+        ):
+            asset = await self.client.get(asset_path)
+            self.assertEqual(asset.status, 200, asset_path)
+            self.assertEqual(asset.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(asset.headers.get("X-Frame-Options"), "DENY")
+            body_text = await asset.text()
+            self.assertNotIn("innerHTML", body_text)
+            self.assertNotIn("\u2014", body_text)
+
+        app_js = await (await self.client.get("/static/js/app.js")).text()
+        self.assertIn("pollInFlight", app_js)
+        self.assertIn("document.hidden", app_js)
+        self.assertIn('state.activeView === "dashboard"', app_js)
+        chat_js = await (await self.client.get("/static/js/chat.js")).text()
+        self.assertIn("MAX_TOOL_EVENTS", chat_js)
+        self.assertIn("X-Gateway-Request", chat_js)
 
     async def test_zero_wake_history_read(self) -> None:
         # 1. Create session (actor starts SUSPENDED; egress policy applied).
@@ -2376,6 +2422,573 @@ class RouterTLSProviderTests(unittest.TestCase):
             ctx4 = provider.get_ssl_param("https://atenet-router.ate-system.svc:443")
             self.assertIsInstance(ctx4, ssl.SSLContext)
             self.assertIsNot(ctx3, ctx4)
+
+
+class ReviewFixRegressionTests(unittest.IsolatedAsyncioTestCase):
+    """Targeted tests for CSRF, in-cluster vLLM scraping, caching, rollbacks, and SSE edge cases."""
+
+    async def asyncSetUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = pathlib.Path(self._tmpdir.name)
+        self.db_path = str(self.tmp_path / "sessions.db")
+        self.egress_policy_path = self.tmp_path / "egress-policy.yaml"
+        self.egress_policy_path.write_text("rules: []\n", encoding="utf-8")
+        self.clock = FakeClock()
+        self.controller = FakeSubstrateController()
+        self.router = MockRouterServer(self.controller)
+        self.router_url = await self.router.start()
+        self.config = gw.GatewayConfig(
+            port=8080,
+            host="127.0.0.1",
+            db_path=self.db_path,
+            atenet_addr=self.router_url,
+            atespace="agent-hermes-interactive",
+            actor_template="hermes-interactive",
+            egress_policy_path=str(self.egress_policy_path),
+            hermes_api_key="test-key-0123456789",
+            model_name="Qwen/Qwen3-32B",
+            inference_objective="premium-traffic",
+            idle_timeout_seconds=60.0,
+            idle_poll_interval_seconds=5.0,
+            router_timeout_seconds=10.0,
+        )
+        self.app = gw.create_app(
+            self.config,
+            controller=self.controller,
+            clock=self.clock,
+            start_background_tasks=False,
+        )
+        self.gateway: gw.SessionGateway = self.app[gw.GATEWAY_KEY]
+        self.server = TestServer(self.app, host="127.0.0.1")
+        self.client = TestClient(self.server, headers={"X-Gateway-Request": "1"})
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        await self.router.close()
+        self._tmpdir.cleanup()
+
+    async def test_csrf_middleware_blocks_cross_origin_and_missing_header(self) -> None:
+        raw_client = TestClient(self.server)
+        await raw_client.start_server()
+        try:
+            # Missing X-Gateway-Request on mutating routes returns 403.
+            r_no_hdr = await raw_client.post("/api/sessions", json={})
+            self.assertEqual(r_no_hdr.status, 403)
+
+            # Wrong X-Gateway-Request value returns 403.
+            r_bad_hdr = await raw_client.post(
+                "/api/sessions",
+                json={},
+                headers={"X-Gateway-Request": "0"},
+            )
+            self.assertEqual(r_bad_hdr.status, 403)
+
+            # Cross-site Sec-Fetch-Site rejected even with custom header.
+            r_cross_site = await raw_client.post(
+                "/api/sessions",
+                json={},
+                headers={
+                    "X-Gateway-Request": "1",
+                    "Sec-Fetch-Site": "cross-site",
+                },
+            )
+            self.assertEqual(r_cross_site.status, 403)
+
+            # Null or mismatched Origin rejected.
+            r_null_orig = await raw_client.post(
+                "/api/sessions",
+                json={},
+                headers={"X-Gateway-Request": "1", "Origin": "null"},
+            )
+            self.assertEqual(r_null_orig.status, 403)
+
+            r_evil_orig = await raw_client.post(
+                "/api/sessions",
+                json={},
+                headers={"X-Gateway-Request": "1", "Origin": "https://evil.example"},
+            )
+            self.assertEqual(r_evil_orig.status, 403)
+
+            # text/plain body rejected with 415.
+            r_text = await raw_client.post(
+                "/api/sessions",
+                data='{"title":"csrf"}',
+                headers={"X-Gateway-Request": "1", "Content-Type": "text/plain"},
+            )
+            self.assertEqual(r_text.status, 415)
+
+            # Same-origin Origin + Sec-Fetch-Site: same-origin + X-Gateway-Request: 1 succeeds.
+            origin = f"http://127.0.0.1:{self.server.port}"
+            r_ok = await raw_client.post(
+                "/api/sessions",
+                json={"title": "CSRF Safe"},
+                headers={
+                    "X-Gateway-Request": "1",
+                    "Origin": origin,
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            self.assertEqual(r_ok.status, 201)
+            sid = (await r_ok.json())["id"]
+
+            # DELETE without X-Gateway-Request is also blocked.
+            r_del_block = await raw_client.delete(f"/api/sessions/{sid}")
+            self.assertEqual(r_del_block.status, 403)
+        finally:
+            await raw_client.close()
+
+    async def test_kubectl_ate_run_kills_and_reaps_proc_on_cancel(self) -> None:
+        ctrl = gw.KubectlAteController(self.config)
+        killed = False
+        waited = False
+        entered = asyncio.Event()
+
+        class _HangingProc:
+            returncode: int | None = None
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                entered.set()
+                await asyncio.sleep(60.0)
+                return (b"", b"")
+
+            def kill(self) -> None:
+                nonlocal killed
+                killed = True
+                self.returncode = -9
+
+            async def wait(self) -> int:
+                nonlocal waited
+                waited = True
+                return -9
+
+        with mock.patch.object(asyncio, "create_subprocess_exec", return_value=_HangingProc()):
+            task = asyncio.create_task(ctrl.list_actors())
+            await entered.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertTrue(killed)
+        self.assertTrue(waited)
+
+    async def test_wake_poller_only_starts_when_was_suspended(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        self.gateway.wake_poll_interval_seconds = 0.01
+        self.router.sse_chunks = [
+            b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+        self.router.response_delay_seconds = 0.05
+
+        get_actor_calls: list[str] = []
+        orig_get_actor = self.controller.get_actor
+
+        async def _spy_get_actor(name: str) -> gw.ActorInfo | None:
+            get_actor_calls.append(name)
+            return await orig_get_actor(name)
+
+        self.controller.get_actor = _spy_get_actor  # type: ignore[method-assign]
+
+        # Turn 1: actor is SUSPENDED -> wake poller runs.
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Wake turn", "stream": True},
+        ) as resp1:
+            self.assertEqual(resp1.status, 200)
+            await resp1.read()
+        self.assertGreaterEqual(len(get_actor_calls), 1)
+
+        # Turn 2: actor is RUNNING -> wake poller must NOT start.
+        get_actor_calls.clear()
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "Running turn", "stream": True},
+        ) as resp2:
+            self.assertEqual(resp2.status, 200)
+            await resp2.read()
+        self.assertEqual(get_actor_calls, [])
+        self.assertEqual(self.gateway.get_cached_actor_info(actor).state, gw.ACTOR_STATE_RUNNING)
+
+    async def test_refresh_actor_states_mutation_timestamp_and_ttl_coalescing(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+        self.controller.mark_running(actor)
+        self.gateway.set_cached_actor_state(actor, gw.ACTOR_STATE_RUNNING)
+
+        # Start slow list_actors() returning stale RUNNING, then suspend during poll.
+        poll_started = asyncio.Event()
+        release_poll = asyncio.Event()
+        list_calls = 0
+
+        async def _slow_list_actors() -> dict[str, gw.ActorInfo]:
+            nonlocal list_calls
+            list_calls += 1
+            poll_started.set()
+            await release_poll.wait()
+            return {
+                actor: gw.ActorInfo(
+                    name=actor, state=gw.ACTOR_STATE_RUNNING, worker_pod="w-0"
+                )
+            }
+
+        self.controller.list_actors = _slow_list_actors  # type: ignore[method-assign]
+        t_poll1 = asyncio.create_task(self.gateway.refresh_actor_states(allow_stale=False))
+        t_poll2 = asyncio.create_task(self.gateway.refresh_actor_states(allow_stale=False))
+        await poll_started.wait()
+
+        # Suspend while the poll is in flight.
+        self.gateway.set_cached_actor_state(actor, gw.ACTOR_STATE_SUSPENDED)
+        release_poll.set()
+        res1, res2 = await asyncio.gather(t_poll1, t_poll2)
+        # Concurrent calls coalesced into one list_actors invocation.
+        self.assertEqual(list_calls, 1)
+        self.assertEqual(res1[actor].state, gw.ACTOR_STATE_SUSPENDED)
+        self.assertEqual(res2[actor].state, gw.ACTOR_STATE_SUSPENDED)
+        self.assertEqual(self.gateway.get_cached_actor_info(actor).state, gw.ACTOR_STATE_SUSPENDED)
+
+        # Now delete during an in-flight poll -> deleted actor must NOT reappear in cache.
+        poll_started.clear()
+        release_poll.clear()
+        t_del_poll = asyncio.create_task(self.gateway.refresh_actor_states(allow_stale=False))
+        await poll_started.wait()
+        await self.client.delete(f"/api/sessions/{sid}")
+        release_poll.set()
+        res_del = await t_del_poll
+        self.assertNotIn(actor, res_del)
+        self.assertIsNone(self.gateway.get_cached_actor_info(actor))
+
+        # Telemetry queries SQLite list_sessions() only once and uses 2.5s TTL cache.
+        list_sessions_calls = 0
+        orig_list_sessions = self.gateway.store.list_sessions
+
+        def _spy_list_sessions() -> list[dict[str, Any]]:
+            nonlocal list_sessions_calls
+            list_sessions_calls += 1
+            return orig_list_sessions()
+
+        self.gateway.store.list_sessions = _spy_list_sessions  # type: ignore[method-assign]
+        list_calls = 0
+        release_poll.set()
+        self.clock.advance(3.0)
+        await self.client.get("/api/telemetry")
+        self.assertEqual(list_sessions_calls, 1)
+        self.assertEqual(list_calls, 1)
+        await self.client.get("/api/telemetry")
+        self.assertEqual(list_calls, 1)  # served from 2.5s TTL cache
+        self.clock.advance(3.0)
+        await self.client.get("/api/telemetry")
+        self.assertEqual(list_calls, 2)
+
+    async def test_create_session_rollback_on_cancel_and_db_error(self) -> None:
+        # Case 1: CancelledError during apply_egress_policy rolls back created actor.
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def _blocking_egress(actor_name: str, policy_path: str) -> None:
+            entered.set()
+            await gate.wait()
+
+        self.controller.apply_egress_policy = _blocking_egress  # type: ignore[method-assign]
+        req_task = asyncio.create_task(
+            self.gateway.handle_create_session(mock.MagicMock(can_read_body=False))
+        )
+        await entered.wait()
+        req_task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await req_task
+        self.assertEqual(self.controller.actors, {})
+        self.assertIn("delete_actor", [c[0] for c in self.controller.calls])
+
+        # Case 2: store.create_session failure rolls back egress policy and actor.
+        self.controller.calls.clear()
+        async def _ok_egress(actor_name: str, policy_path: str) -> None:
+            self.controller.calls.append(("apply_egress_policy", (actor_name, policy_path)))
+            self.controller.egress_policies[actor_name] = policy_path
+
+        self.controller.apply_egress_policy = _ok_egress  # type: ignore[method-assign]
+        with mock.patch.object(
+            self.gateway.store,
+            "create_session",
+            side_effect=RuntimeError("disk full"),
+        ):
+            r_err = await self.client.post("/api/sessions", json={})
+        self.assertEqual(r_err.status, 500)
+        self.assertEqual(self.controller.actors, {})
+        self.assertEqual(self.controller.egress_policies, {})
+        self.assertEqual(
+            [c[0] for c in self.controller.calls],
+            ["create_actor", "apply_egress_policy", "delete_egress_policy", "delete_actor"],
+        )
+
+    async def test_message_handlers_use_template_model_name_with_config_fallback(self) -> None:
+        self.controller.templates = [
+            gw.ActorTemplateInfo(
+                name="hermes-interactive",
+                ready=True,
+                model_name="",
+            ),
+            gw.ActorTemplateInfo(
+                name="opencode-custom",
+                ready=True,
+                model_name="zai-org/GLM-4.7-FP8",
+            ),
+        ]
+        s_custom = await (
+            await self.client.post("/api/sessions", json={"actor_template": "opencode-custom"})
+        ).json()
+        s_default = await (
+            await self.client.post("/api/sessions", json={"actor_template": "hermes-interactive"})
+        ).json()
+
+        # Non-streaming + streaming on custom template send template model_name.
+        r1 = await self.client.post(
+            f"/api/sessions/{s_custom['id']}/messages", json={"content": "non-stream"}
+        )
+        self.assertEqual(r1.status, 200)
+        self.assertEqual(self.router.requests[-1]["body"]["model"], "zai-org/GLM-4.7-FP8")
+
+        self.router.sse_chunks = [
+            b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+        async with self.client.post(
+            f"/api/sessions/{s_custom['id']}/messages",
+            json={"content": "stream", "stream": True},
+        ) as r2:
+            self.assertEqual(r2.status, 200)
+            await r2.read()
+        self.assertEqual(self.router.requests[-1]["body"]["model"], "zai-org/GLM-4.7-FP8")
+
+        # Template omitting model_name falls back to config.model_name.
+        self.router.sse_chunks = None
+        r3 = await self.client.post(
+            f"/api/sessions/{s_default['id']}/messages", json={"content": "fallback"}
+        )
+        self.assertEqual(r3.status, 200)
+        self.assertEqual(self.router.requests[-1]["body"]["model"], "Qwen/Qwen3-32B")
+
+    async def test_tool_events_without_call_id_match_active_and_respect_max_limit(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+
+        # Running + completed without toolCallId must match the active call, not create tool-2.
+        chunks = [
+            (
+                "event: hermes.tool.progress\n"
+                'data: {"tool":"terminal","label":"ls -la","status":"running"}\n\n'
+            ).encode("utf-8"),
+            (
+                "event: hermes.tool.progress\n"
+                'data: {"tool":"terminal","status":"completed","duration_ms":12.5}\n\n'
+            ).encode("utf-8"),
+            b'data: {"choices":[{"delta":{"content":"Done"}}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]
+        self.router.sse_chunks = chunks
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "run tool", "stream": True},
+        ) as resp:
+            raw_sse = (await resp.read()).decode("utf-8")
+        events = SessionGatewayIntegrationTests._parse_sse_events(raw_sse)
+        phases = [p.get("phase") for evt, p in events if evt == "turn.status"]
+        self.assertIn("tool_running", phases)
+        self.assertIn("thinking", phases)
+        done_ev = next(p for evt, p in events if evt == "turn.done")
+        persisted_tools = done_ev["trace"]["tool_events"]
+        self.assertEqual(len(persisted_tools), 1)
+        self.assertEqual(persisted_tools[0]["toolCallId"], "tool-1")
+        self.assertEqual(persisted_tools[0]["status"], "completed")
+
+        # >64 distinct tool events must stop inserting new call IDs once capped at 64.
+        many_chunks: list[bytes] = []
+        for idx in range(70):
+            many_chunks.append(
+                (
+                    "event: agent.tool.progress\n"
+                    f'data: {{"tool":"terminal","toolCallId":"cid-{idx}","status":"running"}}\n\n'
+                ).encode("utf-8")
+            )
+            many_chunks.append(
+                (
+                    "event: agent.tool.progress\n"
+                    f'data: {{"tool":"terminal","toolCallId":"cid-{idx}","status":"completed"}}\n\n'
+                ).encode("utf-8")
+            )
+        many_chunks.append(b'data: {"choices":[{"delta":{"content":"capped"}}]}\n\n')
+        many_chunks.append(b"data: [DONE]\n\n")
+        self.router.sse_chunks = many_chunks
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages",
+            json={"content": "many tools", "stream": True},
+        ) as resp2:
+            raw_sse2 = (await resp2.read()).decode("utf-8")
+        events2 = SessionGatewayIntegrationTests._parse_sse_events(raw_sse2)
+        tool_prog_ids = {
+            p["toolCallId"] for evt, p in events2 if evt == "tool.progress"
+        }
+        self.assertEqual(len(tool_prog_ids), gw._MAX_TOOL_EVENTS)
+        done_ev2 = next(p for evt, p in events2 if evt == "turn.done")
+        self.assertEqual(len(done_ev2["trace"]["tool_events"]), gw._MAX_TOOL_EVENTS)
+
+    async def test_string_sse_error_and_post_wake_failure_sets_unknown_state(self) -> None:
+        sess = await (await self.client.post("/api/sessions", json={})).json()
+        sid = sess["id"]
+        actor = sess["actor_name"]
+
+        # Non-streaming post-wake 502 must set ACTOR_STATE_UNKNOWN, not SUSPENDED/RESUMING.
+        self.router.scripted_responses = [(502, "bad gateway")]
+        r_fail = await self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "wake fail"}
+        )
+        self.assertEqual(r_fail.status, 502)
+        self.assertEqual(self.gateway.get_inflight(actor), 0)
+        self.assertEqual(self.gateway.get_cached_actor_info(actor).state, gw.ACTOR_STATE_UNKNOWN)
+        self.assertEqual(self.gateway.store.get_session(sid)["last_state"], gw.ACTOR_STATE_UNKNOWN)
+
+        # Streaming post-wake 502 must also set ACTOR_STATE_UNKNOWN.
+        self.router.scripted_responses = [(502, "bad gateway stream")]
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "wake fail stream", "stream": True}
+        ) as r_sfail:
+            raw_sfail = (await r_sfail.read()).decode("utf-8")
+        self.assertIn("turn.error", raw_sfail)
+        self.assertEqual(self.gateway.get_cached_actor_info(actor).state, gw.ACTOR_STATE_UNKNOWN)
+        self.assertEqual(self.gateway.store.get_session(sid)["last_state"], gw.ACTOR_STATE_UNKNOWN)
+
+        # Unnamed SSE chunk with string "error" raises turn.error without persisting empty reply.
+        self.router.scripted_responses = []
+        self.router.sse_chunks = [b'data: {"error":"string upstream failure"}\n\n']
+        async with self.client.post(
+            f"/api/sessions/{sid}/messages", json={"content": "string error", "stream": True}
+        ) as r_str_err:
+            raw_str_err = (await r_str_err.read()).decode("utf-8")
+        evs = SessionGatewayIntegrationTests._parse_sse_events(raw_str_err)
+        self.assertEqual(evs[-1][0], "turn.error")
+        self.assertIn("string upstream failure", evs[-1][1]["error"])
+        hist = await (await self.client.get(f"/api/sessions/{sid}")).json()
+        self.assertTrue(all(m["role"] == "user" for m in hist["messages"]))
+
+    async def test_scrape_in_cluster_discovery_tls_and_stat_key_caching(self) -> None:
+        cert_dir = self.tmp_path / "k8s-certs"
+        cert_dir.mkdir()
+        key_path = cert_dir / "k8s.key"
+        cert_path = cert_dir / "k8s.crt"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-keyout",
+                str(key_path),
+                "-out",
+                str(cert_path),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        ca_bytes = cert_path.read_bytes()
+        bundle_bytes = ca_bytes + key_path.read_bytes()
+        ca_file = cert_dir / "ca.crt"
+        ca_file.write_bytes(ca_bytes)
+        bundle_file = cert_dir / "server.pem"
+        bundle_file.write_bytes(bundle_bytes)
+        token_file = cert_dir / "token"
+        token_file.write_text("k8s-token-v1", encoding="utf-8")
+
+        seen_tokens: list[str] = []
+
+        async def _k8s_pods(req: web.Request) -> web.Response:
+            seen_tokens.append(req.headers.get("Authorization", ""))
+            return web.json_response(
+                {
+                    "items": [
+                        {"metadata": {"name": "vllm-decode-0"}, "status": {"phase": "Running"}},
+                        {"metadata": {"name": "vllm-pending"}, "status": {"phase": "Pending"}},
+                    ]
+                }
+            )
+
+        async def _k8s_pod_metrics(req: web.Request) -> web.Response:
+            seen_tokens.append(req.headers.get("Authorization", ""))
+            return web.Response(
+                text=(
+                    "vllm:prefix_cache_hits_total 90\n"
+                    "vllm:prefix_cache_queries_total 100\n"
+                    "vllm:kv_offload_write_bytes_total 4096\n"
+                )
+            )
+
+        k8s_app = web.Application()
+        k8s_app.router.add_get("/api/v1/namespaces/llm-d-agent-substrate/pods", _k8s_pods)
+        k8s_app.router.add_get(
+            "/api/v1/namespaces/llm-d-agent-substrate/pods/vllm-decode-0:8000/proxy/metrics",
+            _k8s_pod_metrics,
+        )
+        srv_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv_ssl.load_cert_chain(certfile=str(bundle_file))
+        k8s_srv = TestServer(k8s_app, host="127.0.0.1")
+        await k8s_srv.start_server(ssl=srv_ssl)
+
+        fake_clock = FakeClock(100.0)
+        scraper = gw.VLLMTelemetryScraper(
+            self.config, cache_ttl_seconds=2.5, clock=fake_clock
+        )
+        scraper.SA_TOKEN_PATH = str(token_file)
+        scraper.SA_CA_PATH = str(ca_file)
+        try:
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "KUBERNETES_SERVICE_HOST": "127.0.0.1",
+                    "KUBERNETES_SERVICE_PORT": str(k8s_srv.port),
+                },
+            ):
+                # Coalesce concurrent scrape() calls behind TTL cache.
+                s1, s2 = await asyncio.gather(
+                    scraper.scrape(self.gateway.http_client),
+                    scraper.scrape(self.gateway.http_client),
+                )
+                self.assertEqual(s1.pods_scraped, 1)
+                self.assertEqual(s1.pod_names, ["vllm-decode-0"])
+                self.assertAlmostEqual(s1.prefix_cache_hit_rate or 0.0, 0.9)
+                self.assertAlmostEqual(s1.kv_offload_gpu_to_cpu_bytes, 4096.0)
+                self.assertEqual(s2.pods_scraped, 1)
+                self.assertEqual(seen_tokens, ["Bearer k8s-token-v1", "Bearer k8s-token-v1"])
+
+                ctx_before = scraper._cached_ssl_ctx
+                # Advance past 2.5s TTL with unchanged token/CA -> reuses SSLContext.
+                fake_clock.advance(3.0)
+                await scraper.scrape(self.gateway.http_client)
+                self.assertIs(scraper._cached_ssl_ctx, ctx_before)
+                self.assertEqual(len(seen_tokens), 4)
+
+                # Rotate token -> stat-key invalidates and sends new token.
+                staged_tok = cert_dir / "token.new"
+                staged_tok.write_text("k8s-token-v2", encoding="utf-8")
+                os.replace(staged_tok, token_file)
+                fake_clock.advance(3.0)
+                await scraper.scrape(self.gateway.http_client)
+                self.assertEqual(seen_tokens[-1], "Bearer k8s-token-v2")
+        finally:
+            await k8s_srv.close()
 
 
 if __name__ == "__main__":
