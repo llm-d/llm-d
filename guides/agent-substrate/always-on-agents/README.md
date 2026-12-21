@@ -154,7 +154,7 @@ export LLMD_BASE_URL="http://${LLMD_HOST}:80/v1"
 Both harnesses share the same
 [`../manifests/hermes-workerpool.yaml.tmpl`](../manifests/hermes-workerpool.yaml.tmpl),
 [`../manifests/hermes-template.yaml.tmpl`](../manifests/hermes-template.yaml.tmpl),
-[`../manifests/hermes-egress-policy.yaml.tmpl`](../manifests/hermes-egress-policy.yaml.tmpl), and
+[`../manifests/egress-policy-dev.yaml.tmpl`](../manifests/egress-policy-dev.yaml.tmpl), and
 `session-gateway`. Pick Option A or Option B to set `ACTOR_TEMPLATE`, build and push the actor image, and pin
 `INTERACTIVE_ACTOR_IMAGE` by digest so restored sandboxes always match the golden snapshot.
 

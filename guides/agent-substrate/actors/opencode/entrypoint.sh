@@ -80,7 +80,7 @@ except BaseException:
 EOF
 
 cd /workspace
-opencode serve --hostname "${OPENCODE_HOST}" --port "${OPENCODE_PORT}" &
+env -u API_SERVER_KEY opencode serve --hostname "${OPENCODE_HOST}" --port "${OPENCODE_PORT}" &
 OPENCODE_PID="$!"
 
 # Wait for opencode serve /global/health to report HTTP 200 before exposing :80/:8081.

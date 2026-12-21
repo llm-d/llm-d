@@ -91,6 +91,7 @@ _MAX_TRACE_SSE_BYTES = 65536
 _MAX_TOOL_LABEL_CHARS = 160
 _EVENT_CONNECT_WAIT_SECONDS = 0.2
 _EVENT_DRAIN_SECONDS = 0.05
+_ABORT_TIMEOUT_SECONDS = 2.0
 _EVENT_EOF = object()
 _VLLM_MAX_TOKENS_OVERFLOW_RE = re.compile(
     r"maximum context length is (\d+) tokens and your request has (\d+) input tokens",
@@ -264,7 +265,7 @@ def verify_bearer_token(auth_header: str | None, expected_key: str) -> bool:
     token = parts[1].strip()
     if not token:
         return False
-    return hmac.compare_digest(token, expected_key)
+    return hmac.compare_digest(token.encode("utf-8"), expected_key.encode("utf-8"))
 
 
 def extract_latest_user_prompt(payload: Any) -> str:
@@ -318,10 +319,20 @@ def extract_opencode_assistant_reply(data: Any) -> tuple[str, str | None, Any | 
     return "".join(text_chunks), msg_id, error
 
 
+def _has_dotdot_path_segment(path: str) -> bool:
+    """Return True if raw or percent-decoded path contains a `..` traversal segment."""
+    for candidate in (path, urllib.parse.unquote(path)):
+        if ".." in candidate.split("/"):
+            return True
+    return False
+
+
 def build_upstream_url(model_base_url: str, req_path: str, query_string: str = "") -> str:
     """Join a loopback proxy path onto `MODEL_BASE_URL` without duplicating `/v1`."""
     base = model_base_url.rstrip("/")
     path = req_path if req_path.startswith("/") else f"/{req_path}"
+    if _has_dotdot_path_segment(path):
+        raise ValueError(f"Invalid proxy path with '..' segment: {req_path!r}")
     parsed_base = urllib.parse.urlparse(base)
     base_path = parsed_base.path.rstrip("/")
 
@@ -383,7 +394,7 @@ def _extract_routed_endpoint(headers: Any) -> str | None:
 
 
 def _apply_completion_payload(entry: dict[str, Any], parsed: dict[str, Any]) -> None:
-    if parsed.get("id"):
+    if not entry.get("request_id") and parsed.get("id"):
         entry["request_id"] = str(parsed["id"])
     if parsed.get("model"):
         entry["model"] = str(parsed["model"])
@@ -561,62 +572,24 @@ class _SSEEventParser:
 
     _MAX_BUF_BYTES = 1024 * 1024
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_buf_bytes: int = _MAX_BUF_BYTES) -> None:
         self._buf = bytearray()
+        self._max_buf_bytes = max_buf_bytes
         self._data_lines: list[str] = []
+        self._frame_bytes = 0
+        self._dropping_frame = False
 
-    def feed(self, chunk: bytes) -> list[dict[str, Any]]:
-        if not chunk:
-            return []
-        self._buf.extend(chunk)
-        events: list[dict[str, Any]] = []
-        while True:
-            nl = self._buf.find(b"\n")
-            if nl < 0:
-                if len(self._buf) > self._MAX_BUF_BYTES:
-                    self._buf.clear()
-                    self._data_lines.clear()
-                break
-            raw_line = bytes(self._buf[:nl])
-            del self._buf[: nl + 1]
-            if raw_line.endswith(b"\r"):
-                raw_line = raw_line[:-1]
-            line = raw_line.decode("utf-8", errors="replace")
-            if not line:
-                evt = self._flush_frame()
-                if evt is not None:
-                    events.append(evt)
-                continue
-            if line.startswith(":"):
-                continue
-            if line.startswith("data:"):
-                val = line[5:]
-                if val.startswith(" "):
-                    val = val[1:]
-                self._data_lines.append(val)
-        return events
-
-    def flush(self) -> list[dict[str, Any]]:
-        events: list[dict[str, Any]] = []
-        if self._buf:
-            raw_line = bytes(self._buf).rstrip(b"\r")
-            self._buf.clear()
-            line = raw_line.decode("utf-8", errors="replace")
-            if line.startswith("data:"):
-                val = line[5:]
-                if val.startswith(" "):
-                    val = val[1:]
-                self._data_lines.append(val)
-        evt = self._flush_frame()
-        if evt is not None:
-            events.append(evt)
-        return events
+    def _reset_frame(self) -> None:
+        self._data_lines.clear()
+        self._frame_bytes = 0
+        self._dropping_frame = False
 
     def _flush_frame(self) -> dict[str, Any] | None:
-        if not self._data_lines:
+        if self._dropping_frame or not self._data_lines:
+            self._reset_frame()
             return None
         raw = "\n".join(self._data_lines).strip()
-        self._data_lines.clear()
+        self._reset_frame()
         if not raw or raw == "[DONE]":
             return None
         try:
@@ -630,6 +603,61 @@ class _SSEEventParser:
             if "type" in inner:
                 return inner
         return parsed
+
+    def _process_raw_line(self, raw_line: bytes) -> dict[str, Any] | None:
+        if raw_line.endswith(b"\r"):
+            raw_line = raw_line[:-1]
+        if not raw_line:
+            return self._flush_frame()
+        if self._dropping_frame or raw_line.startswith(b":"):
+            return None
+        if self._frame_bytes + len(raw_line) > self._max_buf_bytes:
+            self._data_lines.clear()
+            self._frame_bytes = 0
+            self._dropping_frame = True
+            return None
+        self._frame_bytes += len(raw_line)
+        line = raw_line.decode("utf-8", errors="replace")
+        if line.startswith("data:"):
+            val = line[5:]
+            if val.startswith(" "):
+                val = val[1:]
+            self._data_lines.append(val)
+        return None
+
+    def feed(self, chunk: bytes) -> list[dict[str, Any]]:
+        if not chunk:
+            return []
+        self._buf.extend(chunk)
+        events: list[dict[str, Any]] = []
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl < 0:
+                if len(self._buf) > self._max_buf_bytes:
+                    self._buf.clear()
+                    self._data_lines.clear()
+                    self._frame_bytes = 0
+                    self._dropping_frame = True
+                break
+            raw_line = bytes(self._buf[:nl])
+            del self._buf[: nl + 1]
+            evt = self._process_raw_line(raw_line)
+            if evt is not None:
+                events.append(evt)
+        return events
+
+    def flush(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if self._buf:
+            raw_line = bytes(self._buf)
+            self._buf.clear()
+            evt = self._process_raw_line(raw_line)
+            if evt is not None:
+                events.append(evt)
+        tail = self._flush_frame()
+        if tail is not None:
+            events.append(tail)
+        return events
 
 
 @dataclass
@@ -1112,6 +1140,9 @@ class OpenCodeActorAdapter:
             self._active_turn_headers = turn_headers
             self._active_turn_calls = trace_calls
             turn_start = time.monotonic()
+            oc_session_id: str | None = None
+            message_started = False
+            message_completed = False
             try:
                 oc_session_id = await self._get_or_create_opencode_session(session_key)
                 msg_url = (
@@ -1126,6 +1157,7 @@ class OpenCodeActorAdapter:
                     "parts": [{"type": "text", "text": prompt}],
                 }
                 timeout = aiohttp.ClientTimeout(total=self.config.turn_timeout_seconds)
+                message_started = True
                 async with self.http_client.post(
                     msg_url,
                     json=msg_body,
@@ -1133,6 +1165,7 @@ class OpenCodeActorAdapter:
                     timeout=timeout,
                 ) as resp:
                     raw_resp = await resp.text()
+                    message_completed = True
                     if resp.status != 200:
                         LOGGER.error(
                             "opencode POST /session/%s/message returned HTTP %d: %s",
@@ -1166,7 +1199,7 @@ class OpenCodeActorAdapter:
                         status=502,
                     )
 
-                if oc_error and not assistant_text:
+                if oc_error:
                     LOGGER.error("opencode assistant error for %s: %r", session_key, oc_error)
                     return web.json_response(
                         {
@@ -1220,8 +1253,40 @@ class OpenCodeActorAdapter:
                     status=502,
                 )
             finally:
+                if oc_session_id is not None and message_started and not message_completed:
+                    await self._abort_opencode_session(oc_session_id)
                 self._active_turn_headers = {}
                 self._active_turn_calls = None
+
+    async def _abort_opencode_session(self, oc_session_id: str) -> None:
+        """Best-effort abort of an active OpenCode session before releasing `_turn_lock`."""
+        url = (
+            f"{self.config.opencode_base_url.rstrip('/')}"
+            f"/session/{urllib.parse.quote(oc_session_id, safe='')}/abort"
+        )
+        timeout = aiohttp.ClientTimeout(total=_ABORT_TIMEOUT_SECONDS)
+        try:
+            async with self.http_client.post(
+                url,
+                headers=self._opencode_headers(),
+                timeout=timeout,
+            ) as resp:
+                if resp.status not in (200, 204):
+                    raw = (await resp.text())[:256]
+                    LOGGER.warning(
+                        "opencode POST /session/%s/abort returned HTTP %d: %s",
+                        oc_session_id,
+                        resp.status,
+                        raw,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.warning(
+                "Best-effort abort failed for OpenCode session %s: %s",
+                oc_session_id,
+                exc,
+            )
 
     async def _handle_streaming_chat_completions(
         self,
@@ -1243,6 +1308,8 @@ class OpenCodeActorAdapter:
             event_reader_task: asyncio.Task[None] | None = None
             message_task: asyncio.Task[tuple[int, str]] | None = None
             queue_get_task: asyncio.Task[Any] | None = None
+            oc_session_id: str | None = None
+            message_completed = False
 
             async def _emit_stream_error_and_done(
                 message: str, error_type: str
@@ -1395,7 +1462,41 @@ class OpenCodeActorAdapter:
                 )
 
                 event_eof = False
+
+                async def _emit_event(evt: Any) -> None:
+                    nonlocal event_eof
+                    if evt is _EVENT_EOF:
+                        event_eof = True
+                        return
+                    for frame in translator.handle_event(
+                        evt, now_mono=time.monotonic()
+                    ):
+                        await _write_stream(frame)
+
                 while not message_task.done():
+                    if queue_get_task is not None and queue_get_task.done():
+                        evt = queue_get_task.result()
+                        queue_get_task = None
+                        await _emit_event(evt)
+                        continue
+
+                    if queue_get_task is None and not event_eof:
+                        drained_any = False
+                        while not event_eof:
+                            try:
+                                evt = event_queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            drained_any = True
+                            await _emit_event(evt)
+                            if (
+                                time.monotonic() - last_write_mono
+                                >= self.config.sse_keepalive_seconds
+                            ):
+                                break
+                        if drained_any:
+                            continue
+
                     now_mono = time.monotonic()
                     if now_mono - last_write_mono >= self.config.sse_keepalive_seconds:
                         await _write_stream(b": keepalive\n\n")
@@ -1415,33 +1516,33 @@ class OpenCodeActorAdapter:
                             await _write_stream(b": keepalive\n\n")
                         continue
 
-                    queue_get_task = asyncio.create_task(event_queue.get())
+                    if queue_get_task is None:
+                        queue_get_task = asyncio.create_task(event_queue.get())
                     done, _ = await asyncio.wait(
                         {queue_get_task, message_task},
                         timeout=wait_timeout,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if not done:
-                        await _stop_task(queue_get_task)
-                        queue_get_task = None
                         await _write_stream(b": keepalive\n\n")
                         continue
 
                     if queue_get_task in done:
                         evt = queue_get_task.result()
                         queue_get_task = None
-                        if evt is _EVENT_EOF:
-                            event_eof = True
-                        else:
-                            for frame in translator.handle_event(
-                                evt, now_mono=time.monotonic()
-                            ):
-                                await _write_stream(frame)
+                        await _emit_event(evt)
+
+                if queue_get_task is not None:
+                    if queue_get_task.done():
+                        evt = queue_get_task.result()
+                        queue_get_task = None
+                        await _emit_event(evt)
                     else:
                         await _stop_task(queue_get_task)
                         queue_get_task = None
 
                 msg_status, raw_resp = message_task.result()
+                message_completed = True
 
                 if msg_status == 200:
                     drain_deadline = time.monotonic() + _EVENT_DRAIN_SECONDS
@@ -1511,7 +1612,7 @@ class OpenCodeActorAdapter:
                     )
                     return stream_resp
 
-                if oc_error and not assistant_text:
+                if oc_error:
                     LOGGER.error(
                         "opencode assistant error for %s: %r", session_key, oc_error
                     )
@@ -1596,6 +1697,12 @@ class OpenCodeActorAdapter:
                         await event_cm.__aexit__(None, None, None)
                     except Exception:
                         pass
+                if (
+                    oc_session_id is not None
+                    and message_task is not None
+                    and not message_completed
+                ):
+                    await self._abort_opencode_session(oc_session_id)
                 self._active_turn_headers = {}
                 self._active_turn_calls = None
 
@@ -1638,9 +1745,18 @@ class OpenCodeActorAdapter:
         return raw_body, req_model
 
     async def handle_proxy(self, request: web.Request) -> web.StreamResponse:
-        upstream_url = build_upstream_url(
-            self.config.model_base_url, request.path, request.query_string
-        )
+        raw_path, _, raw_query = request.raw_path.partition("?")
+        try:
+            upstream_url = build_upstream_url(
+                self.config.model_base_url,
+                raw_path,
+                raw_query or request.query_string,
+            )
+        except ValueError as exc:
+            return web.json_response(
+                {"error": {"message": str(exc), "type": "invalid_request_error"}},
+                status=400,
+            )
         upstream_path = urllib.parse.urlparse(upstream_url).path
         raw_body = await request.read()
         outbound_body, req_model = self._prepare_proxy_body(
@@ -1678,6 +1794,8 @@ class OpenCodeActorAdapter:
         timeout = aiohttp.ClientTimeout(total=self.config.upstream_timeout_seconds)
         current_body = outbound_body
 
+        stream_resp: web.StreamResponse | None = None
+        stream_prepared = False
         try:
             for attempt in range(2):
                 started_at = time.time()
@@ -1688,6 +1806,7 @@ class OpenCodeActorAdapter:
                     headers=outbound_headers,
                     data=current_body if current_body else None,
                     timeout=timeout,
+                    allow_redirects=False,
                 ) as upstream:
                     resp_headers = {
                         k: v
@@ -1722,6 +1841,7 @@ class OpenCodeActorAdapter:
                             headers=resp_headers,
                         )
                         await stream_resp.prepare(request)
+                        stream_prepared = True
                         tap = (
                             SSETraceTap(entry, t0, parse_sse=True)
                             if entry is not None
@@ -1769,6 +1889,11 @@ class OpenCodeActorAdapter:
                     )
         except asyncio.TimeoutError:
             LOGGER.error("Upstream llm-d timeout for %s %s", request.method, upstream_url)
+            if stream_prepared and stream_resp is not None:
+                stream_resp.force_close()
+                if request.transport is not None:
+                    request.transport.close()
+                return stream_resp
             return web.json_response(
                 {"error": {"message": "Upstream llm-d timed out", "type": "timeout_error"}},
                 status=504,
@@ -1777,6 +1902,11 @@ class OpenCodeActorAdapter:
             LOGGER.error(
                 "Upstream llm-d error for %s %s: %s", request.method, upstream_url, exc
             )
+            if stream_prepared and stream_resp is not None:
+                stream_resp.force_close()
+                if request.transport is not None:
+                    request.transport.close()
+                return stream_resp
             return web.json_response(
                 {"error": {"message": f"Upstream llm-d error: {exc}", "type": "upstream_error"}},
                 status=502,

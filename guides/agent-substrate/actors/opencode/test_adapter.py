@@ -25,6 +25,8 @@ class PureHelperTests(unittest.TestCase):
         self.assertFalse(adapter.verify_bearer_token("Basic secret-123", "secret-123"))
         self.assertFalse(adapter.verify_bearer_token(None, "secret-123"))
         self.assertFalse(adapter.verify_bearer_token("Bearer ", "secret-123"))
+        self.assertFalse(adapter.verify_bearer_token("Bearer token-\u00e9", "secret-123"))
+        self.assertTrue(adapter.verify_bearer_token("Bearer token-\u00e9", "token-\u00e9"))
 
     def test_sanitize_turn_headers(self) -> None:
         headers = {
@@ -110,6 +112,33 @@ class PureHelperTests(unittest.TestCase):
             ),
             "http://epp.ns.svc:80/v1/chat/completions",
         )
+        self.assertEqual(
+            adapter.build_upstream_url(
+                "http://epp.ns.svc:80/v1", "/v1/files%2Ffoo%23bar"
+            ),
+            "http://epp.ns.svc:80/v1/files%2Ffoo%23bar",
+        )
+        for bad_path in ("/v1/../metrics", "/v1/%2e%2e/metrics", "/v1/%2e%2e%2fmetrics"):
+            with self.assertRaises(ValueError):
+                adapter.build_upstream_url("http://epp.ns.svc:80/v1", bad_path)
+
+    def test_apply_completion_payload_preserves_router_request_id(self) -> None:
+        entry_with_header = {"request_id": "router-req-123"}
+        adapter._apply_completion_payload(
+            entry_with_header, {"id": "chatcmpl-vllm-456", "model": "m"}
+        )
+        self.assertEqual(entry_with_header["request_id"], "router-req-123")
+
+        entry_without_header: dict = {"request_id": None}
+        adapter._apply_completion_payload(
+            entry_without_header, {"id": "chatcmpl-vllm-456", "model": "m"}
+        )
+        self.assertEqual(entry_without_header["request_id"], "chatcmpl-vllm-456")
+
+    def test_entrypoint_unsets_api_server_key_for_opencode_serve(self) -> None:
+        entrypoint_path = pathlib.Path(__file__).resolve().parent / "entrypoint.sh"
+        content = entrypoint_path.read_text(encoding="utf-8")
+        self.assertIn("env -u API_SERVER_KEY opencode serve", content)
 
     def test_serialize_turn_trace_truncates_under_6144_bytes(self) -> None:
         calls = [
@@ -219,6 +248,30 @@ class PureHelperTests(unittest.TestCase):
         self.assertEqual(events[0]["type"], "server.connected")
         self.assertEqual(events[1]["type"], "message.part.delta")
         self.assertEqual(events[1]["properties"]["delta"], "hi")
+
+    def test_sse_event_parser_drops_oversized_frames_cleanly(self) -> None:
+        parser = adapter._SSEEventParser(max_buf_bytes=64)
+        # Multi-line frame whose combined data lines exceed 64 bytes is dropped,
+        # while the next valid frame parses cleanly.
+        multi_line_oversized = (
+            b'data: {"type":"a","pad":"' + b"x" * 30 + b'"\n'
+            b'data: ,"extra":"' + b"y" * 30 + b'"}\n\n'
+            b'data: {"type":"ok","id":1}\n\n'
+        )
+        events = parser.feed(multi_line_oversized)
+        self.assertEqual(events, [{"type": "ok", "id": 1}])
+
+        # Single line without newline exceeding 64 bytes enters drop-frame state
+        # so its tail containing a fake `data:` prefix is discarded until blank line.
+        single_line_oversized = (
+            b'data: "' + b"z" * 80 + b'\ndata: {"type":"injected"}\n\n'
+            b'data: {"type":"after","id":2}\n\n'
+        )
+        events2 = []
+        for idx in range(0, len(single_line_oversized), 19):
+            events2.extend(parser.feed(single_line_oversized[idx : idx + 19]))
+        events2.extend(parser.flush())
+        self.assertEqual(events2, [{"type": "after", "id": 2}])
 
     def test_opencode_event_translator_filters_and_deduplicates(self) -> None:
         tr = adapter.OpenCodeEventTranslator(
@@ -570,8 +623,10 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.sessions_file = os.path.join(self._tmpdir.name, "opencode-sessions.json")
         self.observed_llmd_headers: list[dict[str, str]] = []
         self.observed_llmd_bodies: list[dict] = []
+        self.observed_llmd_raw_paths: list[str] = []
         self.observed_event_headers: list[dict[str, str]] = []
         self.created_oc_sessions: list[dict] = []
+        self.aborted_oc_sessions: list[str] = []
         self.oc_event_queues: list[asyncio.Queue[dict | None]] = []
         self.oc_message_events_builder = None
         self.oc_message_async_emitter = None
@@ -580,13 +635,18 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.oc_message_release: asyncio.Event | None = None
         self.oc_healthy = True
         self.oc_return_error = False
+        self.oc_error_with_partial_text = False
         self.stream_mode = True
         self.llmd_max_context: int | None = None
         self.llmd_simulated_input_tokens: int = 0
+        self.llmd_response_headers: dict[str, str] = {}
+        self.llmd_redirect_location: str | None = None
+        self.llmd_stream_drop_mid_sse = False
 
         # 1. Mock llm-d OpenAI server.
         llmd_app = web.Application()
         llmd_app.router.add_post("/v1/chat/completions", self._handle_mock_llmd)
+        llmd_app.router.add_route("*", "/{path_info:.*}", self._handle_mock_llmd_other)
         self._llmd_runner = web.AppRunner(llmd_app)
         await self._llmd_runner.setup()
         self._llmd_site = web.TCPSite(self._llmd_runner, "127.0.0.1", 0)
@@ -600,6 +660,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         oc_app.router.add_get("/event", self._handle_oc_event)
         oc_app.router.add_post("/session", self._handle_oc_create_session)
         oc_app.router.add_post("/session/{id}/message", self._handle_oc_message)
+        oc_app.router.add_post("/session/{id}/abort", self._handle_oc_abort)
         self._oc_runner = web.AppRunner(oc_app)
         await self._oc_runner.setup()
         self._oc_site = web.TCPSite(self._oc_runner, "127.0.0.1", 0)
@@ -653,11 +714,28 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.actor_adapter.close()
         self._tmpdir.cleanup()
 
+    async def _handle_mock_llmd_other(self, request: web.Request) -> web.Response:
+        self.observed_llmd_headers.append(dict(request.headers))
+        self.observed_llmd_raw_paths.append(request.raw_path)
+        if self.llmd_redirect_location is not None:
+            return web.Response(
+                status=302,
+                headers={"Location": self.llmd_redirect_location},
+            )
+        return web.json_response({"raw_path": request.raw_path})
+
     async def _handle_mock_llmd(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
         self.observed_llmd_headers.append(dict(request.headers))
         self.observed_llmd_bodies.append(body)
+        self.observed_llmd_raw_paths.append(request.raw_path)
         await asyncio.sleep(0.01)
+
+        if self.llmd_redirect_location is not None:
+            return web.Response(
+                status=302,
+                headers={"Location": self.llmd_redirect_location},
+            )
 
         if self.llmd_max_context is not None:
             req_max = body.get("max_tokens") or body.get("max_completion_tokens") or 0
@@ -677,14 +755,13 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
 
         if self.stream_mode and body.get("stream"):
-            resp = web.StreamResponse(
-                status=200,
-                headers={
-                    "Content-Type": "text/event-stream",
-                    "x-llm-d-endpoint": "10.0.0.7:8000",
-                    "x-envoy-upstream-service-time": "12",
-                },
-            )
+            headers = {
+                "Content-Type": "text/event-stream",
+                "x-llm-d-endpoint": "10.0.0.7:8000",
+                "x-envoy-upstream-service-time": "12",
+                **self.llmd_response_headers,
+            }
+            resp = web.StreamResponse(status=200, headers=headers)
             await resp.prepare(request)
             c1 = json.dumps(
                 {
@@ -694,6 +771,12 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hello"}}],
                 }
             )
+            await resp.write(f"data: {c1}\n\n".encode("utf-8"))
+            if self.llmd_stream_drop_mid_sse:
+                resp.force_close()
+                if request.transport is not None:
+                    request.transport.close()
+                return resp
             c2 = json.dumps(
                 {
                     "id": "chatcmpl-stream-1",
@@ -708,7 +791,6 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     },
                 }
             )
-            await resp.write(f"data: {c1}\n\n".encode("utf-8"))
             await resp.write(f"data: {c2}\n\ndata: [DONE]\n\n".encode("utf-8"))
             await resp.write_eof()
             return resp
@@ -732,7 +814,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "prompt_tokens_details": {"cached_tokens": 16},
                 },
             },
-            headers={"x-selected-pod": "vllm-decode-0"},
+            headers={"x-selected-pod": "vllm-decode-0", **self.llmd_response_headers},
         )
 
     async def _handle_oc_health(self, request: web.Request) -> web.Response:
@@ -775,6 +857,11 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.created_oc_sessions.append(body)
         return web.json_response({"id": f"ses_mock_{len(self.created_oc_sessions)}"})
 
+    async def _handle_oc_abort(self, request: web.Request) -> web.Response:
+        oc_id = request.match_info["id"]
+        self.aborted_oc_sessions.append(oc_id)
+        return web.json_response(True)
+
     async def _handle_oc_message(self, request: web.Request) -> web.Response:
         oc_id = request.match_info["id"]
         body = await request.json()
@@ -794,6 +881,11 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 for evt in self.oc_message_events_builder(oc_id, prompt):
                     await self._publish_oc_event(evt)
                     await asyncio.sleep(0)
+            parts = (
+                [{"type": "text", "text": "partial step "}]
+                if self.oc_error_with_partial_text
+                else []
+            )
             return web.json_response(
                 {
                     "info": {
@@ -801,7 +893,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "sessionID": oc_id,
                         "error": {"name": "APIError", "message": "upstream boom"},
                     },
-                    "parts": [],
+                    "parts": parts,
                 }
             )
 
@@ -850,6 +942,14 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_auth_and_validation_boundaries(self) -> None:
         url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
         async with self.client.post(url, json={"messages": [{"role": "user", "content": "hi"}]}) as resp:
+            self.assertEqual(resp.status, 401)
+
+        # Non-ASCII Bearer token must return HTTP 401, never HTTP 500.
+        async with self.client.post(
+            url,
+            headers={"Authorization": "Bearer wrong-\u00e9"},
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        ) as resp:
             self.assertEqual(resp.status, 401)
 
         async with self.client.post(
@@ -964,6 +1064,20 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status, 502)
             data = await resp.json()
             self.assertIn("upstream boom", data["error"]["message"])
+
+        # Partial assistant text from an earlier step must NOT suppress info.error.
+        self.oc_error_with_partial_text = True
+        async with self.client.post(
+            url,
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Session-Id": "sess-err-1",
+            },
+            json={"messages": [{"role": "user", "content": "fail partial"}]},
+        ) as resp:
+            self.assertEqual(resp.status, 502)
+            data_partial = await resp.json()
+            self.assertIn("upstream boom", data_partial["error"]["message"])
 
     async def test_proxy_clamps_vllm_max_tokens_overflow_and_retries_once(self) -> None:
         proxy_url = f"http://127.0.0.1:{self.proxy_port}/v1/chat/completions"
@@ -1652,9 +1766,11 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "X-Session-Id": "sess-err-stream",
         }
 
-        # 1. Upstream OpenCode info.error emits SSE error frame + [DONE] even if earlier
-        #    text was streamed, and releases lock.
+        # 1. Upstream OpenCode info.error emits SSE error frame + [DONE] even when
+        #    both earlier SSE text and final /message parts contain partial text,
+        #    and releases lock.
         self.oc_return_error = True
+        self.oc_error_with_partial_text = True
         self.oc_message_events_builder = lambda oc_id, _p: [
             {
                 "type": "message.updated",
@@ -1698,12 +1814,22 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
         err_frames = [json.loads(d) for evt, d in frames if evt == "error"]
         self.assertEqual(len(err_frames), 1)
         self.assertIn("upstream boom", err_frames[0]["error"]["message"])
+        self.assertFalse(
+            any(
+                evt is None
+                and d != "[DONE]"
+                and json.loads(d)["choices"][0].get("finish_reason") == "stop"
+                for evt, d in frames
+            )
+        )
         self.assertEqual(frames[-1], (None, "[DONE]"))
         self.assertFalse(self.actor_adapter._turn_lock.locked())
 
         # 2. Mid-turn client disconnect while /message is gated on an Event must trigger
-        #    keepalive-detected abort and release _turn_lock BEFORE the gate is opened.
+        #    keepalive-detected abort (including POST /session/{id}/abort) and release
+        #    _turn_lock BEFORE the gate is opened.
         self.oc_return_error = False
+        self.oc_error_with_partial_text = False
         self.oc_message_events_builder = None
         started_ev = asyncio.Event()
         gate_ev = asyncio.Event()
@@ -1729,6 +1855,7 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.05)
             self.assertFalse(self.actor_adapter._turn_lock.locked())
+            self.assertIn("ses_mock_1", self.aborted_oc_sessions)
 
             # 3. Subsequent turn acquires lock cleanly and succeeds even while gate_ev
             #    from the aborted turn remains unset.
@@ -1746,6 +1873,106 @@ class AdapterIntegrationTests(unittest.IsolatedAsyncioTestCase):
             gate_ev.set()
             self.oc_message_started = None
             self.oc_message_release = None
+
+    async def test_non_streaming_timeout_aborts_opencode_session(self) -> None:
+        orig_cfg = self.actor_adapter.config
+        self.actor_adapter.config = adapter.AdapterConfig(
+            api_server_key=orig_cfg.api_server_key,
+            model_base_url=orig_cfg.model_base_url,
+            model_name=orig_cfg.model_name,
+            opencode_base_url=orig_cfg.opencode_base_url,
+            session_map_path=orig_cfg.session_map_path,
+            turn_timeout_seconds=0.05,
+        )
+        gate_ev = asyncio.Event()
+        self.oc_message_release = gate_ev
+        url = f"http://127.0.0.1:{self.api_port}/v1/chat/completions"
+        try:
+            async with self.client.post(
+                url,
+                headers={
+                    "Authorization": "Bearer test-key-secret",
+                    "X-Session-Id": "sess-timeout-abort",
+                },
+                json={"stream": False, "messages": [{"role": "user", "content": "hang"}]},
+            ) as resp:
+                self.assertEqual(resp.status, 504)
+            self.assertEqual(self.aborted_oc_sessions, ["ses_mock_1"])
+            self.assertFalse(self.actor_adapter._turn_lock.locked())
+        finally:
+            gate_ev.set()
+            self.oc_message_release = None
+
+    async def test_proxy_security_and_mid_stream_error_handling(self) -> None:
+        # 1. Router x-request-id response header takes precedence over body id in trace.
+        self.llmd_response_headers = {"x-request-id": "router-req-xyz"}
+        self.stream_mode = True
+        async with self.client.post(
+            f"http://127.0.0.1:{self.api_port}/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer test-key-secret",
+                "X-Session-Id": "sess-reqid",
+                "x-llm-d-inference-objective": "premium-traffic",
+            },
+            json={"stream": False, "messages": [{"role": "user", "content": "reqid"}]},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            trace = json.loads(resp.headers["X-Agent-Turn-Trace"])
+        self.assertEqual(trace["calls"][0]["request_id"], "router-req-xyz")
+        self.llmd_response_headers = {}
+
+        # 2. Traversal segments (`..` and `%2e%2e`) are rejected with HTTP 400
+        #    (send raw HTTP requests because aiohttp/yarl normalizes `..` client-side).
+        for bad_path in ("/v1/../metrics", "/v1/%2e%2e/metrics", "/v1/%2e%2e%2fmetrics"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", self.proxy_port)
+            try:
+                writer.write(
+                    f"GET {bad_path} HTTP/1.1\r\nHost: 127.0.0.1:{self.proxy_port}\r\nConnection: close\r\n\r\n".encode(
+                        "ascii"
+                    )
+                )
+                await writer.drain()
+                status_line = await reader.readline()
+                self.assertIn(b" 400 ", status_line, msg=f"path={bad_path} line={status_line!r}")
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        # 3. Percent-encoded %2F and %23 stay un-decoded in upstream request path.
+        self.observed_llmd_raw_paths.clear()
+        async with self.client.get(
+            f"http://127.0.0.1:{self.proxy_port}/v1/files%2Ffoo%23bar"
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(self.observed_llmd_raw_paths[-1], "/v1/files%2Ffoo%23bar")
+
+        # 4. Redirects (302) are returned directly and never followed (allow_redirects=False).
+        self.llmd_redirect_location = "https://evil.example.com/steal"
+        async with self.client.get(
+            f"http://127.0.0.1:{self.proxy_port}/v1/models",
+            allow_redirects=False,
+        ) as resp:
+            self.assertEqual(resp.status, 302)
+            self.assertEqual(resp.headers.get("Location"), "https://evil.example.com/steal")
+        self.llmd_redirect_location = None
+
+        # 5. Mid-SSE upstream drop after prepare() closes transport without injecting
+        #    raw HTTP 502 JSON into the active SSE stream.
+        self.stream_mode = True
+        self.llmd_stream_drop_mid_sse = True
+        proxy_url = f"http://127.0.0.1:{self.proxy_port}/v1/chat/completions"
+        with self.assertRaises((aiohttp.ClientPayloadError, aiohttp.ClientError)):
+            async with self.client.post(
+                proxy_url,
+                json={
+                    "model": "Qwen/Qwen3-32B",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "drop mid sse"}],
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                await resp.read()
+        self.llmd_stream_drop_mid_sse = False
 
 
 if __name__ == "__main__":
