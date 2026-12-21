@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MT = ROOT / "guides/batch-serving/asynchronous-processing/multitenant"
-REDIS_VALUES = ["quota-only.yaml", "saturation-prometheus.yaml", "tier-priority-admission.yaml"]
+REDIS_VALUES = ["quota-only.yaml", "response-feedback.yaml", "tier-priority-admission.yaml"]
 
 
 def _load(path: Path):
@@ -55,7 +55,10 @@ def test_coordinator_quota_matches_the_team_queue_gates() -> None:
     for route in params["routes"]:
         if "queue" not in route:
             continue
-        gate = queues[route["queue"]]["gate_params"]
+        q = queues[route["queue"]]
+        if "gate_params" not in q:
+            continue  # pure-overflow queue (no reserved quota gate)
+        gate = q["gate_params"]
         assert quota["prefix"] == gate["prefix"]
         assert quota["attribute"] == gate["attribute"]
         assert str(quota["limits"][route["tenant"]]) == gate["limit"], route["tenant"]

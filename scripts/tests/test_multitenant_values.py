@@ -17,11 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 MT = ROOT / "guides/batch-serving/asynchronous-processing/multitenant"
 OVERLAYS = sorted(p.relative_to(MT / "values").as_posix() for p in (MT / "values").glob("*/*.yaml")
                   if p.parent.name in ("redis", "pubsub"))
-# Overlays whose gates read a self-hosted Prometheus, which should also scrape
-# llm-d-async itself (Scenario C and D). The GMP overlay uses GMP PodMonitoring.
-PROMETHEUS_SCRAPED = {"redis/saturation-prometheus.yaml", "pubsub/saturation-prometheus.yaml",
-                      "redis/tier-priority-admission.yaml", "pubsub/tier-priority-admission.yaml"}
-TEAMS = {"premium": ("interactive", "2"), "standard": ("async", "2"), "batch": ("batch", "1")}
+RESPONSE_FEEDBACK_OVERLAYS = {"redis/response-feedback.yaml", "pubsub/response-feedback.yaml"}
+TIER_PRIORITY_OVERLAYS = {"redis/tier-priority-admission.yaml", "pubsub/tier-priority-admission.yaml"}
+TEAMS = {"premium": ("interactive", "2"), "standard": ("async", "2"), "batch": ("batch", None)}
 
 
 def _ap(overlay: str) -> dict:
@@ -40,8 +38,8 @@ def _entries(ap: dict) -> dict[str, dict]:
 
 
 def test_overlays_found() -> None:
-    assert len(OVERLAYS) == 7, OVERLAYS
-    assert PROMETHEUS_SCRAPED <= set(OVERLAYS)
+    assert len(OVERLAYS) == 6, OVERLAYS
+    assert (RESPONSE_FEEDBACK_OVERLAYS | TIER_PRIORITY_OVERLAYS) <= set(OVERLAYS)
 
 
 @pytest.mark.parametrize("overlay", OVERLAYS)
@@ -56,10 +54,14 @@ def test_team_queues_tiers_and_quotas(overlay: str) -> None:
         assert q["labels"]["tier"] == tier, team
         # By Service name: llm-d-async runs in the router's namespace.
         assert q["igw_base_url"] == "http://llm-d-router-epp:80", team
-        gate = q["gate_params"]
-        assert q["gate_type"] == "redis-quota", team
-        assert (gate["attribute"], gate["gating_mode"], gate["prefix"], gate["limit"]) == \
-            ("team", "classifying", "quota:", limit), team
+        if limit is None:
+            # Pure overflow (no reserved quota): unclassified messages default to overflow-batch (-10).
+            assert "gate_type" not in q and "gate_params" not in q, team
+        else:
+            gate = q["gate_params"]
+            assert q["gate_type"] == "redis-quota", team
+            assert (gate["attribute"], gate["gating_mode"], gate["prefix"], gate["limit"]) == \
+                ("team", "classifying", "quota:", limit), team
 
 
 @pytest.mark.parametrize("overlay", OVERLAYS)
@@ -82,25 +84,34 @@ def test_lane_objectives_match_the_guide_objectives(overlay: str) -> None:
     assert policy["parameters"]["objective_header"] == "x-llm-d-inference-objective"
 
 
-@pytest.mark.parametrize("overlay", sorted(PROMETHEUS_SCRAPED))
-def test_prometheus_overlays_scrape_the_processor(overlay: str) -> None:
-    # Moving between Scenario C and D must not delete llm-d-async's own scrape.
+@pytest.mark.parametrize("overlay", sorted(RESPONSE_FEEDBACK_OVERLAYS))
+def test_response_feedback_overlays_need_no_prometheus(overlay: str) -> None:
     ap = _ap(overlay)
-    assert ap["podMonitor"]["enabled"] is True
-    assert ap["prometheusRule"]["enabled"] is True
-    assert ap["grafana"]["dashboards"]["enabled"] is True
+    assert "prometheusURL" not in ap
+    assert ap["workerPools"][0]["gate_type"] == "response-feedback"
+    assert ap["podMonitor"]["enabled"] is False
+
+
+@pytest.mark.parametrize("overlay", sorted(TIER_PRIORITY_OVERLAYS))
+def test_tier_priority_overlays_use_response_feedback(overlay: str) -> None:
+    ap = _ap(overlay)
+    assert "prometheusURL" not in ap
+    pool = ap["workerPools"][0]
+    assert pool["gate_type"] == "tier-priority-admission"
+    assert pool["gate_params"]["saturation_gate"] == "response-feedback"
+    assert ap["podMonitor"]["enabled"] is False
 
 
 @pytest.mark.parametrize("overlay", OVERLAYS)
 def test_no_namespace_or_router_placeholders(overlay: str) -> None:
-    # Redis and the router are addressed by Service name, so the default
-    # values install without rendering; only POOL_NAME, SAT_CAP, PROM_URL and
-    # PROJECT_ID remain, on the alternative overlays.
+    # Redis and the router are addressed by Service name, so all Redis overlays
+    # install without rendering; only PROJECT_ID remains on the Pub/Sub overlays.
     text = (MT / "values" / overlay).read_text()
     body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "NAMESPACE" not in body and "IGW_HOST" not in body, overlay
-    if overlay == "redis/quota-only.yaml":
-        assert not re.search(r"POOL_NAME|SAT_CAP|PROM_URL|PROJECT_ID", body)
+    assert not re.search(r"POOL_NAME|SAT_CAP|PROM_URL", body), overlay
+    if overlay.startswith("redis/"):
+        assert "PROJECT_ID" not in body, overlay
 
 
 def test_objectives_and_pod_monitor_bind_the_router_pool() -> None:

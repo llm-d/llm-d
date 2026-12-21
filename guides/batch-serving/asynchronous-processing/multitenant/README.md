@@ -29,7 +29,7 @@ Three teams contend for it by **tier** and **quota** through **3 queues** and **
 | :-- | :-- | :-- | :-- | :-- |
 | **`teams`** (16 workers) | premium | `team-premium` | `interactive` | concurrency **2** |
 | | standard | `team-standard` | `async` | concurrency **2** |
-| | batch | `team-batch` | `batch` | concurrency **1** |
+| | batch | `team-batch` | `batch` | pure overflow (no reserved quota; always `overflow-batch`, evictable) |
 
 > [!NOTE]
 > **One llm-d-async, many InferencePools.** This walkthrough uses one model and one pool to stay small, but one
@@ -589,8 +589,9 @@ NAMESPACE=${NAMESPACE} ${MT}/scripts/benchmark-heavy-redis.py
 for t in premium standard batch; do publish "$t" 1 & done; wait
 ```
 
-Every request is within its team's quota, so all are `reserved` and dispatched in tier order
-(premium→standard→batch), stamped with their respective lane objectives (`reserved-interactive`, `reserved-async`, `reserved-batch`). Read results from the results list:
+`premium` and `standard` are within their reserved quotas (`reserved-interactive`, `reserved-async`), while
+`batch` runs as pure overflow (`overflow-batch`, evictable) — dispatched in tier order
+(premium→standard→batch). Read results from the results list:
 
 ```bash
 kubectl -n ${NAMESPACE} exec deploy/redis -- redis-cli LRANGE results-list 0 -1
@@ -600,22 +601,21 @@ kubectl -n ${NAMESPACE} exec deploy/redis -- redis-cli LRANGE results-list 0 -1
 > HTTP status). Non-HTTP failures carry `status_code: 0` plus `error_code`/`error_message` (e.g.
 > `GATE_DROPPED`, `DEADLINE_EXCEEDED`).
 
-**B. Overflow deprioritization** — flood `batch` past its reserved quota (1) while `premium` runs within
+**B. Overflow deprioritization** — flood pure-overflow `batch` while `premium` runs within
 quota:
 
 ```bash
-publish batch   100 &   # far exceeds batch's reserved 1 -> excess is overflow (lane 5)
+publish batch   100 &   # pure overflow (lane 5, evictable)
 publish premium 20  &   # premium reserved (lane 0) -> always jumps ahead
 wait
 ```
 
-- **Priority:** batch's first concurrent request stays `reserved` (lane 2); the rest are `overflow`
-  (lane 5), dispatched only after all reserved and higher-tier overflow. The per-team counter caps at the
-  reserved limit; the excess flows as overflow (not nacked):
+- **Priority:** `batch` traffic has no reserved quota and flows as `overflow` (lane 5, priority `-10`),
+  dispatched only after all reserved and higher-tier overflow (and evictable whenever realtime needs the full
+  pool). `premium`'s per-team counter caps at its reserved limit (`2`); excess flows as overflow (not nacked):
 
   ```bash
-  kubectl -n ${NAMESPACE} exec deploy/redis -- redis-cli GET quota:team:batch     # <= 1
-  kubectl -n ${NAMESPACE} exec deploy/redis -- redis-cli GET quota:team:premium   # independent counter
+  kubectl -n ${NAMESPACE} exec deploy/redis -- redis-cli GET quota:team:premium   # <= 2 (independent counter)
   ```
 
 - **Team isolation:** premium has its own counter, so batch's overload does not use up premium's reserved

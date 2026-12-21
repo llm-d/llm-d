@@ -79,6 +79,7 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
+      # Pure overflow (no reserved quota): unclassified messages default to overflow-batch (-10, evictable).
       - queue_name: "team-batch"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
@@ -86,14 +87,6 @@ ap:
         result_ttl_seconds: 3600
         labels:
           tier: "batch"
-        gate_type: "redis-quota"
-        gate_params:
-          address: "redis:6379"
-          attribute: "team"
-          mode: "concurrency"
-          gating_mode: "classifying"
-          limit: "1"
-          prefix: "quota:"
 
   # Response-feedback worker pool gate (pre-claim on redis-sortedset, zero required params).
   workerPools:

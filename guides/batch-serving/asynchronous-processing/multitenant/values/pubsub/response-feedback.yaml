@@ -68,19 +68,12 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
+      # Pure overflow (no reserved quota): unclassified messages default to overflow-batch (-10, evictable).
       - subscriber_id: "projects/PROJECT_ID/subscriptions/team-batch-requests-sub"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
         labels: {tier: "batch"}
-        gate_type: "redis-quota"
-        gate_params:
-          address: "redis:6379"
-          attribute: "team"
-          mode: "concurrency"
-          gating_mode: "classifying"
-          limit: "1"
-          prefix: "quota:"
 
   # Response-feedback worker pool gate (zero required params, no Prometheus).
   workerPools:
