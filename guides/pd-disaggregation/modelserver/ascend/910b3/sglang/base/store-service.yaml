@@ -6,10 +6,10 @@ metadata:
 spec:
   clusterIP: None
   ports:
-  - name: mf-store
-    port: 22222
-    protocol: TCP
-    targetPort: mf-store
+    - name: mf-store
+      port: 22222
+      protocol: TCP
+      targetPort: mf-store
   # Decode can discover the store while Prefill is starting.
   publishNotReadyAddresses: true
   selector:
