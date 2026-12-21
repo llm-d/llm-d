@@ -77,13 +77,7 @@ For cluster prerequisites, ensure you have the [Intel Resource Drivers for Kuber
 
 ### XPU with RDMA
 
-For P/D disaggregation with RDMA-accelerated KV-cache transfer on Intel XPU, the following additional prerequisites apply:
-
-- An RDMA DRA driver exposing the `dranet-rdma` device class (e.g., [Intel Network Operator for Kubernetes](https://github.com/intel/network-operator)).
-- GPU-NIC PCIe alignment for optimal transfer performance.
-- UCX transport configured with `ib,rc,ze_copy`.
-
-The RDMA overlay (`modelserver/xpu/vllm/rdma/`) reuses the standard XPU vLLM base and adds one RDMA DRA claim per pod plus RDMA-specific UCX transport settings. See the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) for deployment instructions.
+P/D disaggregation on Intel XPU can transfer the KV cache over RDMA with an RDMA overlay. For its prerequisites and deployment, see [Intel XPU with RDMA](../../guides/pd-disaggregation/README.md#intel-xpu-with-rdma) in the P/D Disaggregation guide.
 
 ## Iluvatar
 
@@ -127,7 +121,7 @@ The vLLM image comes from the [`biren-vllm` release component](../../guides/reci
 Download it from <https://developers.birentech.com/resources/images/detail/?tag=26.11.rc1-py310-pt2.9.0-vllm0.16.0-br1xx&digest=sha256%3Afdbef043dea25d99f6baccadf765a761080f24eef7413c0f31f0c8baa1ac151e&listReturn=%2Fresources%2Fimages%2F%3Fseries%3Dbr1xx%26family%3Dinfer%26arch%3Dx86_64&slug=birensupa-smartinfer-vllm> before use.
 
 - [Optimized Baseline](../../guides/optimized-baseline/README.md) `modelserver/biren/vllm/` — co-located P+D, two `TP=8` replicas of Qwen3-32B.
-- [P/D Disaggregation](../../guides/pd-disaggregation/README.md) `modelserver/biren/vllm/` — 1P+1D `NixlConnector` over RDMA (`UCX_TLS=rc_v`).
+- [P/D Disaggregation](../../guides/pd-disaggregation/README.md) with `ACCELERATOR_TYPE=biren`, `MODEL_SERVER=vllm` — 1P+1D `NixlConnector` over RDMA (`UCX_TLS=rc_v`).
 
 ## Moore Threads MTT S5000
 
@@ -137,12 +131,12 @@ paths. The device plugin must expose `mthreads.com/gpu`.
 ### vLLM
 
 - **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/vllm/base`](../../guides/optimized-baseline/modelserver/mthreads/vllm/base/) — Qwen3-32B, TP=8.
-- **P/D disaggregation** (one 8-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA. The [`rdma-sriov`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/) overlay switches the same topology to RDMA over an SR-IOV VF.
+- **[P/D disaggregation](../../guides/pd-disaggregation/README.md)** (one 8-GPU node): `ACCELERATOR_TYPE=mthreads`, `MODEL_SERVER=vllm` — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA. The [`rdma-sriov`](../../guides/pd-disaggregation/sidecar/modelserver/mthreads/vllm/rdma-sriov/) overlay switches the same topology to RDMA over an SR-IOV VF.
 
 ### SGLang
 
 - **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/sglang/base`](../../guides/optimized-baseline/modelserver/mthreads/sglang/base/) — Prefill and Decode in one process (`--tp 8 --ep 8`).
-- **P/D disaggregation** (two 8-GPU nodes): [`guides/pd-disaggregation/modelserver/mthreads/sglang/base`](../../guides/pd-disaggregation/modelserver/mthreads/sglang/base/) — 1P+1D, each TP=8, Mooncake KV transfer.
+- **[P/D disaggregation](../../guides/pd-disaggregation/README.md)** (two 8-GPU nodes): `ACCELERATOR_TYPE=mthreads`, `MODEL_SERVER=sglang` — 1P+1D, each TP=8, Mooncake KV transfer.
 
 See the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) and the [optimized-baseline guide](../../guides/optimized-baseline/README.md).
 

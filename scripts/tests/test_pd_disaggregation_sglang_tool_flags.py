@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-OVERLAY_ROOT = ROOT / "guides/pd-disaggregation/modelserver/gpu/sglang"
+OVERLAY_ROOT = ROOT / "guides/pd-disaggregation/sidecar/modelserver/gpu/sglang"
 OVERLAYS = ["base", "aws", "coreweave", "gke"]
 MODEL_ARG = "--model-path=openai/gpt-oss-120b"
 
