@@ -1,16 +1,10 @@
 ## Coordinator Disaggregation guide: mounts the caller-auth Secret on the EPP.
 ## Layer on top of: each coord-disaggregation*.values.yaml in this directory.
 ##
+## The chart mounts the key "secret" of this Secret at /etc/llm-d/caller-auth.
 ## requestHandler.trustedCallerAuth.secretFile in those files reads the key from
 ## this mount. The README's Installation Instructions, step 1, create the Secret.
 
 router:
-  epp:
-    volumes:
-      - name: caller-auth
-        secret:
-          secretName: llm-d-coordinator-caller-auth
-    volumeMounts:
-      - name: caller-auth
-        mountPath: /etc/llm-d/caller-auth
-        readOnly: true
+  callerAuth:
+    secretName: llm-d-coordinator-caller-auth

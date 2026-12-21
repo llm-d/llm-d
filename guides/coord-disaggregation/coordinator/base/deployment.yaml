@@ -65,6 +65,10 @@ spec:
         - name: caller-auth
           secret:
             secretName: llm-d-coordinator-caller-auth
+            # Only the key that gateway.auth_secret_file reads.
+            items:
+              - key: secret
+                path: secret
 ---
 apiVersion: v1
 kind: Service

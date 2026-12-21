@@ -32,8 +32,9 @@ def _epp(path: Path) -> dict:
 
 
 def _secret_mount_path(volumes: list[dict], mounts: list[dict]) -> str:
-    """Return the read-only mount path of the caller-auth Secret."""
+    """Return the read-only mount path of the caller-auth Secret key file."""
     (volume,) = [v for v in volumes if v.get("secret", {}).get("secretName") == SECRET_NAME]
+    assert volume["secret"]["items"] == [{"key": SECRET_FILE.name, "path": SECRET_FILE.name}]
     (mount,) = [m for m in mounts if m["name"] == volume["name"]]
     assert mount["readOnly"] is True
     return mount["mountPath"]
@@ -60,15 +61,18 @@ def test_epp_keeps_the_transfer_fields_of_signed_calls_only(path: Path) -> None:
 
 @pytest.mark.parametrize("path", EPP_VALUES, ids=lambda p: p.name)
 def test_epp_values_leave_the_mount_to_the_shared_file(path: Path) -> None:
-    # Helm replaces lists across values files, so a list here would drop the mount.
-    epp = _epp(path)
-    assert "volumes" not in epp
-    assert "volumeMounts" not in epp
+    # The chart mounts the Secret of router.callerAuth. A second mount of it in
+    # the EPP values would duplicate the volume name or the mount path.
+    values = _load(path)["router"]
+    assert "callerAuth" not in values
+    assert "volumes" not in values["epp"]
+    assert "volumeMounts" not in values["epp"]
 
 
-def test_epp_mounts_the_secret_at_the_key_file_directory() -> None:
-    epp = _epp(ROUTER_DIR / "caller-auth.values.yaml")
-    assert _secret_mount_path(epp["volumes"], epp["volumeMounts"]) == str(SECRET_FILE.parent)
+def test_shared_file_names_only_the_secret_for_the_chart_to_mount() -> None:
+    # The chart mounts router.callerAuth.secretName at the directory of SECRET_FILE.
+    values = _load(ROUTER_DIR / "caller-auth.values.yaml")
+    assert values == {"router": {"callerAuth": {"secretName": SECRET_NAME}}}
 
 
 def test_coordinator_mounts_the_secret_at_the_key_file_directory() -> None:
