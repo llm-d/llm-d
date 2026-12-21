@@ -7,14 +7,20 @@
 #      an IP).
 #   2. Unauthenticated HTTPS TLS passthrough on port 443 to GitHub, Go module
 #      mirrors, and `storage.googleapis.com` so sandboxes can clone public
-#      repositories and fetch Go dependencies with zero embedded credentials.
+#      repositories and fetch Go dependencies without baking repository or cloud
+#      credentials into the image.
 #
 # Security caveats:
 #   - TLS passthrough operates at L4 and cannot inspect or restrict HTTP verbs
-#     (for example, an unauthenticated POST still reaches an allowlisted host),
-#     though the sandbox carries no embedded credentials or secret injection.
+#     (for example, an unauthenticated POST still reaches an allowlisted host).
 #   - `storage.googleapis.com` fronts all public GCS buckets, not only Go
 #     module downloads.
+#   - `hermes-template.yaml.tmpl` injects `API_SERVER_KEY` into the container
+#     environment, and `--target dev` sandboxes run `terminal` tools as `root`
+#     with `approvals: off`. Because a prompt-injected session can read env vars
+#     and exfiltrate `API_SERVER_KEY` over TLS passthrough to `api.github.com`
+#     or `storage.googleapis.com`, use a dedicated `hermes-api-key` Secret for
+#     dev templates instead of reusing the fleet key.
 #   - For strictly air-gapped, router-only sandboxes (such as `fleet-benchmark/`),
 #     use `hermes-egress-policy.yaml.tmpl` instead.
 #

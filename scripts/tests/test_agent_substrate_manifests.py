@@ -68,6 +68,10 @@ def test_dev_egress_policy_allows_router_and_documented_https_hosts() -> None:
     for host in EXPECTED_DEV_TLS_HOSTS:
         assert host in active
 
+    raw_template = (MANIFESTS / "egress-policy-dev.yaml.tmpl").read_text(encoding="utf-8")
+    assert "API_SERVER_KEY" in raw_template
+    assert "no embedded credentials or secret injection" not in raw_template
+
     if yaml is not None:
         doc = yaml.safe_load(rendered)
         assert doc == {

@@ -7,16 +7,16 @@
 
 Long-horizon AI agents do not behave like stateless single-turn chat clients. Each agent alternates between bursts of multi-turn LLM reasoning and long idle periods waiting on tools, code execution, or human input, while carrying a growing conversation prefix (`4k` to `64k+` tokens) alongside local filesystem and SQLite session state.
 
-This guide deploys one shared two-plane foundation combining **[Agent Substrate](https://github.com/agent-substrate/substrate)** (sub-second gVisor memory and rootfs snapshots) with **`llm-d`** (session-aware routing, prefix-cache and real-time token-load scoring, Host-DRAM KV tiering, and multi-tier priority Flow Control). Deploy this shared foundation once, then run either workload sub-guide on top of it without duplicating inference manifests or actor recipes.
+This guide deploys one shared two-plane foundation combining **[Agent Substrate](https://github.com/agent-substrate/substrate)** (sub-second gVisor memory and rootfs snapshots) with **`llm-d`** (session-aware routing, prefix-cache and real-time token-load scoring, Host-DRAM KV tiering, and multi-tier priority Flow Control). Deploy this shared foundation once, then run workload deployments and sub-guides on top of it without duplicating inference manifests or actor recipes.
 
-## Sub-Guides
+## Workload Profiles & Sub-Guides
 
-Once you deploy and verify the shared stack below, pick a workload sub-guide:
+Once you deploy and verify the shared stack below, pick a workload profile or sub-guide:
 
-| Sub-Guide | Focus | Actor Target & Profile |
+| Workload | Focus | Actor Target & Profile |
 | --- | --- | --- |
 | **[1,000-Agent Fleet Scale Benchmark](./fleet-benchmark/README.md)** | Deploy and benchmark 1,000 stateful Hermes Agent sandboxes across 3 priority tiers, verifying sub-second wake bursts, suspend and resume recall, Host-DRAM KV reuse, and Flow Control isolation (includes a 60-agent small-scale trial). | `actors/hermes` (`--target base`), `HERMES_TOOLSETS=[]`, `AGENT_TURN_TRACE=0` |
-| **Always-On Sandboxed Agents** (`./always-on-agents/README.md`, added in Part 2) | Interactive coding sessions with a zero-wake session gateway, developer toolsets (`[terminal, file]`), per-turn latency tracing, and a live dual-plane observability dashboard. | `actors/hermes` (`--target dev`), `HERMES_TOOLSETS=[terminal, file]`, `AGENT_TURN_TRACE=1` |
+| **Interactive Developer Sandboxes** ([`actors/hermes/`](./actors/hermes/) + [`manifests/egress-policy-dev.yaml.tmpl`](./manifests/egress-policy-dev.yaml.tmpl)) | Interactive coding sandboxes with developer toolsets (`[terminal, file]`), Go `1.27.4` / `git` / `ripgrep` in `/workspace`, outbound HTTPS access for public repositories and Go modules, and per-turn `X-Agent-Turn-Trace` / `agent.turn.trace` telemetry. | `actors/hermes` (`--target dev`), `HERMES_TOOLSETS=[terminal, file]`, `AGENT_TURN_TRACE=1` |
 
 ---
 
@@ -39,12 +39,14 @@ Two planes work together across both interactive sessions and large-scale fleets
      router-only (cleartext HTTP `:80` to `${LLMD_HOST}` and nothing else) and is used by `fleet-benchmark/`.
      [`manifests/egress-policy-dev.yaml.tmpl`](./manifests/egress-policy-dev.yaml.tmpl) adds unauthenticated HTTPS
      TLS passthrough (`:443`) to GitHub, Go module mirrors, and `storage.googleapis.com` for developer sandboxes;
-     TLS passthrough cannot restrict HTTP verbs and `storage.googleapis.com` covers all public GCS buckets (no
-     credentials are embedded, and operators wanting air-gapped sandboxes can swap in
-     `hermes-egress-policy.yaml.tmpl`).
+     TLS passthrough operates at L4 so it cannot restrict HTTP verbs, and `storage.googleapis.com` covers all
+     public GCS buckets (operators wanting air-gapped sandboxes can swap in `hermes-egress-policy.yaml.tmpl`).
    - **Dev sandbox execution posture (`--target dev`)**: Interactive `--target dev` sandboxes run model-issued
-     `terminal` commands as `root` with `approvals: off` inside gVisor, relying on gVisor kernel isolation,
-     `EgressPolicy`, and zero embedded credentials.
+     `terminal` commands as `root` with `approvals: off` inside gVisor. Because
+     [`manifests/hermes-template.yaml.tmpl`](./manifests/hermes-template.yaml.tmpl) injects `API_SERVER_KEY` into the
+     container environment and `egress-policy-dev.yaml.tmpl` allows TLS passthrough to `api.github.com` and
+     `storage.googleapis.com`, a prompt-injected session can read and exfiltrate `API_SERVER_KEY`; use a dedicated
+     `hermes-api-key` Secret for dev templates instead of reusing the fleet key.
 2. **Inference plane (`llm-d`)**:
    - **End-to-end session identity (`X-Session-Id` / `X-Hermes-Session-Id`)**: Callers send `X-Session-Id` (or `X-Hermes-Session-Id` for Hermes-native clients) and `x-llm-d-inference-objective` to each sandbox. Inside the Hermes sandbox, [`actors/hermes/sitecustomize.py`](./actors/hermes/sitecustomize.py) propagates both session headers and the tier header onto outbound `/v1/chat/completions` calls to the `llm-d` Router (and short-circuits `agent-warmup` turns in-process during golden-snapshot creation so zero TCP sockets freeze into the gVisor checkpoint).
    - **Session affinity and Host-DRAM KV tiering (`agent-identity` + `session-affinity-scorer`)**:
@@ -70,7 +72,7 @@ Two planes work together across both interactive sessions and large-scale fleets
 
 ### Shared Assets
 
-Both sub-guides consume these shared directories and manifests under `guides/agent-substrate/`:
+Workloads consume these shared directories and manifests under `guides/agent-substrate/`:
 
 | Directory / File | Plane | Role |
 | --- | --- | --- |
@@ -97,11 +99,7 @@ Both sub-guides consume these shared directories and manifests under `guides/age
     `ate-setup` deploy replaces the list, so preserve existing IDs when updating it; see [Reaching actors
     through the ingress
     router](https://github.com/ai-on-gke/substrate-gke#reaching-actors-through-the-ingress-router).
-  - **`ate-api-server` namespace label (`ate.dev/api-access=true`)**: Workloads in `${NAMESPACE}` that call `api.ate-system.svc:443` directly (such as `session-gateway`) require the namespace label `ate.dev/api-access=true` so the `ate-system` NetworkPolicy admits them:
-
-    ```bash
-    kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
-    ```
+  - **`ate-api-server` namespace label (`ate.dev/api-access=true`)**: Workloads in `${NAMESPACE}` that call `api.ate-system.svc:443` directly require the namespace label `ate.dev/api-access=true` so the `ate-system` NetworkPolicy admits them (applied in [Create Namespace and Secrets](#create-namespace-and-secrets)).
 
   - **Private container registry pulls on GKE (`atelet` Artifact Registry reader)**: On GKE clusters with Workload Identity enabled, `atelet` pulls actor images as the `ate-system/atelet` Kubernetes ServiceAccount rather than the node's GCE ServiceAccount. If your container registry is private (for example, Google Artifact Registry), grant `roles/artifactregistry.reader` on the repository to `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/ate-system/sa/atelet`.
 
@@ -162,11 +160,13 @@ kubectl apply -f https://github.com/llm-d/llm-d-router/${ROUTER_RELEASE_URL}/man
 
 ### Create Namespace and Secrets
 
-Create the target namespace, your Hugging Face token secret, and a `hermes-api-key` secret (`>= 16` random hex bytes, never committed to Git). The key is created once and preserved on re-runs because each `ActorTemplate` bakes it in:
+Create the target namespace (labeled with `ate.dev/api-access=true` so workloads calling `api.ate-system.svc:443` pass the `ate-system` NetworkPolicy), your Hugging Face token secret, and a `hermes-api-key` secret (`>= 16` random hex bytes, never committed to Git). The key is created once and preserved on re-runs because each `ActorTemplate` bakes it in:
 
 <!-- guide:prerequisites.namespace start -->
 ```bash
 kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
 ```
 <!-- guide:prerequisites.namespace end -->
 
@@ -326,10 +326,10 @@ done
 ```
 <!-- guide:verify.tests.prefix_cache_metrics end -->
 
-With the shared `llm-d` stack verified, continue to a sub-guide:
+With the shared `llm-d` stack verified, continue to a workload:
 
 - **[1,000-Agent Fleet Scale Benchmark](./fleet-benchmark/README.md)** to deploy 1,000 (or 60) Hermes Agent sandboxes, run wake bursts, verify suspend and resume recall, and compare routing against a random baseline.
-- **Always-On Sandboxed Agents** (`./always-on-agents/README.md`, added in Part 2) to deploy the zero-wake Session Gateway, developer sandboxes, web chat UI, and dual-plane observability dashboard.
+- **Interactive Developer Sandboxes** (`actors/hermes` `--target dev` with [`manifests/egress-policy-dev.yaml.tmpl`](./manifests/egress-policy-dev.yaml.tmpl)) to build and deploy `--target dev` sandboxes with `[terminal, file]`, `HERMES_CWD=/workspace`, and `AGENT_TURN_TRACE=1`.
 
 ---
 
@@ -375,7 +375,7 @@ export INFRA_PROVIDER=gke
 
 #### Actor Images in Artifact Registry
 
-Configure Docker for Artifact Registry before pushing actor or gateway images from either sub-guide, and make sure `ate-system/atelet` has `roles/artifactregistry.reader` on private repositories (see [Prerequisites](#prerequisites)):
+Configure Docker for Artifact Registry before pushing actor images, and make sure `ate-system/atelet` has `roles/artifactregistry.reader` on private repositories (see [Prerequisites](#prerequisites)):
 
 ```bash
 gcloud auth configure-docker <region>-docker.pkg.dev

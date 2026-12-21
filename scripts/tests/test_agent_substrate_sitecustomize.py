@@ -961,3 +961,197 @@ def test_real_aiohttp_and_httpx_end_to_end_middleware_bridge_and_sse_trace(
     assert "x-hermes-session-id" not in github_hdrs
     assert "x-llm-d-inference-objective" not in github_hdrs
     assert json.loads(github_body) == {"model": "other", "messages": []}
+
+
+# --- review fixes: duplicate headers, scheme matching, transfer-encoding, >32 trace cap, idempotency
+
+
+class _MultiHeaders:
+    """Minimal multi-value header mapping preserving duplicate insertion order."""
+
+    def __init__(self, pairs: list[tuple[str, str]]) -> None:
+        self._pairs = list(pairs)
+
+    def items(self):
+        return list(self._pairs)
+
+
+def test_duplicate_inbound_headers_keep_first_value(hook) -> None:
+    inbound = _MultiHeaders(
+        [
+            ("X-Hermes-Session-Id", "real-session-1"),
+            ("x-hermes-session-id", "agent-warmup-spoof"),
+            ("X-Session-Id", "generic-1"),
+            ("x-session-id", "agent-warmup-spoof-2"),
+        ]
+    )
+    sanitized = hook._sanitize_headers(inbound)
+    assert sanitized == {
+        "x-session-id": "generic-1",
+        "x-hermes-session-id": "real-session-1",
+    }
+    assert not hook._is_warmup_session(sanitized)
+
+
+def test_scheme_mismatch_and_non_http_schemes_are_rejected(hook, monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_BASE_URL", "https://router.example:8443/v1")
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    calls: list = []
+    trace_token = hook._TURN_TRACE.set(calls)
+    try:
+        plaintext = _Request(
+            "POST",
+            "http://router.example:8443/v1/chat/completions",
+            {"content-type": "application/json"},
+            json.dumps({"model": "m", "messages": []}).encode("utf-8"),
+        )
+        _send(hook, plaintext, TURN)
+    finally:
+        hook._TURN_TRACE.reset(trace_token)
+
+    assert hook.sent == [plaintext]
+    assert "x-hermes-session-id" not in {k.lower() for k in plaintext.headers}
+    assert json.loads(plaintext.read()) == {"model": "m", "messages": []}
+    assert calls == []
+    assert hook._normalize_host_port("ftp", "router.example", 21) is None
+    assert hook._normalize_host_port("ws", "router.example", 80) is None
+    assert hook._normalize_host_port("HTTPS", "Router.Example", None) == ("https", "router.example", 443)
+
+
+def test_transfer_encoding_is_dropped_when_body_is_rewritten(hook) -> None:
+    req = _Request(
+        "POST",
+        f"{LLMD}/chat/completions",
+        {
+            "content-type": "application/json",
+            "Content-Length": "1",
+            "Transfer-Encoding": "chunked",
+        },
+        json.dumps({"model": "m", "messages": []}).encode("utf-8"),
+    )
+    _send(hook, req, TURN)
+    (sent,) = hook.sent
+    lower_keys = {k.lower() for k in sent.headers}
+    assert "content-length" not in lower_keys
+    assert "transfer-encoding" not in lower_keys
+
+
+def test_turn_trace_counts_dropped_calls_and_includes_duration_beyond_32(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    monkeypatch.setenv("WARMUP_DONE_FILE", str(tmp_path / "agent-warmup-done"))
+    (tmp_path / "agent-warmup-done").write_text("", encoding="utf-8")
+
+    # Give each upstream call a small deterministic duration (> 0) via monotonic advance.
+    fake_now = [100.0]
+    monkeypatch.setattr(time_mod := __import__("time"), "monotonic", lambda: fake_now[0])
+
+    def _slow_resp(req):
+        fake_now[0] += 0.01  # 10 ms per LLM call
+        return _Response(
+            200,
+            headers={"content-type": "application/json"},
+            json={"id": "c1", "model": "Qwen/Qwen3-32B", "choices": [{"finish_reason": "stop"}]},
+            request=req,
+        )
+
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path, response_factory=_slow_resp)
+    app = web_mod.Application()
+    mw = app.middlewares[0]
+    req = types.SimpleNamespace(method="POST", path="/v1/chat/completions", headers=dict(TURN))
+
+    async def many_calls_handler(request):
+        client = sys.modules["httpx"].Client()
+        for _ in range(35):
+            client.send(_chat({"model": "Qwen/Qwen3-32B", "messages": []}))
+        fake_now[0] += 0.05  # 50 ms actor overhead
+        return web_mod.Response(body=b'{"choices":[]}')
+
+    resp = asyncio.run(mw(req, many_calls_handler))
+    trace = json.loads(resp.headers["X-Agent-Turn-Trace"])
+    assert trace["llm_call_count"] == 35
+    assert 0 < len(trace["calls"]) <= 32
+    assert trace["truncated"] is True
+    assert trace["inference_ms"] == pytest.approx(350.0, abs=0.5)
+    assert trace["turn_server_ms"] == pytest.approx(400.0, abs=0.5)
+    assert trace["actor_exec_ms"] == pytest.approx(50.0, abs=0.5)
+
+    # Streaming turn uses the 65536-byte SSE cap so all 32 retained calls fit while still
+    # reporting llm_call_count=35, truncated=True, and total inference_ms=350.0.
+    async def many_calls_sse_handler(request):
+        resp_sse = web_mod.StreamResponse(content_type="text/event-stream")
+        await resp_sse.prepare(request)
+        client = sys.modules["httpx"].Client()
+        for _ in range(35):
+            client.send(_chat({"model": "Qwen/Qwen3-32B", "messages": []}))
+        fake_now[0] += 0.05
+        await resp_sse.write(b"data: [DONE]\n\n")
+        return resp_sse
+
+    sse_resp = asyncio.run(mw(req, many_calls_sse_handler))
+    wire = b"".join(sse_resp.written).decode("utf-8")
+    trace_line = [ln for ln in wire.splitlines() if ln.startswith("data: {")][0]
+    sse_trace = json.loads(trace_line[6:])
+    assert sse_trace["llm_call_count"] == 35
+    assert len(sse_trace["calls"]) == 32
+    assert sse_trace["truncated"] is True
+    assert sse_trace["inference_ms"] == pytest.approx(350.0, abs=0.5)
+    assert sse_trace["turn_server_ms"] == pytest.approx(400.0, abs=0.5)
+    assert sse_trace["actor_exec_ms"] == pytest.approx(50.0, abs=0.5)
+
+
+def test_serialize_turn_trace_snapshots_call_dicts_inside_lock(hook) -> None:
+    call_entry = {"duration_ms": 25.0, "model": "m", "finish_reason": "stop"}
+    calls = [call_entry]
+    encoded = hook._serialize_turn_trace(calls, turn_server_ms=30.0)
+    call_entry["duration_ms"] = 999.0
+    parsed = json.loads(encoded)
+    assert parsed["inference_ms"] == 25.0
+    assert parsed["calls"][0]["duration_ms"] == 25.0
+
+
+def test_hook_installers_are_idempotent_and_do_not_double_wrap(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("AGENT_TURN_TRACE", "1")
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+    httpx_mod = sys.modules["httpx"]
+
+    send_before = httpx_mod.Client.send
+    asend_before = httpx_mod.AsyncClient.send
+    exec_before = asyncio.BaseEventLoop.run_in_executor
+
+    assert getattr(send_before, "_llmd_trace_wrapped", False) is True
+    assert getattr(asend_before, "_llmd_trace_wrapped", False) is True
+    assert getattr(exec_before, "_llmd_trace_wrapped", False) is True
+
+    mod._install_httpx_hook()
+    mod._install_context_executor_propagation()
+
+    assert httpx_mod.Client.send is send_before
+    assert httpx_mod.AsyncClient.send is asend_before
+    assert asyncio.BaseEventLoop.run_in_executor is exec_before
+
+    calls: list = []
+    trace_token = mod._TURN_TRACE.set(calls)
+    try:
+        _send(mod, _chat({"model": "Qwen/Qwen3-32B", "messages": []}), TURN)
+    finally:
+        mod._TURN_TRACE.reset(trace_token)
+    assert len(calls) == 1
+
+
+def test_stream_write_skips_env_lookup_when_trace_state_is_absent(
+    monkeypatch, tmp_path
+) -> None:
+    mod, web_mod = _load_hook_with_aiohttp(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        mod,
+        "_turn_trace_enabled",
+        lambda: (_ for _ in ()).throw(AssertionError("_turn_trace_enabled should not run")),
+    )
+    resp = web_mod.StreamResponse(content_type="text/event-stream")
+    asyncio.run(resp.prepare(None))
+    asyncio.run(resp.write(b"data: [DONE]\n\n"))
+    assert b"".join(resp.written) == b"data: [DONE]\n\n"

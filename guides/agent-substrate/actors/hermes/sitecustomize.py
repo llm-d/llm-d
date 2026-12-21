@@ -17,7 +17,8 @@ sandboxes talk directly to the llm-d Router (`MODEL_BASE_URL`) with no proxy:
      `X-Session-Id` onto `X-Hermes-Session-Id` for Hermes's local session
      store when `X-Hermes-Session-Id` is absent, and attaches the captured
      headers only to outbound `httpx` requests matching `MODEL_BASE_URL`'s
-     host and port (failing closed when `MODEL_BASE_URL` is unset).
+     scheme (`http`/`https`), host, and port (failing closed when
+     `MODEL_BASE_URL` is unset).
   3. Defaults `chat_template_kwargs.enable_thinking = False` on outbound
      `/chat/completions` payloads targeting `MODEL_BASE_URL` so reasoning-
      default models (`Qwen/Qwen3-32B`) emit concise visible replies within
@@ -78,12 +79,20 @@ _SSE_DONE_MARKERS = (b"data: [DONE]\n\n", b"data: [DONE]\r\n\r\n")
 class _TurnTraceState:
     """Per-turn trace context linking recorded LLM calls, start time, and SSE emission."""
 
-    __slots__ = ("calls", "turn_start", "sse_emitted")
+    __slots__ = (
+        "calls",
+        "turn_start",
+        "sse_emitted",
+        "dropped_count",
+        "dropped_duration_ms",
+    )
 
     def __init__(self, calls: list[dict[str, Any]], turn_start: float) -> None:
         self.calls = calls
         self.turn_start = turn_start
         self.sse_emitted = False
+        self.dropped_count = 0
+        self.dropped_duration_ms = 0.0
 
 
 _TURN_HEADERS: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
@@ -109,7 +118,9 @@ def _turn_trace_enabled() -> bool:
 
 def _sanitize_headers(raw_headers) -> dict[str, str]:
     extracted: dict[str, str] = {}
-    lowered = {str(k).lower(): v for k, v in raw_headers.items()}
+    lowered: dict[str, Any] = {}
+    for k, v in raw_headers.items():
+        lowered.setdefault(str(k).lower(), v)
     for name in _FORWARDED_HEADERS:
         val = (lowered.get(name) or "").strip()
         if val and _SAFE_HEADER_RE.fullmatch(val):
@@ -138,19 +149,20 @@ def _format_target_host(url) -> str:
 
 def _normalize_host_port(
     scheme: str, host: str | None, port: int | None
-) -> tuple[str, int | None] | None:
+) -> tuple[str, str, int] | None:
     if not host:
         return None
     scheme_l = (scheme or "").lower()
-    if port is None:
-        if scheme_l == "http":
-            port = 80
-        elif scheme_l == "https":
-            port = 443
-    return (host.lower(), port)
+    if scheme_l == "http":
+        port = 80 if port is None else port
+    elif scheme_l == "https":
+        port = 443 if port is None else port
+    else:
+        return None
+    return (scheme_l, host.lower(), port)
 
 
-def _model_base_target() -> tuple[str, int | None] | None:
+def _model_base_target() -> tuple[str, str, int] | None:
     raw = (os.environ.get("MODEL_BASE_URL") or "").strip()
     if not raw:
         return None
@@ -162,7 +174,7 @@ def _model_base_target() -> tuple[str, int | None] | None:
     return _normalize_host_port(parsed.scheme, parsed.hostname, port)
 
 
-def _request_target(url) -> tuple[str, int | None] | None:
+def _request_target(url) -> tuple[str, str, int] | None:
     host = getattr(url, "host", None)
     scheme = getattr(url, "scheme", None)
     port = getattr(url, "port", None)
@@ -180,7 +192,7 @@ def _request_target(url) -> tuple[str, int | None] | None:
 
 
 def _is_model_target(request) -> bool:
-    """Return True only when `request.url` matches `MODEL_BASE_URL`'s host and port.
+    """Return True only when `request.url` matches `MODEL_BASE_URL`'s scheme, host, and port.
 
     Fails closed (returns False) when `MODEL_BASE_URL` is unset or unparseable so
     session/tier headers, body rewrites, and tracing never leak to other hosts.
@@ -190,18 +202,6 @@ def _is_model_target(request) -> bool:
         return False
     req_target = _request_target(getattr(request, "url", None))
     return req_target is not None and req_target == target
-
-
-def _extract_request_model(raw_body: bytes) -> str | None:
-    if not raw_body:
-        return None
-    try:
-        parsed = json.loads(raw_body.decode("utf-8"))
-        if isinstance(parsed, dict) and parsed.get("model"):
-            return str(parsed["model"])
-    except Exception:
-        pass
-    return None
 
 
 def _coerce_int(val: Any) -> int | None:
@@ -271,10 +271,21 @@ class _SSETraceTap:
 
     _MAX_LINE_BUF = 65536
 
-    def __init__(self, entry: dict[str, Any], t0: float, *, parse_sse: bool) -> None:
+    def __init__(
+        self,
+        entry: dict[str, Any],
+        t0: float,
+        *,
+        parse_sse: bool,
+        trace_state: _TurnTraceState | None = None,
+        dropped: bool = False,
+    ) -> None:
         self._entry = entry
         self._t0 = t0
         self._parse_sse = parse_sse
+        self._trace_state = trace_state
+        self._dropped = dropped
+        self._recorded_duration_ms = float(entry.get("duration_ms") or 0.0)
         self._buf = bytearray()
         self._finished = False
 
@@ -319,9 +330,23 @@ class _SSETraceTap:
                 self._buf.clear()
             duration_ms = round((time.monotonic() - self._t0) * 1000.0, 2)
             with _TRACE_APPEND_LOCK:
-                self._entry["duration_ms"] = duration_ms
+                if self._dropped:
+                    if self._trace_state is not None:
+                        self._trace_state.dropped_duration_ms += (
+                            duration_ms - self._recorded_duration_ms
+                        )
+                else:
+                    self._entry["duration_ms"] = duration_ms
         except Exception:
             pass
+
+
+def _record_dropped_call(
+    trace_state: _TurnTraceState | None, duration_ms: float
+) -> None:
+    if trace_state is not None:
+        trace_state.dropped_count += 1
+        trace_state.dropped_duration_ms += duration_ms
 
 
 def _attach_trace_entry(
@@ -334,6 +359,7 @@ def _attach_trace_entry(
     started_at: float,
     t0: float,
     is_async: bool,
+    trace_state: _TurnTraceState | None = None,
 ) -> None:
     try:
         headers = response.headers
@@ -360,33 +386,25 @@ def _attach_trace_entry(
         content_encoding = (headers.get("content-encoding") or "").strip().lower()
         is_closed = bool(getattr(response, "is_closed", False))
 
-        if (
-            is_closed
-            and "text/event-stream" not in content_type
-            and ("json" in content_type or not content_type)
-        ):
-            try:
-                raw_content = response.content
-                if raw_content:
-                    parsed = json.loads(raw_content.decode("utf-8"))
-                    if isinstance(parsed, dict):
-                        _apply_completion_payload(entry, parsed)
-            except Exception:
-                pass
-        elif (
-            is_closed
-            and "text/event-stream" in content_type
-            and content_encoding in ("", "identity")
-        ):
-            tap = _SSETraceTap(entry, t0, parse_sse=True)
-            tap.feed(getattr(response, "content", b"") or b"")
-            tap.finish()
-        elif not is_closed:
+        if not is_closed:
+            with _TRACE_APPEND_LOCK:
+                is_dropped = len(trace_list) >= _MAX_TRACE_CALLS
+                if is_dropped:
+                    _record_dropped_call(trace_state, duration_ms)
+                else:
+                    trace_list.append(entry)
             parse_sse = (
-                "text/event-stream" in content_type
+                not is_dropped
+                and "text/event-stream" in content_type
                 and content_encoding in ("", "identity")
             )
-            tap = _SSETraceTap(entry, t0, parse_sse=parse_sse)
+            tap = _SSETraceTap(
+                entry,
+                t0,
+                parse_sse=parse_sse,
+                trace_state=trace_state,
+                dropped=is_dropped,
+            )
             inner_stream = getattr(response, "stream", None)
             async_stream_cls = getattr(httpx_mod, "AsyncByteStream", None)
             sync_stream_cls = getattr(httpx_mod, "SyncByteStream", None)
@@ -428,10 +446,38 @@ def _attach_trace_entry(
                         inner_stream.close()
 
                 response.stream = _TracingSyncStream()
+            return
+
+        with _TRACE_APPEND_LOCK:
+            if len(trace_list) >= _MAX_TRACE_CALLS:
+                _record_dropped_call(trace_state, duration_ms)
+                return
+
+        if (
+            "text/event-stream" not in content_type
+            and ("json" in content_type or not content_type)
+        ):
+            try:
+                raw_content = response.content
+                if raw_content:
+                    parsed = json.loads(raw_content.decode("utf-8"))
+                    if isinstance(parsed, dict):
+                        _apply_completion_payload(entry, parsed)
+            except Exception:
+                pass
+        elif (
+            "text/event-stream" in content_type
+            and content_encoding in ("", "identity")
+        ):
+            tap = _SSETraceTap(entry, t0, parse_sse=True)
+            tap.feed(getattr(response, "content", b"") or b"")
+            tap.finish()
 
         with _TRACE_APPEND_LOCK:
             if len(trace_list) < _MAX_TRACE_CALLS:
                 trace_list.append(entry)
+            else:
+                _record_dropped_call(trace_state, entry["duration_ms"])
     except Exception:
         # Tracing must never interfere with returning the LLM response.
         pass
@@ -442,20 +488,31 @@ def _serialize_turn_trace(
     *,
     turn_server_ms: float,
     max_bytes: int = _MAX_TRACE_HEADER_BYTES,
+    state: _TurnTraceState | None = None,
+    dropped_count: int = 0,
+    dropped_duration_ms: float = 0.0,
 ) -> str:
     with _TRACE_APPEND_LOCK:
-        snapshot = list(calls)
+        snapshot = [dict(c) for c in calls]
+        if state is not None:
+            dropped_cnt = state.dropped_count
+            dropped_ms = state.dropped_duration_ms
+        else:
+            dropped_cnt = dropped_count
+            dropped_ms = dropped_duration_ms
     inference_ms = round(
-        sum(float(c.get("duration_ms") or 0.0) for c in snapshot), 2
+        sum(float(c.get("duration_ms") or 0.0) for c in snapshot) + dropped_ms, 2
     )
     actor_exec_ms = round(max(0.0, turn_server_ms - inference_ms), 2)
     payload: dict[str, Any] = {
         "turn_server_ms": turn_server_ms,
         "inference_ms": inference_ms,
         "actor_exec_ms": actor_exec_ms,
-        "llm_call_count": len(snapshot),
+        "llm_call_count": len(snapshot) + dropped_cnt,
         "calls": snapshot,
     }
+    if dropped_cnt > 0:
+        payload["truncated"] = True
     encoded = json.dumps(payload, separators=(",", ":"))
     if len(encoded.encode("utf-8")) <= max_bytes:
         return encoded
@@ -513,6 +570,7 @@ def _inject_sse_turn_trace(
         state.calls,
         turn_server_ms=turn_server_ms,
         max_bytes=_MAX_TRACE_SSE_BYTES,
+        state=state,
     )
     trace_frame = (
         b"event: agent.turn.trace\ndata: " + encoded.encode("utf-8") + b"\n\n"
@@ -537,12 +595,15 @@ def _set_identity_accept_encoding(request) -> None:
 
 def _install_context_executor_propagation() -> None:
     orig_run_in_executor = asyncio.BaseEventLoop.run_in_executor
+    if getattr(orig_run_in_executor, "_llmd_trace_wrapped", False):
+        return
 
     @functools.wraps(orig_run_in_executor)
     def _wrapped_run_in_executor(self, executor, func, *args):
         ctx = contextvars.copy_context()
         return orig_run_in_executor(self, executor, ctx.run, func, *args)
 
+    _wrapped_run_in_executor._llmd_trace_wrapped = True  # type: ignore[attr-defined]
     asyncio.BaseEventLoop.run_in_executor = _wrapped_run_in_executor  # type: ignore[assignment]
 
 
@@ -603,6 +664,7 @@ def _install_aiohttp_hook() -> None:
                 resp.headers["X-Agent-Turn-Trace"] = _serialize_turn_trace(
                     trace_calls,
                     turn_server_ms=turn_server_ms,
+                    state=trace_state,
                 )
             return resp
         finally:
@@ -634,10 +696,9 @@ def _install_aiohttp_hook() -> None:
             @functools.wraps(orig_write)
             async def _wrapped_stream_write(self, data):
                 try:
-                    if _turn_trace_enabled():
-                        rewritten = _inject_sse_turn_trace(
-                            self, data, _TURN_TRACE_STATE.get()
-                        )
+                    state = _TURN_TRACE_STATE.get()
+                    if state is not None and _turn_trace_enabled():
+                        rewritten = _inject_sse_turn_trace(self, data, state)
                         if rewritten is not None:
                             data = rewritten
                 except Exception:
@@ -732,12 +793,15 @@ def _make_warmup_response(httpx_mod, request, raw_body: bytes = b""):
     )
 
 
-def _prepare_or_short_circuit(httpx_mod, request, raw_body: bytes):
-    """`raw_body` is the request body the caller already read: `request.read()`
-    on the sync path, `await request.aread()` on the async path."""
-    if not _is_model_target(request):
-        return request, None
+def _prepare_or_short_circuit(
+    httpx_mod, request, raw_body: bytes
+) -> tuple[Any, Any, str | None]:
+    """Attach turn headers, short-circuit warmup, and extract/normalize chat body.
 
+    Caller must verify `_is_model_target(request)` before invoking. `raw_body` is
+    the request body already read (`request.read()` on sync, `await request.aread()`
+    on async).
+    """
     turn_headers = _TURN_HEADERS.get()
     existing_headers = {str(hk).lower() for hk in request.headers}
     for k, v in turn_headers.items():
@@ -747,12 +811,15 @@ def _prepare_or_short_circuit(httpx_mod, request, raw_body: bytes):
     if _is_warmup_session(turn_headers) or (
         raw_body and _WARMUP_BYTES in raw_body and not os.path.exists(_WARMUP_DONE_FILE)
     ):
-        return request, _make_warmup_response(httpx_mod, request, raw_body)
+        return request, _make_warmup_response(httpx_mod, request, raw_body), None
 
+    req_model: str | None = None
     if request.method == "POST" and request.url.path.endswith("/chat/completions"):
         try:
             payload = json.loads(raw_body.decode("utf-8"))
             if isinstance(payload, dict):
+                if payload.get("model"):
+                    req_model = str(payload["model"])
                 ct_kwargs = payload.get("chat_template_kwargs")
                 if not isinstance(ct_kwargs, dict):
                     ct_kwargs = {}
@@ -763,7 +830,7 @@ def _prepare_or_short_circuit(httpx_mod, request, raw_body: bytes):
                     headers = {
                         k: v
                         for k, v in request.headers.items()
-                        if k.lower() != "content-length"
+                        if k.lower() not in ("content-length", "transfer-encoding")
                     }
                     request = httpx_mod.Request(
                         method=request.method,
@@ -774,91 +841,103 @@ def _prepare_or_short_circuit(httpx_mod, request, raw_body: bytes):
                     )
         except Exception:
             pass
-    return request, None
+    return request, None, req_model
 
 
 def _install_httpx_hook() -> None:
     import httpx  # type: ignore[import-not-found]
 
     orig_send = httpx.Client.send
+    if not getattr(orig_send, "_llmd_trace_wrapped", False):
+
+        @functools.wraps(orig_send)
+        def _wrapped_send(self, request, *args, **kwargs):
+            if not _is_model_target(request):
+                return orig_send(self, request, *args, **kwargs)
+
+            raw_body = request.read() if request.method == "POST" else b""
+            request, warmup_resp, req_model = _prepare_or_short_circuit(
+                httpx, request, raw_body
+            )
+            if warmup_resp is not None:
+                return warmup_resp
+
+            trace_list = _TURN_TRACE.get()
+            should_trace = (
+                trace_list is not None
+                and request.method == "POST"
+                and request.url.path.endswith("/chat/completions")
+                and _turn_trace_enabled()
+            )
+            if not should_trace:
+                return orig_send(self, request, *args, **kwargs)
+
+            _set_identity_accept_encoding(request)
+            started_at = time.time()
+            t0 = time.monotonic()
+            response = orig_send(self, request, *args, **kwargs)
+            _attach_trace_entry(
+                httpx,
+                trace_list,
+                request,
+                response,
+                req_model=req_model,
+                started_at=started_at,
+                t0=t0,
+                is_async=False,
+                trace_state=_TURN_TRACE_STATE.get(),
+            )
+            return response
+
+        _wrapped_send._llmd_trace_wrapped = True  # type: ignore[attr-defined]
+        httpx.Client.send = _wrapped_send  # type: ignore[assignment]
+
     orig_async_send = httpx.AsyncClient.send
+    if not getattr(orig_async_send, "_llmd_trace_wrapped", False):
 
-    @functools.wraps(orig_send)
-    def _wrapped_send(self, request, *args, **kwargs):
-        if not _is_model_target(request):
-            return orig_send(self, request, *args, **kwargs)
+        @functools.wraps(orig_async_send)
+        async def _wrapped_async_send(self, request, *args, **kwargs):
+            if not _is_model_target(request):
+                return await orig_async_send(self, request, *args, **kwargs)
 
-        raw_body = request.read() if request.method == "POST" else b""
-        request, warmup_resp = _prepare_or_short_circuit(httpx, request, raw_body)
-        if warmup_resp is not None:
-            return warmup_resp
+            # An async caller may pass an AsyncByteStream, which the synchronous
+            # request.read() refuses to read.
+            raw_body = await request.aread() if request.method == "POST" else b""
+            request, warmup_resp, req_model = _prepare_or_short_circuit(
+                httpx, request, raw_body
+            )
+            if warmup_resp is not None:
+                return warmup_resp
 
-        trace_list = _TURN_TRACE.get() if _turn_trace_enabled() else None
-        should_trace = (
-            trace_list is not None
-            and request.method == "POST"
-            and request.url.path.endswith("/chat/completions")
-        )
-        if not should_trace:
-            return orig_send(self, request, *args, **kwargs)
+            trace_list = _TURN_TRACE.get()
+            should_trace = (
+                trace_list is not None
+                and request.method == "POST"
+                and request.url.path.endswith("/chat/completions")
+                and _turn_trace_enabled()
+            )
+            if not should_trace:
+                return await orig_async_send(self, request, *args, **kwargs)
 
-        _set_identity_accept_encoding(request)
-        req_model = _extract_request_model(raw_body)
-        started_at = time.time()
-        t0 = time.monotonic()
-        response = orig_send(self, request, *args, **kwargs)
-        _attach_trace_entry(
-            httpx,
-            trace_list,
-            request,
-            response,
-            req_model=req_model,
-            started_at=started_at,
-            t0=t0,
-            is_async=False,
-        )
-        return response
+            _set_identity_accept_encoding(request)
+            started_at = time.time()
+            t0 = time.monotonic()
+            response = await orig_async_send(self, request, *args, **kwargs)
+            _attach_trace_entry(
+                httpx,
+                trace_list,
+                request,
+                response,
+                req_model=req_model,
+                started_at=started_at,
+                t0=t0,
+                is_async=True,
+                trace_state=_TURN_TRACE_STATE.get(),
+            )
+            return response
 
-    @functools.wraps(orig_async_send)
-    async def _wrapped_async_send(self, request, *args, **kwargs):
-        if not _is_model_target(request):
-            return await orig_async_send(self, request, *args, **kwargs)
-
-        # An async caller may pass an AsyncByteStream, which the synchronous
-        # request.read() refuses to read.
-        raw_body = await request.aread() if request.method == "POST" else b""
-        request, warmup_resp = _prepare_or_short_circuit(httpx, request, raw_body)
-        if warmup_resp is not None:
-            return warmup_resp
-
-        trace_list = _TURN_TRACE.get() if _turn_trace_enabled() else None
-        should_trace = (
-            trace_list is not None
-            and request.method == "POST"
-            and request.url.path.endswith("/chat/completions")
-        )
-        if not should_trace:
-            return await orig_async_send(self, request, *args, **kwargs)
-
-        _set_identity_accept_encoding(request)
-        req_model = _extract_request_model(raw_body)
-        started_at = time.time()
-        t0 = time.monotonic()
-        response = await orig_async_send(self, request, *args, **kwargs)
-        _attach_trace_entry(
-            httpx,
-            trace_list,
-            request,
-            response,
-            req_model=req_model,
-            started_at=started_at,
-            t0=t0,
-            is_async=True,
-        )
-        return response
-
-    httpx.Client.send = _wrapped_send  # type: ignore[assignment]
-    httpx.AsyncClient.send = _wrapped_async_send  # type: ignore[assignment]
+        _wrapped_async_send._llmd_trace_wrapped = True  # type: ignore[attr-defined]
+        httpx.AsyncClient.send = _wrapped_async_send  # type: ignore[assignment]
 
 
 for _installer in (

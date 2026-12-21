@@ -46,6 +46,7 @@ prerequisites:
 
   namespace:
     - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
+    - run: kubectl label namespace ${NAMESPACE} ate.dev/api-access=true --overwrite
 
   secrets:
     - skip_in: [ci]
