@@ -9,3 +9,22 @@ resources:
 
 components:
   - ../../../../../recipes/modelserver/components/images/cpu-vllm/release
+
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: precise-prefix-cache-routing-tokenizer
+    patch: |-
+      # vLLM's names for the rendering flags of ../base/patch-sglang.yaml. A pool
+      # without the tool flags answers 400 to every request that carries tools.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-auto-tool-choice"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--tool-call-parser=hermes"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--reasoning-parser=qwen3"

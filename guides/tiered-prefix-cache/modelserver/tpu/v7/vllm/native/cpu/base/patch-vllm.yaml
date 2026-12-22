@@ -5,11 +5,16 @@
 # --gpu-memory-utilization=0.90 so HBM holds as much KV as it safely can.
 #
 # Tier sizing fills the lower-latency tiers first: HBM at 0.90, then host DRAM.
-# cpu_bytes_to_use is per DP engine: 32 GiB x 8 engines = 256 GiB pinned host tier per
+# cpu_bytes_to_use is per DP engine: 40 GiB x 8 engines = 320 GiB pinned host tier per
 # pod, plus 8 x 16 GiB TPU_PREMAPPED_BUFFER_SIZE staging buffers, inside the 850Gi
 # request (tpu7x-standard-4t has ~919 GiB allocatable). 64 GiB per engine also fits but
-# measured 798 GiB RSS, leaving ~50 GiB headroom; 32 GiB is the validated default. The fs variant layers the
-# filesystem tier on top of this, it does not replace it.
+# measured 798 GiB RSS, leaving ~50 GiB headroom. The fs variant layers the filesystem
+# tier on top of this, it does not replace it.
+#
+# --block-size=768 with --max-num-batched-tokens=1024 / --max-num-seqs=8 is sized for long
+# multi-turn agentic traffic: at a 262k context each engine's HBM holds only a handful of
+# full-length sequences, and 768-token blocks keep the recomputed tail of each prompt
+# short. The router's blockSizeTokens must equal --block-size.
 #
 # Qwen3.5 is a hybrid (Gated DeltaNet + attention) model: --mamba-cache-mode=align and
 # --no-disable-hybrid-kv-cache-manager keep the linear-attention state prefix-cacheable
@@ -33,7 +38,7 @@ spec:
           args:
             - "Qwen/Qwen3.5-397B-A17B-FP8"
             - "--kv-transfer-config"
-            - '{"kv_connector":"TPURaidenOffloadingConnector","kv_connector_module_path":"vllm_torchtpu.offload.raiden_connector","kv_role":"kv_both","kv_connector_extra_config":{"cpu_bytes_to_use":34359738368,"raiden_controller_port":47800}}'
+            - '{"kv_connector":"TPURaidenOffloadingConnector","kv_connector_module_path":"vllm_torchtpu.offload.raiden_connector","kv_role":"kv_both","kv_connector_extra_config":{"cpu_bytes_to_use":42949672960,"raiden_controller_port":47800}}'
             - "--enable-prefix-caching"
             - "--prefix-cache-retention-interval=0"
             - "--port=8000"
@@ -44,11 +49,11 @@ spec:
             - "--attention-backend=CUSTOM"
             - "--language-model-only"
             - "--kv-cache-dtype=fp8"
-            - "--block-size=4352"
+            - "--block-size=768"
             - "--gpu-memory-utilization=0.90"
             - "--max-model-len=262144"
-            - "--max-num-batched-tokens=4384"
-            - "--max-num-seqs=32"
+            - "--max-num-batched-tokens=1024"
+            - "--max-num-seqs=8"
             - "--no-disable-hybrid-kv-cache-manager"
             - "--mamba-cache-mode=align"
             - "--no-async-scheduling"

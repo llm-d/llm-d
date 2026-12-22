@@ -70,3 +70,17 @@ def test_cpu_overlay_serves_ungated_model_consistently(guide: str, provider: str
         args = container["args"]
         config = json.loads(args[args.index("--kv-events-config") + 1])
         assert config["topic"].endswith(f"@{model}")
+
+
+def test_cpu_tokenizer_pool_renders_for_the_model_server_model() -> None:
+    # The pool's token IDs feed prefix-cache scoring, so it must load the server's tokenizer.
+    _, server = serving(render("precise-prefix-cache-routing", "base"))
+    pool = next(
+        container
+        for doc in yaml.safe_load_all(render("precise-prefix-cache-routing", "tokenizer"))
+        if doc and doc.get("kind") == "Deployment"
+        for container in doc["spec"]["template"]["spec"]["containers"]
+        if container.get("command") == ["vllm", "launch", "render"]
+    )
+
+    assert pool["args"][0] == server["args"][0]

@@ -6,11 +6,15 @@ resources:
   - lmcache-service.yaml
 
 components:
-  - ../../../../../../../recipes/modelserver/components/images/xpu-vllm/llm-d
+  - ../../../../../../../recipes/modelserver/components/images/xpu-vllm/release
 
 images:
-  - name: ghcr.io/llm-d/llm-d-xpu
-    newTag: sha-c704fed
+  # ghcr.io/llm-d/llm-d-xpu includes LMCache 0.5.8 with its SYCL extension, which
+  # the model server and the cache server both need. Switch to the upstream
+  # docker.io/vllm/vllm-openai-xpu image once one ships a verified LMCache.
+  - name: docker.io/vllm/vllm-openai-xpu
+    newName: ghcr.io/llm-d/llm-d-xpu
+    newTag: v1.1.0
 
 labels:
   - pairs:

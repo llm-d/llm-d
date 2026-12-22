@@ -20,7 +20,18 @@ patches:
       # The model and context length of ../base/patch-vllm.yaml.
       - op: replace
         path: /spec/template/spec/containers/0/args/0
-        value: "meta-llama/Llama-3.2-3B-Instruct"
+        value: "Qwen/Qwen3-1.7B"
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: "--max-model-len=8192"
+      # The rendering flags of ../base/patch-vllm.yaml. A pool without the tool
+      # flags answers 400 to every request that carries tools.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-auto-tool-choice"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--tool-call-parser=hermes"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--reasoning-parser=qwen3"

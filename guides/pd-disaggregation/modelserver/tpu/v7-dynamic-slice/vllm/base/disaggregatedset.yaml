@@ -108,7 +108,7 @@ spec:
                         --enable-expert-parallel \
                         --enable-ep-weight-filter \
                         --block-size=256 \
-                        --kv-transfer-config '{"kv_connector":"TPUConnectorHMA","kv_connector_module_path":"tpu_inference.distributed.tpu_connector_hma","kv_role":"kv_producer","kv_ip":"$(POD_IP)"}' \
+                        --kv-transfer-config '{"kv_connector":"TPUConnectorHMA","kv_connector_module_path":"tpu_inference.distributed.tpu_connector_hma","kv_role":"kv_producer"}' \
                         --port=8000 \
                         --disable-access-log-for-endpoints=/health,/metrics,/v1/models \
                         --shutdown-timeout=45
@@ -266,6 +266,10 @@ spec:
                     - --kv-connector=nixlv2
                     - --zap-log-level=1
                     - --secure-serving=false
+                    - --enable-ssrf-protection=true
+                    # The allowlist watches the InferencePool named after the router
+                    # Helm release, which the guide installs as pd-disaggregation.
+                    - --inference-pool=$(POD_NAMESPACE)/pd-disaggregation
                   ports:
                     - name: sidecar
                       containerPort: 8000
@@ -307,7 +311,7 @@ spec:
                         --enable-expert-parallel \
                         --enable-ep-weight-filter \
                         --block-size=256 \
-                        --kv-transfer-config '{"kv_connector":"TPUConnectorHMA","kv_connector_module_path":"tpu_inference.distributed.tpu_connector_hma","kv_role":"kv_consumer","kv_ip":"$(POD_IP)"}' \
+                        --kv-transfer-config '{"kv_connector":"TPUConnectorHMA","kv_connector_module_path":"tpu_inference.distributed.tpu_connector_hma","kv_role":"kv_consumer"}' \
                         --port=8200 \
                         --disable-access-log-for-endpoints=/health,/metrics,/v1/models \
                         --shutdown-timeout=45

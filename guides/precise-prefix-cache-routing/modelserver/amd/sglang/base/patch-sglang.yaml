@@ -17,11 +17,13 @@ spec:
             - "--enable-metrics"
             - "--tensor-parallel-size=2"
             - "--watchdog-timeout=1800"
+            - "--tool-call-parser=qwen"
+            - "--reasoning-parser=qwen3"
             # KV-block granularity. This must match the router's
             # tokenProcessorConfig.blockSizeTokens.
             - "--page-size=64"
             - "--kv-events-config"
-            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@Qwen/Qwen3-32B"}'
+            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@Qwen/Qwen3-32B"}'
           ports:
             - containerPort: 5556
               name: kv-events
@@ -36,12 +38,6 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-            - name: POD_PORT
-              value: "8000"
             - name: KV_EVENTS_ENDPOINT
               value: "tcp://*:5556"
           resources:

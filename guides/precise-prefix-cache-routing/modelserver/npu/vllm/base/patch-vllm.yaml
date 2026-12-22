@@ -47,7 +47,7 @@ spec:
             # Every rank gets this config and adds its data-parallel rank to both ports, so
             # rank i binds 5556+i and 5560+i; the router dials the same offsets per endpoint.
             - "--kv-events-config"
-            - '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","replay_endpoint":"$(KV_EVENTS_REPLAY_ENDPOINT)","topic":"kv@$(POD_IP):8000@MiniMaxAI/MiniMax-M2.7"}'
+            - '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","replay_endpoint":"$(KV_EVENTS_REPLAY_ENDPOINT)","topic":"kv@MiniMaxAI/MiniMax-M2.7"}'
           ports:
             - $patch: replace
             - {containerPort: 8200, name: modelserver, protocol: TCP}
@@ -68,10 +68,6 @@ spec:
                 secretKeyRef:
                   name: llm-d-hf-token
                   key: HF_TOKEN
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
             # Pod-discovery mode: every router replica dials each rank's socket.
             - name: KV_EVENTS_ENDPOINT
               value: "tcp://*:5556"

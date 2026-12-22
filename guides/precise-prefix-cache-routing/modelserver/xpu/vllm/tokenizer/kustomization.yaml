@@ -7,12 +7,12 @@ kind: Kustomization
 resources:
   - ../../../../tokenizer
 
+components:
+  - ../../../../../recipes/modelserver/components/images/xpu-vllm/release
+
 images:
-  # The CPU build of the vLLM release the model server's image is built on
-  # (VLLM_XPU_BASE_IMAGE in docker/common-versions). Change the two together.
-  - name: REPLACE_MODEL_SERVER_IMAGE
+  - name: docker.io/vllm/vllm-openai-xpu
     newName: docker.io/vllm/vllm-openai-cpu
-    newTag: v0.30.0
 
 patches:
   - target:

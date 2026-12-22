@@ -34,8 +34,7 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           IMAGES=(
-            "${{ env.PRODUCTION_REGISTRY }}/llm-d/llm-d-xpu:${TAG}"
-            "${{ env.PRODUCTION_REGISTRY }}/llm-d/llm-d-sglang-xpu:${TAG}"
+            "${{ env.PRODUCTION_REGISTRY }}/llm-d/llm-d-rdma-tools:${TAG}"
           )
 
           echo "## Release Image Verification for ${TAG}" >> $GITHUB_STEP_SUMMARY

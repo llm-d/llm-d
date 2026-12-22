@@ -43,7 +43,7 @@ This guide includes configurations for the following accelerator and model serve
 >
 > - **Block size.** vLLM `--block-size` and SGLang `--page-size` are `64`, matching the `precise-prefix-cache-producer`'s `tokenProcessorConfig.blockSizeTokens`; change them together. **TPU v6e** is the exception: `--block-size=64` runs out of SMEM on Torch TPU, so the `tpu/v6` overlay sets `--block-size=256` and [`router/tpu-v6e.values.yaml`](router/tpu-v6e.values.yaml) sets `blockSizeTokens: 256` to match.
 > - **Model.** The `token-producer` `modelName` in the [vLLM](router/precise-prefix-cache-routing.values.yaml) and [SGLang](router/precise-prefix-cache-routing.sglang.values.yaml) router values is `Qwen/Qwen3-32B`. On an accelerator that serves another model (e.g.
->   Intel XPU's `Qwen/Qwen3-0.6B` or CPU's `meta-llama/Llama-3.2-3B-Instruct`), set it to `MODEL` in the values file you're deploying before installing the router.
+>   Intel XPU's `Qwen/Qwen3-0.6B` or CPU vLLM's `Qwen/Qwen3-1.7B`), set it to `MODEL` in the values file you're deploying before installing the router.
 >   The [tokenizer pool](#2-deploy-the-tokenizer-pool) of each accelerator already serves that accelerator's model and answers 404 to a render for any other, so a mismatch is rejected outright rather than silently scoring against the wrong tokenizer.
 
 For wide-EP LWS deployments (multi-port DP model servers), use the precise prefix-cache routing mode in the [GLM-5.2 guide](../models/glm-5-2/README.md#installation-instructions) instead of the manifests here.
@@ -259,7 +259,7 @@ kubectl apply -n ${NAMESPACE} \
 
 A pool returns the model server's token IDs because its overlay takes three things from the model server overlay beside it (e.g., [pool](./modelserver/gpu/vllm/tokenizer/kustomization.yaml) and [patch](./modelserver/gpu/vllm/base/patch-vllm.yaml) for vLLM on GPU):
 
-- **vLLM release.** The pool runs the CPU build of the model server's vLLM release. The overlay takes the tag from the model server's [image component](../recipes/modelserver/components/images/README.md), so a version bump moves both; the Intel XPU pool pins the release its model server image is built on.
+- **vLLM release.** The pool runs the CPU build of the model server's vLLM release. The overlay takes the tag from the model server's [image component](../recipes/modelserver/components/images/README.md), so a version bump moves both.
 - **Model.** The model the accelerator serves.
 - **Rendering flags.** The model server's tool and reasoning parser flags and its context length. On NVIDIA GPU these are `--enable-auto-tool-choice`, `--tool-call-parser=hermes` and `--reasoning-parser=qwen3`: a pool without them answers 400 to every request that carries tools, and the router then routes those requests without cache information.
 
@@ -512,9 +512,8 @@ One pod reports most of the 10 requests in `vllm:request_success_total`, and its
 One pod reports most of the requests in `sglang:num_requests_total`. Check
 that `sglang:cached_tokens_total{cache_source="device"}` increases after
 requests with a shared prefix (`sglang:cache_hit_rate` is a rolling gauge that
-drops back to `0` once the `prefix-test` burst finishes on `docker.io/lmsysorg/sglang:v0.5.20`,
-and also reports `0` on the Intel XPU image `ghcr.io/llm-d/llm-d-xpu-sglang:v0.10.0`,
-even when prefix cache hits occur).
+drops back to `0` once the `prefix-test` burst finishes on `docker.io/lmsysorg/sglang:v0.5.20`
+and on the upstream SGLang XPU image).
 
 </details>
 <!-- tabs:end -->
@@ -523,8 +522,9 @@ If the requests are spread evenly and hit rates stay near zero, the router is no
 
 ## How It Works
 
-1. **Model server pods publish KV-cache events** — each pod (vLLM or SGLang) runs with `--kv-events-config '{...,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@<model>"}'` and `KV_EVENTS_ENDPOINT=tcp://*:5556`, binding its own ZMQ socket. On every KV block allocation/eviction, the server emits a ZMQ message. Every vLLM overlay additionally binds a ZMQ ROUTER socket on port 5559 (`KV_EVENTS_REPLAY_ENDPOINT`) and retains the last 10,000 event batches in an in-memory replay buffer for index recovery; SGLang has no replay buffer.
-2. **Router subscribes per pod** — pod discovery (`kvEventsConfig.discoverPods: true`) registers the `precise-prefix-cache-producer` as an extractor on the data-layer `endpoint-notification-source`, so each router replica installs a ZMQ subscriber per model server pod independently. See [Index recovery](#index-recovery) for how a router that starts against warm model servers rebuilds the index.
+1. **Model server pods publish KV-cache events** — each pod (vLLM or SGLang) runs with `--kv-events-config '{...,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@<model>"}'` and `KV_EVENTS_ENDPOINT=tcp://*:5556`, binding its own ZMQ socket. On every KV block allocation/eviction, the server emits a ZMQ message. Every vLLM overlay additionally binds a ZMQ ROUTER socket on port 5559 (`KV_EVENTS_REPLAY_ENDPOINT`) and retains the last 10,000 event batches in an in-memory replay buffer for index recovery; SGLang has no replay buffer.
+2. **Router subscribes per pod** — pod discovery (`kvEventsConfig.discoverPods: true`) registers the `precise-prefix-cache-producer` as an extractor on the data-layer `endpoint-notification-source`, so each router replica installs a ZMQ subscriber per model server pod independently.
+   The router identifies each pod by the endpoint it dialed, so the topic names only the model and every replica runs with the same arguments. Routers older than v1.1.0 need the pod in the topic (`kv@$(POD_IP):$(POD_PORT)@<model>`, see llm-d/llm-d-router#4250). See [Index recovery](#index-recovery) for how a router that starts against warm model servers rebuilds the index.
 3. **Router indexes only prefix-shaped cache groups** — vLLM tags each event with its cache group. The router indexes stores from full-attention groups (`full_attention`, `mla_attention`, `sink_full_attention`) whose hashes cover a contiguous token span, and skips groups such as sliding-window attention whose blocks do not form a prefix.
    Hybrid-attention models therefore index correctly instead of reporting false prefix residency; skipped events are counted in `llm_d_epp_kv_cache_events_stores_skipped_total{cache_kind,reason}`. The models in this guide use full attention only, so nothing is skipped.
 4. **Router tokenizes the prompt** — before it can look the prefix up in that index, the `token-producer` plugin POSTs the request to the render endpoint that matches its API (see [Supported APIs](#supported-apis)) on the tokenizer pool to get exact token IDs. With vLLM, the pool runs the model server's release, model and rendering flags, so the IDs are the ones the model server computes for the same request.
