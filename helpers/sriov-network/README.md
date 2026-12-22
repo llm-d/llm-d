@@ -10,7 +10,9 @@ Applying this creates one `SriovNetwork` named `${NAMESPACE}-rdma`, scoped to
 into a `NetworkAttachmentDefinition` (NAD) of the same name inside
 `${NAMESPACE}`, which is what pods actually attach to. Pods in other
 namespaces reference it by its qualified name, `<namespace>/<name>`, in the
-Multus annotation.
+Multus annotation — unless the cluster enables Multus namespace isolation,
+which only permits references to global namespaces (commonly `default`) or the
+pod's own namespace.
 
 ## Prerequisites
 
@@ -148,7 +150,7 @@ other namespaces use the qualified form:
 ```yaml
 metadata:
   annotations:
-    k8s.v1.cni.cncf.io/networks: '[{"name":"<nad-namespace>/<nad-name>","interface":"net1"}]'
+    k8s.v1.cni.cncf.io/networks: '[{"name":"<nad-name>","namespace":"<nad-namespace>","interface":"net1"}]'
 spec:
   containers:
     - name: modelserver

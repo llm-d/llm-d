@@ -351,6 +351,41 @@ verify:
           kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${PODS[1]}:8000/proxy/metrics" \
             | grep -E '^vllm:external_prefix_cache_hits_total' || true
           fi
+      - when: *sglang_mooncake
+        skip_in: [ci]
+        run: |
+          # Prime a long prefix on the first decode pod, then send the same
+          # prompt to the second pod, which must load the blocks from the
+          # Mooncake store (L3). Storage lookups are declined for prefixes
+          # below 256 pages (16,384 tokens at --page-size=64), so the prompt
+          # is ~20k tokens.
+          PODS=($(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].metadata.name}'))
+          IPS=($(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].status.podIP}'))
+          if [ ${#PODS[@]} -lt 2 ]; then
+            echo "needs at least 2 model server pods, found ${#PODS[@]}: skipping"
+          else
+          kubectl run mooncake-tier-test --rm -i --restart=Never \
+            --image=${CURL_TEST_IMAGE} \
+            --namespace="${NAMESPACE}" \
+            --env="FIRST=${IPS[0]}" \
+            --env="SECOND=${IPS[1]}" \
+            --env="MODEL=${MODEL}" \
+            -- /bin/sh -c 'for ip in ${FIRST} ${SECOND}; do
+                curl -sS -o /dev/null -w "canary ${ip}: HTTP %{http_code}\n" -X POST "http://${ip}:8000/v1/completions" \
+                  -H "Content-Type: application/json" \
+                  -d "{\"model\": \"${MODEL}\", \"prompt\": \"canary\", \"max_tokens\": 1}"
+              done
+              P=$(for i in $(seq 1 1100); do printf "The Mooncake store tier lets every replica reuse KV-cache blocks written by another. "; done)
+              curl -sS -o /dev/null -w "prime ${FIRST}: HTTP %{http_code}\n" -X POST "http://${FIRST}:8000/v1/completions" \
+                -H "Content-Type: application/json" \
+                -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P}\", \"max_tokens\": 1}"
+              sleep 10
+              curl -sS -o /dev/null -w "read ${SECOND}: HTTP %{http_code}\n" -X POST "http://${SECOND}:8000/v1/completions" \
+                -H "Content-Type: application/json" \
+                -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P}\", \"max_tokens\": 1}"'
+          kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${PODS[1]}:8000/proxy/metrics" \
+            | grep -E '^sglang[:_]prefill_effective_tokens_total' | grep 'mode="storage_hit"' || true
+          fi
 
 # skip_in ci on the multi-host and MooncakeStore steps below: same reason as in
 # deploy (no nightly covers them; see the note above deploy:).

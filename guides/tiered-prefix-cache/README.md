@@ -330,7 +330,9 @@ The SGLang MooncakeStore overlay supports **OpenShift only**. In the
 The guide namespace is created like on any other path. The decode pods attach
 the RoCE network through a NetworkAttachmentDefinition (NAD) that the cluster
 administrator provisioned in another project; set `NAD_NAMESPACE` to that
-project.
+project. On clusters that enable Multus namespace isolation, the NAD must live
+in one of Multus's global namespaces — commonly `default` — or in the guide
+namespace itself; any other project is rejected when the pod is created.
 
 **RoCE over SR-IOV.** List the NADs in `NAD_NAMESPACE` and the SR-IOV resources
 they use.
@@ -350,10 +352,10 @@ cluster administrator which NAD provides an RDMA-capable virtual function (VF);
 if the cluster has no RoCE NAD yet, the administrator can produce one with the
 [SR-IOV network helper](../../helpers/sriov-network/).
 In [patch-sriov.yaml](./modelserver/gpu/sglang/mooncake-store/cpu/ocp/patch-sriov.yaml),
-set the Multus annotation's `name` to `${NAD_NAMESPACE}/NAME` — the NAD's
-project plus the `NAME` from its row — and the key under `resources.limits`
-to `RESOURCE` from the same row. Multus resolves the qualified name across
-namespaces, so the NAD stays in its own project. Keep the value `"1"`. The
+set the Multus annotation's `name` to `NAME` from its row and its `namespace`
+to `${NAD_NAMESPACE}`, and the key under `resources.limits`
+to `RESOURCE` from the same row. The `namespace` field points Multus at the
+NAD's project, so the NAD stays there. Keep the value `"1"`. The
 `requests` alias reserves one VF per decode pod for its `net1` interface.
 
 Deploy the [Mooncake Master](../../helpers/mooncake-master-store/) in
@@ -618,6 +620,8 @@ Hits from the offload tier (`vllm:external_prefix_cache_hits_total`, `vllm:kv_of
 
 For vLLM `native` with `VARIANT=fs` and at least two model server pods (Intel XPU runs one, so the check is skipped there), the shared tier makes a hit easy to provoke: **send a new prefix to one pod, then to a second pod** that has never seen it. The second pod loads the blocks the first one wrote to the filesystem, so its `vllm:external_prefix_cache_hits_total` is above zero:
 
+For SGLang `mooncake-store`, the same probe runs against the store tier (L3). SGLang declines storage lookups for prefixes below 256 pages (16,384 tokens at `--page-size=64`), so the prompt is ~20k tokens; the second pod's `sglang:prefill_effective_tokens_total{mode="storage_hit"}` is above zero:
+
 <!-- guide:verify.tests.shared_tier start -->
 ```bash
 # only when MODEL_SERVER=vllm and VARIANT=fs and CONNECTOR=native:
@@ -645,6 +649,43 @@ kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${PODS[1]}:8000/proxy/me
   | grep -E '^vllm:external_prefix_cache_hits_total' || true
 fi
 ```
+<!-- llm-d-cicd:skip start -->
+```bash
+# only when ACCELERATOR_TYPE=gpu and MODEL_SERVER=sglang and CONNECTOR=mooncake-store and VARIANT=cpu and INFRA_PROVIDER=ocp:
+# Prime a long prefix on the first decode pod, then send the same
+# prompt to the second pod, which must load the blocks from the
+# Mooncake store (L3). Storage lookups are declined for prefixes
+# below 256 pages (16,384 tokens at --page-size=64), so the prompt
+# is ~20k tokens.
+PODS=($(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].metadata.name}'))
+IPS=($(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[*].status.podIP}'))
+if [ ${#PODS[@]} -lt 2 ]; then
+  echo "needs at least 2 model server pods, found ${#PODS[@]}: skipping"
+else
+kubectl run mooncake-tier-test --rm -i --restart=Never \
+  --image=${CURL_TEST_IMAGE} \
+  --namespace="${NAMESPACE}" \
+  --env="FIRST=${IPS[0]}" \
+  --env="SECOND=${IPS[1]}" \
+  --env="MODEL=${MODEL}" \
+  -- /bin/sh -c 'for ip in ${FIRST} ${SECOND}; do
+      curl -sS -o /dev/null -w "canary ${ip}: HTTP %{http_code}\n" -X POST "http://${ip}:8000/v1/completions" \
+        -H "Content-Type: application/json" \
+        -d "{\"model\": \"${MODEL}\", \"prompt\": \"canary\", \"max_tokens\": 1}"
+    done
+    P=$(for i in $(seq 1 1100); do printf "The Mooncake store tier lets every replica reuse KV-cache blocks written by another. "; done)
+    curl -sS -o /dev/null -w "prime ${FIRST}: HTTP %{http_code}\n" -X POST "http://${FIRST}:8000/v1/completions" \
+      -H "Content-Type: application/json" \
+      -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P}\", \"max_tokens\": 1}"
+    sleep 10
+    curl -sS -o /dev/null -w "read ${SECOND}: HTTP %{http_code}\n" -X POST "http://${SECOND}:8000/v1/completions" \
+      -H "Content-Type: application/json" \
+      -d "{\"model\": \"${MODEL}\", \"prompt\": \"${P}\", \"max_tokens\": 1}"'
+kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${PODS[1]}:8000/proxy/metrics" \
+  | grep -E '^sglang[:_]prefill_effective_tokens_total' | grep 'mode="storage_hit"' || true
+fi
+```
+<!-- llm-d-cicd:skip end -->
 <!-- guide:verify.tests.shared_tier end -->
 
 If the store counters stay at zero, the connector is not active: check that the pod started with the expected `--kv-transfer-config` (or the `--hicache-*` flags on SGLang) and see [Common failure modes](#common-failure-modes). Performance benchmarks for this configuration are not part of this guide: they live with the model-specific guides.
