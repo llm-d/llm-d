@@ -38,6 +38,7 @@ spec:
             - "--hicache-host-memory-mode=buffer_only"
             - "--hicache-write-policy=write_through"
             - "--hicache-io-backend=kernel"
+            # Keep most host RAM available for Mooncake's shared KV store.
             - "--hicache-size=20"
             - "--hicache-storage-backend=mooncake"
             - "--disable-custom-all-reduce"

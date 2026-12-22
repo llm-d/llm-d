@@ -13,20 +13,15 @@ spec:
         prometheus.io/port: "9003"
         prometheus.io/path: "/metrics"
     spec:
-      # The snapshots PVC is provisioned by the Spectrum Scale CSI driver, which only
-      # runs on nodes labelled scale=true. If not every schedulable node is labelled,
-      # add `nodeSelector: {scale: "true"}` when the PVC is mounted.
-
       containers:
         - name: mooncake-master-store
-          image: kvcacheai/mooncake:0.3.13.post1
+          image: mooncake-master-store
           command: ["mooncake_master"]
           args:
             - "--config_path=/etc/mooncake/master.yaml"
-            # Required for the disk tier: without it the Master rejects
-            # MountLocalDiskSegment RPCs from clients with UNABLE_OFFLOAD. No-op when no
-            # client attempts to mount disk. Pairs with cluster_id/root_fs_dir in
-            # configmap.yaml.
+            # Required for standalone-store (fs) mode — without this the Master
+            # rejects MountLocalDiskSegment RPCs from mooncake_client with UNABLE_OFFLOAD.
+            # No-op when no client attempts to mount.
             - "--enable_offload"
           env:
             - name: MOONCAKE_SNAPSHOT_LOCAL_PATH

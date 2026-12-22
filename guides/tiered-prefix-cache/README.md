@@ -23,7 +23,7 @@ The default deployment serves `Qwen/Qwen3-32B` on NVIDIA GPUs with two replicas 
 | `lmcache-connector` | [LMCache](https://lmcache.ai) | `cpu`, `fs` | vLLM on NVIDIA GPU, AMD GPU, Intel XPU |
 | `mooncake-store` | MooncakeStore (`cpu`: embedded CPU DRAM pool; `fs`: standalone [Mooncake Client](../../helpers/mooncake-client/) that owns a CPU DRAM + SSD pool) | `cpu`, `fs` | vLLM on NVIDIA GPU; SGLang on NVIDIA GPU over RoCE/SR-IOV (see [MooncakeStore - SGLang](#mooncakestore---sglang-rocesr-iov)) |
 
-Use `native` unless you need a capability it does not provide yet. The NVIDIA vLLM native overlay gives each replica a 300 GiB CPU tier (`cpu_bytes_to_use`). The AMD, Intel XPU, and Torch TPU (`tpu/v6`, `tpu/v7` `cpu`) vLLM native overlays use 100 GiB (`cpu_bytes_to_use`; legacy `tpu/v5p` uses `TPU_OFFLOAD_NUM_CPU_CHUNKS`). SGLang uses `--hicache-size` (GB per tensor-parallel rank): 200 on NVIDIA GPU (TP=2), 32 on TPU v7 (TP=8). NVIDIA and AMD LMCache overlays use `LMCACHE_MAX_LOCAL_CPU_SIZE` (GiB per tensor-parallel rank).
+Use `native` unless you need a capability it does not provide yet. The NVIDIA vLLM native overlay gives each replica a 300 GiB CPU tier (`cpu_bytes_to_use`). The AMD, Intel XPU, and Torch TPU (`tpu/v6`, `tpu/v7` `cpu`) vLLM native overlays use 100 GiB (`cpu_bytes_to_use`; legacy `tpu/v5p` uses `TPU_OFFLOAD_NUM_CPU_CHUNKS`). The native SGLang overlays set `--hicache-size` to 200 GB per tensor-parallel rank on NVIDIA GPU (TP=2) and 32 GB per rank on TPU v7 (TP=8). NVIDIA and AMD LMCache overlays use `LMCACHE_MAX_LOCAL_CPU_SIZE` (GiB per tensor-parallel rank).
 The [Intel XPU LMCache overlays](#intel-xpu-lmcache-mp) use MP mode with a separate server per node and a 20 GiB CPU pool shared by the node's model pods (`--l1-size-gb`).
 The vLLM native CPU tier resides in `/dev/shm` and counts toward the model pod's memory limit; the XPU LMCache MP tier counts toward the cache-server pod's limit. When you change the tier size, change its pod's memory request and limit, and the router's `lruCapacityPerServer` (see the note in [Deploy the llm-d Router](#1-deploy-the-llm-d-router)). Serving a model whose attention layers use different head dimensions (e.g. Gemma 4) with the vLLM native connector needs one extra flag; see [KV-Cache Offloading](../../docs/architecture/kv-management/kv-offloader.md#vllm-native-cpu-offloading).
 
@@ -291,7 +291,7 @@ For `VARIANT=fs`, the [filesystem patch](./modelserver/xpu/vllm/lmcache-connecto
 
 #### MooncakeStore
 
-For `CONNECTOR=mooncake-store`, **deploy the [Mooncake Master](../../helpers/mooncake-master-store/) metadata service**, and for `VARIANT=fs` the Mooncake Client. The Client allocates its CPU DRAM and SSD pool at startup and registers it with the Master, so sizing is set before deployment (this overlay raises the [helper defaults](../../helpers/mooncake-client/) of 40 GB DRAM and 500 GB SSD to 80 GB DRAM and 1 TB SSD per node):
+For vLLM with `CONNECTOR=mooncake-store`, deploy the shared [Mooncake Master](../../helpers/mooncake-master-store/) metadata service. For `VARIANT=fs`, also deploy the Mooncake Client. The Client allocates its CPU DRAM and SSD pool at startup and registers it with the Master. The overlay raises the [helper defaults](../../helpers/mooncake-client/) of 40 GB DRAM and 500 GB SSD to 80 GB DRAM and 1 TB SSD per node.
 
 > [!NOTE]
 > Both variants use RDMA. The model server pods (and the Mooncake Client for `fs`) request `rdma/ib: 1`, so nodes must expose that resource or the pods stay `Pending`. See [RDMA and Networking Configuration](../../docs/infrastructure/rdma/README.md).
@@ -312,26 +312,14 @@ kubectl apply -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/mooncake
 
 #### MooncakeStore - SGLang (RoCE/SR-IOV)
 
-SGLang's HiCache can also back onto MooncakeStore, using an RDMA (RoCE)
-transport instead of the CPU-only paths above. This requires the [per-namespace
-Mooncake Master](../../helpers/mooncake-master-store-sglang/) metadata service
-and a dedicated [SR-IOV RDMA network](../../helpers/sriov-network/) so each
-decode pod gets its own RDMA-capable VF instead of sharing a NIC pool.
-
-Unlike the vLLM paths above, this variant deploys its own master into
-`${NAMESPACE}` alongside the decode pods rather than sharing the cluster-wide
-one in the `mooncake` namespace — which is why its config addresses the master
-as the bare `mooncake-master-store:50051`. That helper also pins a mooncake
-version matched to the SGLang image; see its README before changing either.
-
-**Prerequisites:**
-
-Deploy the metadata service in the guide namespace:
+For SGLang HiCache with `CONNECTOR=mooncake-store`, deploy the
+[Mooncake Master](../../helpers/mooncake-master-store/) in `${NAMESPACE}`
+alongside the decode pods so they can reach it at `mooncake-master-store:50051`.
+Use the `sglang/monitoring/` overlay to include a ServiceMonitor.
 
 <!-- llm-d-cicd:skip start -->
 ```bash
-# Mooncake Master metadata service (namespace mooncake); use .../monitoring to also scrape it
-kubectl apply -k ${REPO_ROOT}/helpers/mooncake-master-store-sglang/base/ -n ${NAMESPACE}
+kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/helpers/mooncake-master-store/sglang/base/
 ```
 <!-- llm-d-cicd:skip end -->
 
@@ -384,13 +372,14 @@ kubectl kustomize ${REPO_ROOT}/guides/tiered-prefix-cache/modelserver/gpu/sglang
   kubectl apply -n ${NAMESPACE} -f -
 ```
 
-**Sizing host RAM:** with this SGLang version, `--hicache-size` is the L2 host
-cache size in GB **per TP rank**, not per pod. With `--tensor-parallel-size=2`,
-the default `--hicache-size 100` allocates about 200 GB of host RAM per pod
-(762,944 tokens for Qwen3-32B), plus a few GB for Mooncake's
-`global_segment_size` and `local_buffer_size`. Keep the total within the pod's
-`memory` limit (400Gi here). To check the allocated L2 size on a running pod,
-read `sglang:hicache_host_total_tokens` from its `/metrics` endpoint.
+**Sizing host RAM.** In `buffer_only` mode, HiCache stages KV transfers between
+the GPU and MooncakeStore. With `--hicache-size=20` and `--tensor-parallel-size=2`,
+the staging buffers use 20 GB per TP rank, or about 40 GB per pod.
+SGLang interprets Mooncake's `global_segment_size` of `360GB` as 360 GiB per
+pod, split evenly between the ranks. Together these allocations use about
+397 GiB before runtime overhead. The model server requests `400Gi` of memory
+and has a `512Gi` limit. To check the staging buffer's capacity in tokens,
+read `sglang:hicache_host_total_tokens` from the pod's `/metrics` endpoint.
 
 Each pod is allocated an RDMA-capable SR-IOV VF, and Mooncake automatically discovers the available HCA devices. SGLang obtains the local IP address through the `MOONCAKE_LOCAL_HOSTNAME` environment variable.
 
@@ -718,6 +707,10 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/
 kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pvc.yaml --ignore-not-found=true
 ```
 <!-- guide:cleanup.storage end -->
+
+Only run the shared Mooncake cleanup for vLLM when no other deployment uses
+the `mooncake` namespace. For SGLang, deleting the guide namespace removes
+the master and its snapshot PVC.
 
 <!-- guide:cleanup.mooncake start -->
 <!-- llm-d-cicd:skip start -->
