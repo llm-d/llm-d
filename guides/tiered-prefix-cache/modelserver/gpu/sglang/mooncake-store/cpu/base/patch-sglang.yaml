@@ -4,20 +4,6 @@ metadata:
   name: decode
 spec:
   template:
-    metadata:
-      annotations:
-        # One dedicated RDMA-capable SR-IOV VF per pod, attached as net1 from
-        # the ${RDMA_NETWORK} NetworkAttachmentDefinition.
-        #
-        # No device whitelist is needed: although every HCA on the node shows
-        # up in /sys/class/infiniband, the SR-IOV device plugin's device cgroup
-        # leaves only the allocated VF's /dev/infiniband/uverbs node openable,
-        # and Mooncake's auto-discovery skips devices it cannot open -- so
-        # discovery registers exactly the attached VF.
-        k8s.v1.cni.cncf.io/networks: |
-          [
-            {"name":"${RDMA_NETWORK}","interface":"net1"}
-          ]
     spec:
       containers:
         - name: modelserver
@@ -59,17 +45,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-          resources:
-            limits:
-              # One SR-IOV VF per pod.
-              ${RDMA_VF_RESOURCE}: "1"
-            requests:
-              ${RDMA_VF_RESOURCE}: "1"
           volumeMounts:
-            # The mooncake JSON needs no per-pod rendering: local_hostname
-            # comes from the MOONCAKE_LOCAL_HOSTNAME downward-API env and
-            # device selection from the device cgroup isolation, so mount the
-            # ConfigMap read-only straight into SGLANG_HICACHE_MOONCAKE_CONFIG_PATH.
             - mountPath: /etc/mooncake
               name: mooncake-config
               readOnly: true

@@ -6,10 +6,11 @@ needs RDMA between its own pods without sharing a NIC pool with unrelated
 workloads on the node.
 
 Applying this creates one `SriovNetwork` named `${NAMESPACE}-rdma`, scoped to
-`${NAMESPACE}` via `spec.networkNamespace` — pods in other namespaces can't
-reference it. The SR-IOV operator then renders it into a
-`NetworkAttachmentDefinition` of the same name inside `${NAMESPACE}`, which is
-what pods actually attach to.
+`${NAMESPACE}` via `spec.networkNamespace`. The SR-IOV operator then renders it
+into a `NetworkAttachmentDefinition` (NAD) of the same name inside
+`${NAMESPACE}`, which is what pods actually attach to. Pods in other
+namespaces reference it by its qualified name, `<namespace>/<name>`, in the
+Multus annotation.
 
 ## Prerequisites
 
@@ -141,9 +142,17 @@ usually `SRIOV_RESOURCE_NAME` not matching any policy's `spec.resourceName`.
 
 Pods attach it through a Multus annotation and request one VF from the pool
 by its full resource name, which carries the operator's `openshift.io/`
-prefix. Guides that use this helper take both as variables:
+prefix. Inside the NAD's namespace the annotation uses the bare name; pods in
+other namespaces use the qualified form:
 
-```bash
-export RDMA_NETWORK=${NAMESPACE}-rdma
-export RDMA_VF_RESOURCE=openshift.io/${SRIOV_RESOURCE_NAME}
+```yaml
+metadata:
+  annotations:
+    k8s.v1.cni.cncf.io/networks: '[{"name":"<nad-namespace>/<nad-name>","interface":"net1"}]'
+spec:
+  containers:
+    - name: modelserver
+      resources:
+        limits:
+          openshift.io/<resource-name>: "1"
 ```

@@ -21,7 +21,7 @@ The default deployment serves `Qwen/Qwen3-32B` on NVIDIA GPUs with two replicas 
 | --- | --- | --- | --- |
 | `native` (recommended) | vLLM [`OffloadingConnector`](https://vllm-project.github.io/2026/01/08/kv-offloading-connector.html) (`fs` adds a filesystem tier through `TieringOffloadingSpec`); SGLang HiCache; the vLLM TPU offload connector | `cpu`, `fs` (TPU v7: `cpu`, `fs`; TPU v6/v5p: `cpu`) | vLLM on NVIDIA GPU, AMD GPU, Intel XPU, Google TPU; SGLang on NVIDIA GPU, Google TPU v7 |
 | `lmcache-connector` | [LMCache](https://lmcache.ai) | `cpu`, `fs` | vLLM on NVIDIA GPU, AMD GPU, Intel XPU |
-| `mooncake-store` | MooncakeStore (`cpu`: embedded CPU DRAM pool; `fs`: standalone [Mooncake Client](../../helpers/mooncake-client/) that owns a CPU DRAM + SSD pool) | `cpu`, `fs` | vLLM on NVIDIA GPU; SGLang on NVIDIA GPU over RoCE/SR-IOV (see [MooncakeStore - SGLang](#mooncakestore---sglang-rocesr-iov)) |
+| `mooncake-store` | [MooncakeStore](#mooncakestore) (`cpu`: embedded CPU DRAM pool; `fs`: standalone [Mooncake Client](../../helpers/mooncake-client/) that owns a CPU DRAM + SSD pool) | `cpu`, `fs` | vLLM on NVIDIA GPU; SGLang on NVIDIA GPU over RoCE/SR-IOV (`cpu` only) |
 
 Use `native` unless you need a capability it does not provide yet. The NVIDIA vLLM native overlay gives each replica a 300 GiB CPU tier (`cpu_bytes_to_use`). The AMD, Intel XPU, and Torch TPU (`tpu/v6`, `tpu/v7` `cpu`) vLLM native overlays use 100 GiB (`cpu_bytes_to_use`; legacy `tpu/v5p` uses `TPU_OFFLOAD_NUM_CPU_CHUNKS`). The native SGLang overlays set `--hicache-size` to 200 GB per tensor-parallel rank on NVIDIA GPU (TP=2) and 32 GB per rank on TPU v7 (TP=8). NVIDIA and AMD LMCache overlays use `LMCACHE_MAX_LOCAL_CPU_SIZE` (GiB per tensor-parallel rank).
 The [Intel XPU LMCache overlays](#intel-xpu-lmcache-mp) use MP mode with a separate server per node and a 20 GiB CPU pool shared by the node's model pods (`--l1-size-gb`).
@@ -36,7 +36,7 @@ This guide includes configurations for the following accelerator and model serve
 <!-- guide:support start -->
 | Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | SGLang | Notes |
 | --- | --- | --- | --- | --- | --- |
-| NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | Default. H100 80 GB reference · 2 replicas × TP=2 (4 GPUs) · `INFRA_PROVIDER`: `base`, `gke` (`mooncake-store`: `base`) · SGLang: `CONNECTOR=native` (HiCache) |
+| NVIDIA GPU | `gpu` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | Default. H100 80 GB reference · 2 replicas × TP=2 (4 GPUs) · `native` (vLLM or SGLang HiCache) and `lmcache-connector` (vLLM): `base`, `gke` · `mooncake-store`: vLLM on `base`, SGLang on `ocp` (`cpu` only, community) |
 | AMD GPU | `amd` | `Qwen/Qwen3-32B` | ✅ validated | — | 2 replicas × TP=2 (4 GPUs) · `CONNECTOR`: `native`, `lmcache-connector` |
 | Intel XPU | `xpu` | `Qwen/Qwen3-32B` | ✅ validated | — | Intel B60 · 1 replica × TP=4 via DRA · `CONNECTOR`: `native`, `lmcache-connector` (LMCache MP: `Qwen/Qwen3-8B`, 1 XPU, server per node) |
 | Google TPU v5p | `tpu/v5p` | `Qwen/Qwen3-32B` | ✅ validated | ✅ validated | GKE only · vLLM: 3 replicas × 4 chips (`2x2x1`, TP=4) · SGLang: 2 replicas × 4 chips (`2x2x1`, TP=4) · Torch TPU SGLang (`tpu-sglang` image, fp8 KV, 16k context, HiCache host tier 32 GB × 4 ranks) · `CONNECTOR=native`, `VARIANT=cpu` · nightlies run on Spot capacity |
@@ -58,6 +58,8 @@ This guide includes configurations for the following accelerator and model serve
 - For `VARIANT=fs`, a storage system that provides ReadWriteMany PVCs (see [Filesystem tier](#filesystem-tier)). For `HOST_TYPE=multi-host` on TPU v7, the [LeaderWorkerSet (LWS) controller](../../docs/infrastructure/model-server-orchestration.md).
 
 - For Intel XPU with `CONNECTOR=lmcache-connector`, use an image with [LMCache 0.5.8](https://github.com/LMCache/LMCache/releases/tag/v0.5.8) (see [Intel XPU LMCache MP](#intel-xpu-lmcache-mp)).
+
+- For `CONNECTOR=mooncake-store`, check the [RDMA requirements for your model server](#mooncakestore) before configuring the environment.
 
 - (Optional) Set up the [monitoring stack](../../docs/operations/observability/setup.md) if you plan to enable Prometheus monitoring.
 
@@ -89,9 +91,10 @@ export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, n
 export MODEL_SERVER=vllm # options: vllm, sglang
 export CONNECTOR=native # options: native, lmcache-connector, mooncake-store; offloading implementation (table above)
 export VARIANT=cpu # options: cpu, fs; offload tier: cpu = CPU RAM, fs = CPU RAM + shared filesystem (fs: single-host only)
-export INFRA_PROVIDER=base # options: base, gke, amd-ci
+export INFRA_PROVIDER=base # options: base, gke, amd-ci, ocp
 export HOST_TYPE=single-host # options: single-host, multi-host; multi-host: ACCELERATOR_TYPE=tpu/v7, MODEL_SERVER=vllm and VARIANT=cpu only
 export STORAGE_CLASS= # VARIANT=fs only: StorageClass of the shared PVC, empty for the cluster default
+export NAD_NAMESPACE=default # SGLang MooncakeStore on OpenShift only: project of the RoCE NetworkAttachmentDefinition
 export MODEL=Qwen/Qwen3-32B # set to the model your accelerator serves (table above); xpu + lmcache-connector: Qwen/Qwen3-8B, tpu/v7: Qwen/Qwen3.5-397B-A17B-FP8
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
 ```
@@ -291,86 +294,84 @@ For `VARIANT=fs`, the [filesystem patch](./modelserver/xpu/vllm/lmcache-connecto
 
 #### MooncakeStore
 
-For vLLM with `CONNECTOR=mooncake-store`, deploy the shared [Mooncake Master](../../helpers/mooncake-master-store/) metadata service. For `VARIANT=fs`, also deploy the Mooncake Client. The Client allocates its CPU DRAM and SSD pool at startup and registers it with the Master. The overlay raises the [helper defaults](../../helpers/mooncake-client/) of 40 GB DRAM and 500 GB SSD to 80 GB DRAM and 1 TB SSD per node.
+For `CONNECTOR=mooncake-store`, follow the instructions for your model server.
+
+<!-- tabs:start group=engine -->
+<details open>
+<summary><b>vLLM</b></summary>
+
+Deploy the shared [Mooncake Master](../../helpers/mooncake-master-store/) metadata service. For `VARIANT=fs`, also deploy the Mooncake Client. The Client allocates its CPU DRAM and SSD pool at startup and registers it with the Master. The overlay raises the [helper defaults](../../helpers/mooncake-client/) of 40 GB DRAM and 500 GB SSD to 80 GB DRAM and 1 TB SSD per node.
 
 > [!NOTE]
 > Both variants use RDMA. The model server pods (and the Mooncake Client for `fs`) request `rdma/ib: 1`, so nodes must expose that resource or the pods stay `Pending`. See [RDMA and Networking Configuration](../../docs/infrastructure/rdma/README.md).
 
-<!-- guide:deploy.mooncake start -->
+<!-- guide:deploy.mooncake.vllm start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-# only when CONNECTOR=mooncake-store:
+# only when MODEL_SERVER=vllm and CONNECTOR=mooncake-store:
 # Mooncake Master metadata service (namespace mooncake); use .../monitoring to also scrape it
 kubectl apply -k ${REPO_ROOT}/helpers/mooncake-master-store/base/
 
-# only when CONNECTOR=mooncake-store and VARIANT=fs:
+# only when MODEL_SERVER=vllm and CONNECTOR=mooncake-store and VARIANT=fs:
 # Mooncake Client DaemonSet that owns the CPU DRAM + SSD pool, sized for Qwen3-32B
 kubectl apply -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/mooncake-store/fs/mooncake-client/
 ```
 <!-- llm-d-cicd:skip end -->
-<!-- guide:deploy.mooncake end -->
+<!-- guide:deploy.mooncake.vllm end -->
 
-#### MooncakeStore - SGLang (RoCE/SR-IOV)
+</details>
+<details>
+<summary><b>SGLang</b></summary>
 
-For SGLang HiCache with `CONNECTOR=mooncake-store`, deploy the
-[Mooncake Master](../../helpers/mooncake-master-store/) in `${NAMESPACE}`
-alongside the decode pods so they can reach it at `mooncake-master-store:50051`.
-Use the `sglang/monitoring/` overlay to include a ServiceMonitor.
+The SGLang MooncakeStore overlay supports **OpenShift only**. In the
+[environment settings](#configure-the-environment), use `ACCELERATOR_TYPE=gpu`,
+`MODEL_SERVER=sglang`, `VARIANT=cpu` and `INFRA_PROVIDER=ocp`.
 
+The guide namespace is created like on any other path. The decode pods attach
+the RoCE network through a NetworkAttachmentDefinition (NAD) that the cluster
+administrator provisioned in another project; set `NAD_NAMESPACE` to that
+project.
+
+**RoCE over SR-IOV.** List the NADs in `NAD_NAMESPACE` and the SR-IOV resources
+they use.
+
+<!-- guide:prerequisites.sriov start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/helpers/mooncake-master-store/sglang/base/
+# only when ACCELERATOR_TYPE=gpu and MODEL_SERVER=sglang and CONNECTOR=mooncake-store and VARIANT=cpu and INFRA_PROVIDER=ocp:
+kubectl get network-attachment-definitions.k8s.cni.cncf.io -n "${NAD_NAMESPACE}" \
+  -o 'custom-columns=NAME:.metadata.name,RESOURCE:.metadata.annotations.k8s\.v1\.cni\.cncf\.io/resourceName'
 ```
 <!-- llm-d-cicd:skip end -->
+<!-- guide:prerequisites.sriov end -->
 
-Each decode pod also needs its own RDMA-backed SR-IOV VF. The model server
-is configured through two variables, so it works with whichever method your
-cluster uses to provide them:
+Choose the row for your RoCE network. If `RESOURCE` is `<none>`, ask the
+cluster administrator which NAD provides an RDMA-capable virtual function (VF);
+if the cluster has no RoCE NAD yet, the administrator can produce one with the
+[SR-IOV network helper](../../helpers/sriov-network/).
+In [patch-sriov.yaml](./modelserver/gpu/sglang/mooncake-store/cpu/ocp/patch-sriov.yaml),
+set the Multus annotation's `name` to `${NAD_NAMESPACE}/NAME` — the NAD's
+project plus the `NAME` from its row — and the key under `resources.limits`
+to `RESOURCE` from the same row. Multus resolves the qualified name across
+namespaces, so the NAD stays in its own project. Keep the value `"1"`. The
+`requests` alias reserves one VF per decode pod for its `net1` interface.
 
-- `RDMA_NETWORK` - the NetworkAttachmentDefinition in `${NAMESPACE}` that the
-  pod attaches as `net1`. Defaults to `${NAMESPACE}-rdma`.
-- `RDMA_VF_RESOURCE` - the full extended-resource name that hands the pod one
-  VF together with its `/dev/infiniband` devices, e.g.
-  `openshift.io/p1_sriov_nodepolicy`. No default.
+Deploy the [Mooncake Master](../../helpers/mooncake-master-store/) in
+`${NAMESPACE}` so the decode pods can reach it at `mooncake-master-store:50051`.
+`MONITORING=true` includes a ServiceMonitor for the master.
 
-**Option: the SR-IOV network helper (OpenShift).** Follow
-[helpers/sriov-network/README.md](../../helpers/sriov-network/README.md) to
-create `${NAMESPACE}-rdma`. It covers the `SriovNetworkNodePolicy`
-prerequisite, picking `SRIOV_RESOURCE_NAME` and the IP range for your
-cluster, and how a pod ends up consuming the VF it creates. Then:
-
+<!-- guide:deploy.mooncake.sglang start -->
+<!-- llm-d-cicd:skip start -->
 ```bash
-export RDMA_VF_RESOURCE=openshift.io/${SRIOV_RESOURCE_NAME}
+# only when ACCELERATOR_TYPE=gpu and MODEL_SERVER=sglang and CONNECTOR=mooncake-store and VARIANT=cpu and INFRA_PROVIDER=ocp:
+if [ "${MONITORING}" = true ]; then
+  kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/helpers/mooncake-master-store/sglang/monitoring/
+else
+  kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/helpers/mooncake-master-store/sglang/base/
+fi
 ```
-
-**Other options.** Any setup that provides a NetworkAttachmentDefinition and a
-VF resource works, for example the upstream SR-IOV Network Operator, the
-NVIDIA Network Operator, or the SR-IOV device plugin with a hand-written
-NetworkAttachmentDefinition. The deployment requires an RDMA-capable SR-IOV VF for each pod.
-Mooncake automatically discovers the available HCA devices for RDMA communication.
-Set the variables to match your setup:
-
-```bash
-export RDMA_NETWORK=your-rdma-network       # name of your NetworkAttachmentDefinition
-export RDMA_VF_RESOURCE=nvidia.com/sriov_rdma   # resource your device plugin advertises
-```
-
-**Deploy the model server:**
-
-The Deployment's Multus annotation and VF resource request are templated, so
-this variant needs its kustomize output piped through `envsubst` before
-applying (every other path here can go straight through `kubectl apply -k`).
-`envsubst` turns an unset variable into an empty string, so check them first:
-
-```bash
-export RDMA_NETWORK="${RDMA_NETWORK:-${NAMESPACE}-rdma}"
-: "${NAMESPACE:?must be set}" \
-  "${RDMA_VF_RESOURCE:?must be set, e.g. openshift.io/p1_sriov_nodepolicy}"
-
-kubectl kustomize ${REPO_ROOT}/guides/tiered-prefix-cache/modelserver/gpu/sglang/mooncake-store | \
-  envsubst '${RDMA_NETWORK} ${RDMA_VF_RESOURCE}' | \
-  kubectl apply -n ${NAMESPACE} -f -
-```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.mooncake.sglang end -->
 
 **Sizing host RAM.** In `buffer_only` mode, HiCache stages KV transfers between
 the GPU and MooncakeStore. With `--hicache-size=20` and `--tensor-parallel-size=2`,
@@ -381,11 +382,14 @@ pod, split evenly between the ranks. Together these allocations use about
 and has a `512Gi` limit. To check the staging buffer's capacity in tokens,
 read `sglang:hicache_host_total_tokens` from the pod's `/metrics` endpoint.
 
-Each pod is allocated an RDMA-capable SR-IOV VF, and Mooncake automatically discovers the available HCA devices. SGLang obtains the local IP address through the `MOONCAKE_LOCAL_HOSTNAME` environment variable.
+Mooncake automatically discovers the available HCA devices. SGLang obtains the local IP address through the `MOONCAKE_LOCAL_HOSTNAME` environment variable.
+
+</details>
+<!-- tabs:end -->
 
 #### Model servers
 
-**Apply the Kustomize overlay** for your accelerator, model server, connector, and tier (`INFRA_PROVIDER=gke` applies to NVIDIA GPU and TPU on GKE, `amd-ci` to the AMD CI cluster; use `base` elsewhere). With `HOST_TYPE=multi-host`, TPU v7 runs `Qwen/Qwen3.5-397B-A17B-FP8` across two hosts (`2x2x2`, one TP=16 EP engine, fp8 KV, 262k context, 256 GiB host tier on the leader) with a LeaderWorkerSet instead; deploy the router with the same `HOST_TYPE` so it routes only to the leader pods:
+**Apply the Kustomize overlay** for your accelerator, model server, connector, and tier (`INFRA_PROVIDER=gke` applies to the `native` and `lmcache-connector` overlays on GKE, `amd-ci` to the AMD CI cluster, `ocp` to supported OpenShift overlays; use `base` elsewhere). With `HOST_TYPE=multi-host`, TPU v7 runs `Qwen/Qwen3.5-397B-A17B-FP8` across two hosts (`2x2x2`, one TP=16 EP engine, fp8 KV, 262k context, 256 GiB host tier on the leader) with a LeaderWorkerSet instead; deploy the router with the same `HOST_TYPE` so it routes only to the leader pods:
 
 <!-- guide:deploy.modelserver start -->
 ```bash
@@ -708,27 +712,59 @@ kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/${GUIDE_NAME}/manifests/pv
 ```
 <!-- guide:cleanup.storage end -->
 
-Only run the shared Mooncake cleanup for vLLM when no other deployment uses
-the `mooncake` namespace. For SGLang, deleting the guide namespace removes
-the master and its snapshot PVC.
+For `CONNECTOR=mooncake-store`, run only the cleanup for your model server.
 
-<!-- guide:cleanup.mooncake start -->
+<!-- tabs:start group=engine -->
+<details open>
+<summary><b>vLLM</b></summary>
+
+Remove the shared Mooncake Master only when no other deployment uses the
+`mooncake` namespace.
+
+<!-- guide:cleanup.mooncake.vllm start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-# only when CONNECTOR=mooncake-store and VARIANT=fs:
+# only when MODEL_SERVER=vllm and CONNECTOR=mooncake-store and VARIANT=fs:
 kubectl delete -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/mooncake-store/fs/mooncake-client/ --ignore-not-found=true
 
-# only when CONNECTOR=mooncake-store:
+# only when MODEL_SERVER=vllm and CONNECTOR=mooncake-store:
 kubectl delete -k ${REPO_ROOT}/helpers/mooncake-master-store/base/ --ignore-not-found=true
 ```
 <!-- llm-d-cicd:skip end -->
-<!-- guide:cleanup.mooncake end -->
+<!-- guide:cleanup.mooncake.vllm end -->
+
+</details>
+<details>
+<summary><b>SGLang</b></summary>
+
+Keep the `MONITORING` setting you used to deploy.
+Cleanup removes the master and its snapshot PVC. The NAD stays in its own
+project and is not touched.
+
+<!-- guide:cleanup.mooncake.sglang start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+# only when ACCELERATOR_TYPE=gpu and MODEL_SERVER=sglang and CONNECTOR=mooncake-store and VARIANT=cpu and INFRA_PROVIDER=ocp:
+if [ "${MONITORING}" = true ]; then
+  kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/helpers/mooncake-master-store/sglang/monitoring/ --ignore-not-found=true
+else
+  kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/helpers/mooncake-master-store/sglang/base/ --ignore-not-found=true
+fi
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:cleanup.mooncake.sglang end -->
+
+</details>
+<!-- tabs:end -->
 
 <!-- guide:cleanup.rest start -->
 ```bash
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
-kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+# only when MONITORING=true:
+if [ "${MONITORING}" = true ]; then
+  kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+fi
 
 # only when ACCELERATOR_TYPE=xpu and MODEL_SERVER=vllm and CONNECTOR=lmcache-connector:
 if [ "${ACCELERATOR_TYPE}" = xpu ] && [ "${MODEL_SERVER}" = vllm ] && [ "${CONNECTOR}" = lmcache-connector ]; then
