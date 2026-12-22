@@ -183,7 +183,7 @@ jobs:
 
       - name: Publish nightly vulnerability baseline
         if: github.event_name == 'schedule'
-        uses: github/codeql-action/upload-sarif@v4.37.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         with:
           sarif_file: "trivy-results.sarif"
 
