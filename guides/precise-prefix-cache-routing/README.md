@@ -586,18 +586,18 @@ The `llm-d-kv-cache-index` Grafana dashboard charts these metrics, split by rout
 When the model servers also offload KV blocks with vLLM's `OffloadingConnector` (see the [tiered prefix cache guide](../tiered-prefix-cache/README.md)), the connector's events add the blocks it stores in its CPU and storage tiers to the index under their tier. Set `self_describing_kv_events: true` in the connector's `kv_connector_extra_config` so those events carry their tokens and parent hash (see the [P2P KV cache sharing guide](../p2p-kv-cache-sharing/README.md#best-practices)).
 The router's predicted share then counts prefixes the chosen pod holds in any tier, while `vllm:prefix_cache_hits_total` counts GPU hits only. Compare the router's share with the share of prompt tokens the model servers took from either cache instead: `vllm:prompt_tokens_by_source_total` for the `local_cache_hit` and `external_kv_transfer` sources, divided by its sum over all three sources.
 
-One offloaded prefix moves through these metrics:
+One offloaded prefix moves through these metrics, defined in [Model Server Metrics](../../docs/operations/observability/model-server-metrics.md#vllm-kv-offloading-metrics) and [Router Metrics](../../docs/operations/observability/router-metrics.md#prefix--multimodal-cache):
 
-| Step | Metric | What it counts |
-| --- | --- | --- |
-| A pod stores a block in its offload tier | `vllm:kv_offload_store_bytes_total`, `vllm:kv_offload_store_time_total` | Bytes and seconds of the copies to the offload tier. The connector's event adds a lower-tier entry for the block to the index. |
-| The router picks a pod | `llm_d_epp_prefix_gpu_miss_tokens_total{reason="lower_tier"}` | Prompt tokens in no pod's GPU memory that the chosen pod holds in a lower tier. |
-| The pod loads the blocks | `vllm:kv_offload_load_bytes_total`, `vllm:kv_offload_load_time_total` | Bytes and seconds of the copies back to GPU memory (see [vLLM KV Offloading Metrics](../../docs/operations/observability/model-server-metrics.md#vllm-kv-offloading-metrics)). |
-| The pod prefills the request | `vllm:prompt_tokens_by_source_total{source}` | Prompt tokens by source: `external_kv_transfer` (loaded through the connector), `local_cache_hit` (GPU prefix cache) and `local_compute`. |
-| A benchmark run ends | `kv_offload_store_bytes`, `kv_offload_store_time`, `kv_offload_load_bytes`, `kv_offload_load_time` in each model server pod's `time_series` in the llm-d-benchmark report | The pod's offload counters over the run: the last point minus the first is what the pod stored or loaded during it. |
+| Step | Metrics |
+| --- | --- |
+| A pod stores a block in its offload tier. The connector's event adds a lower-tier entry for the block to the index. | `vllm:kv_offload_store_bytes_total`, `vllm:kv_offload_store_time_total` |
+| The router picks a pod that holds the block in a lower tier, while no pod holds it in GPU memory. | `llm_d_epp_prefix_gpu_miss_tokens_total{reason="lower_tier"}` |
+| The pod loads the block back to GPU memory. | `vllm:kv_offload_load_bytes_total`, `vllm:kv_offload_load_time_total` |
+| The pod prefills the rest of the prompt. The loaded tokens count as external. | `vllm:prompt_tokens_by_source_total{source="external_kv_transfer"}` |
+| A benchmark run ends. The llm-d-benchmark report holds each model server pod's offload counters under `time_series`; the last point minus the first is what the pod stored or loaded during the run. | `kv_offload_store_bytes`, `kv_offload_store_time`, `kv_offload_load_bytes`, `kv_offload_load_time` |
 
 The router counts tokens under `filtered` or `not_picked` when another pod holds them in GPU memory, even if the chosen pod also holds them in a lower tier, so the model servers' `external_kv_transfer` rate normally runs at or above the router's `lower_tier` rate.
-A `lower_tier` rate above it means requests reached pods that did not load all the lower-tier tokens the router credited them with; if the gap persists, check the subscriber, error and queue metrics above.
+A `lower_tier` rate above it means requests reached pods that did not load all the lower-tier tokens the router credited them with; if the gap persists, check `llm_d_epp_kv_cache_events_active_subscribers`, `llm_d_epp_kv_cache_events_zmq_errors_total` and `llm_d_epp_kv_cache_events_pool_queue_depth` (see [Metrics](#metrics)).
 
 ### Tracing
 
