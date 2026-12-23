@@ -77,7 +77,7 @@ kubectl get pvc -n ${NAMESPACE}
 
 Output should show the PVC as `Bound`:
 
-```
+```text
 NAME                        STATUS   VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
 llm-d-kv-cache-storage      Bound    ...      ...        RWX            efs-sc         1m
 ```

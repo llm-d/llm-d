@@ -9,7 +9,7 @@
 
 The integration overrides verl's `AgentLoopManager` with a custom `PyInferenceAgentLoopManager` that delegates all routing decisions to the llm-d scheduler engine. An `InflightStore` tracks active requests per worker in real time, augmenting the slower Prometheus-based metrics to give the scheduler an accurate view of cluster load during rollout generation.
 
-```
+```text
   verl Training Loop
        │
        ▼

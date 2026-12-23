@@ -5,7 +5,7 @@ This overlay configures GKE-specific settings for DP-aware WideEP scheduling on 
 ## Summary of GKE-Specific Patches
 
 | Patch | Description |
-|---|---|
+| --- | --- |
 | DRA resource claims | Requests eight `gke-rdma-template` claims per pod, one GPU+NIC pair per rank matched on PCIe root. |
 | GPU node toleration | DRA node pools taint GPU nodes; GPUs allocated through claims do not grant the implicit toleration. |
 | Privileged container | Required for GPU-initiated RDMA on GKE. |

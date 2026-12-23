@@ -26,7 +26,7 @@ env:
 
 You will see an NCCL tuner error message like:
 
-```
+```text
 NCCL WARN No NCCL_TUNER_CONFIG_PATH provided. Please populate NCCL_TUNER_CONFIG_PATH to use config-based tuner plugin.
 NCCL INFO plugin/tuner/tuner_v2.cc:50 -> 3
 

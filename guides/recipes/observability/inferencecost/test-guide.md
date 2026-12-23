@@ -69,7 +69,7 @@ kubectl get pods -n llm-d-cost-test -w
 
 Expected — every pod `Running` before you continue:
 
-```
+```text
 llm-d-test-prom-prometheus-server-<hash>         2/2     Running   0
 llm-d-test-prom-kube-state-metrics-<hash>        1/1     Running   0
 llm-d-test-prom-prometheus-node-exporter-<hash>  1/1     Running   0  (one per node)

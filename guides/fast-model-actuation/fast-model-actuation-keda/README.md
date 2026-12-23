@@ -10,16 +10,16 @@ This guide combines [Fast Model Actuation (FMA)](../README.md) with **scale-from
 
 ## Configuration
 
-| Parameter                | Value                                                        |
-| ------------------------ | ------------------------------------------------------------ |
-| Model                    | [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B)    |
-| Requester replicas       | 1 at deploy, 0 once idle (KEDA floor) … 2 (KEDA ceiling)       |
-| Scale-to-zero delay      | `cooldownPeriod: 30` + HPA 30s stabilization (shortened for the guide) |
-| Launcher count           | 1 (per matching GPU node)                                    |
-| GPUs per requester pod   | 1                                                            |
-| Scale metric             | `llm_d_epp_flow_control_queue_size` (threshold `1`, activation `0`) |
-| Autoscaler               | KEDA `ScaledObject` → HPA on `fma-requester` (scale-from-zero) |
-| Router                   | llm-d-router-standalone (EPP `flowControl` enabled)          |
+| Parameter | Value |
+| --- | --- |
+| Model | [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) |
+| Requester replicas | 1 at deploy, 0 once idle (KEDA floor) … 2 (KEDA ceiling) |
+| Scale-to-zero delay | `cooldownPeriod: 30` + HPA 30s stabilization (shortened for the guide) |
+| Launcher count | 1 (per matching GPU node) |
+| GPUs per requester pod | 1 |
+| Scale metric | `llm_d_epp_flow_control_queue_size` (threshold `1`, activation `0`) |
+| Autoscaler | KEDA `ScaledObject` → HPA on `fma-requester` (scale-from-zero) |
+| Router | llm-d-router-standalone (EPP `flowControl` enabled) |
 
 ## Prerequisites
 
@@ -256,7 +256,8 @@ kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/fast-model-actuation/${GUID
 ```
 <!-- llm-d-cicd:skip end -->
 
-<a id="gke-google-managed-prometheus"></a>
+### GKE Google Managed Prometheus
+
 > [!NOTE]
 > **GKE (Google Managed Prometheus).** With `INFRA_PROVIDER=gke` the router values in
 > step 4 create a GMP `PodMonitoring` for the EPP, and the `keda/gke` overlay points
@@ -346,7 +347,8 @@ kubectl get deployment/fma-requester -n ${NAMESPACE} -w
 
 ## Benchmarking
 
-This guide uses [`llmdbenchmark`](https://github.com/llm-d/llm-d-benchmark) — the supported standard CLI for llm-d performance benchmarking. The commands below run the `inference-perf` harness with the `shared_prefix_synthetic_heavy.yaml` workload. On this small model (Qwen3-0.6B) each request drains in tens of milliseconds, so the flow-control queue does not stay backed up — the value you are exercising is the **scale-from-zero transition**: when the requester has scaled to 0, the benchmark's first arrivals enqueue, KEDA's activation trip on that cold-start queue transient scales the requester up (0→1), and the continuing arrivals keep it above zero for the rest of the run.
+This guide uses [`llmdbenchmark`](https://github.com/llm-d/llm-d-benchmark) — the supported standard CLI for llm-d performance benchmarking. The commands below run the `inference-perf` harness with the `shared_prefix_synthetic_heavy.yaml` workload.
+On this small model (Qwen3-0.6B) each request drains in tens of milliseconds, so the flow-control queue does not stay backed up — the value you are exercising is the **scale-from-zero transition**: when the requester has scaled to 0, the benchmark's first arrivals enqueue, KEDA's activation trip on that cold-start queue transient scales the requester up (0→1), and the continuing arrivals keep it above zero for the rest of the run.
 
 > [!IMPORTANT]
 > The Benchmarking section below contains only the **guide-specific commands** needed to drive the stack you just deployed — for everything else (and especially when something goes wrong), start at [`docs/operations/validation/benchmark.md`](../../../docs/operations/validation/benchmark.md).
