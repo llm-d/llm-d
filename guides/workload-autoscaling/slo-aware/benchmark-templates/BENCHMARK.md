@@ -16,7 +16,7 @@ by `kubectl exec`-ing into the Prometheus pod.
 
 ## Environment
 
-| | ||
+| | |
 | --- | --- |
 | Cluster | GKE, NVIDIA H100 80 GB nodes |
 | Model | Qwen/Qwen3-32B, vLLM, TP=2 (2 GPUs per replica) |
