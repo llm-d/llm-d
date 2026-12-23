@@ -54,7 +54,7 @@ This guide includes configurations for the following accelerator and model serve
 | Biren GPU | `biren` | `Qwen/Qwen3-32B` | 🟡 community | — | — | — | BR166M · 2 replicas × TP=8 (16 GPUs) |
 | Enflame GCU | `enflame` | `Qwen/Qwen3-32B` | 🟡 community | — | — | — | S60 · 2 replicas × TP=4 (8 GCUs, one replica per 4 GCUs) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | — | — | MTT S5000 · vLLM Qwen3-32B TP=8 (1 replica); SGLang colocated DeepSeek-V4-Flash (no PD) |
-| Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | — | — | BW1000 64 GiB · SGLang colocated, loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 2 replicas × TP=4 (8 HCUs), `hygon.com/hcunum: 4` per pod · requires HAMi (`hami-scheduler`) · not covered by the default H100 calibration |
+| Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | — | — | Z100, K100, BW series · SGLang colocated, loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 2 replicas × TP=4 (8 HCUs), `hygon.com/hcunum: 4` per pod · requires HAMi (`hami-scheduler`) · not covered by the default H100 calibration |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -83,7 +83,7 @@ must be the matching 1.9.2401 build.
 
 The Biren overlay serves `Qwen/Qwen3-32B` with vLLM on BR166M. Download the image as described in [Biren GPU](../../docs/getting-started/accelerators.md#biren-gpu) before deploying. Set `ACCELERATOR_TYPE=biren` and `MODEL_SERVER=vllm`.
 
-The Hygon overlay serves `Qwen3-32B` with SGLang on BW1000. Download the image as described in [Hygon HCU](../../docs/getting-started/accelerators.md#hygon-hcu). Set `ACCELERATOR_TYPE=hygon` and `MODEL_SERVER=sglang`.
+The Hygon overlay serves `Qwen3-32B` with SGLang on Z100, K100, and the BW series (BW100, BW150, BW151, BW1000, BW1101, BW1300, and others). Download the image as described in [Hygon HCU](../../docs/getting-started/accelerators.md#hygon-hcu). Set `ACCELERATOR_TYPE=hygon` and `MODEL_SERVER=sglang`.
 
 ## Prerequisites
 
