@@ -77,7 +77,7 @@ For large Mixture-of-Experts (MoE) models, vLLM combines data-parallel attention
 vLLM exposes HTTP health endpoints used for Kubernetes liveness, readiness, and startup probes:
 
 - **Liveness:** `GET /health` — confirms the vLLM server process is alive.
-- **Readiness:** `GET /health` — returns `200 OK` once model weights are loaded and the engine is ready to serve requests. See [Readiness Probes](../../operations/lifecycle/readiness-probes.md).
+- **Readiness:** `GET /v1/models` — returns `200 OK` once the model is loaded. With vLLM v0.35.0 or later, `GET /health_generate` also detects an engine that stops responding after startup. See [Readiness Probes](../../operations/lifecycle/readiness-probes.md).
 
 ## Further Reading
 
