@@ -15,7 +15,7 @@ Maintainers for each accelerator type are listed below. See our well-lit path gu
 | Google | [TPU](../infrastructure/providers/gke/README.md) | Edwin Hernandez (@Edwinhr716), Cong Liu (@liu-cong, <congliu.thu@gmail.com>) |
 | Iluvatar | BI-V150 | ShiChun Yu, <shichun.yu@iluvatar.com>, Mengxuan Li(@archlitchi,<mengxuan.li@dynamia.ai>) |
 | Intel | XPU | Yuan Wu (@yuanwu2017, <yuan.wu@intel.com>) |
-| Hygon | BW1000 HCU | kinglong08 (@kinglong08, <ise_longlong@163.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
+| Hygon | HCU | kinglong08 (@kinglong08, <ise_longlong@163.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | MetaX | C500X, C600 | Lianjie Zhang (@lianjiezh, <lianjie.zhang@metax-tech.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | Moore Threads | MTT S5000 GPU | Jingzhi Xue (@gingerXue, <jingzhi.xue@mthreads.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | NVIDIA | GPU | Will Eaton (<weaton@redhat.com>), Greg (<grpereir@redhat.com>) |
@@ -106,7 +106,8 @@ Without `cuda_copy`/`cuda_ipc`, UCX misdetects VRAM as host memory and the prefi
 
 ## Hygon HCU
 
-Hygon BW1000 HCUs (64&nbsp;GiB, DTK) are supported for community-contributed paths. The device plugin must expose `hygon.com/hcunum` and pods must be scheduled by `hami-scheduler`. The SGLang image comes from the [`hygon-sglang` release component](../../guides/recipes/modelserver/components/images/hygon-sglang/release/kustomization.yaml). Download it from <https://sourcefind.cn/#/service-list>; the download requires a mainland China IP address.
+Hygon Z100, K100, BW100, BW150, BW151, BW1000, BW1101, and BW1300 HCUs are supported for community-contributed paths. All types use the device plugin resource `hygon.com/hcunum`, the same SGLang image, and the `hygon` overlays; pods must be scheduled by `hami-scheduler`. The overlays were brought up on BW1000 (64&nbsp;GiB).
+The SGLang image comes from the [`hygon-sglang` release component](../../guides/recipes/modelserver/components/images/hygon-sglang/release/kustomization.yaml). Download it from <https://sourcefind.cn/#/service-list>; the download requires a mainland China IP address.
 
 P/D disaggregation uses SGLang with Mooncake over RoCE; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) Hygon overlay (`modelserver/hygon/sglang/`). That overlay serves `Qwen3-32B` as one `DisaggregatedSet` with a prefill and a decode role, each TP=4, with `--model-path Qwen/Qwen3-32B`, and needs the [HCU device plugin](https://github.com/HYGON-AI/k8s-hcu-device-plugin) `v3.0.2` or newer.
 
