@@ -20,7 +20,6 @@ Options:
                               --extra-validate script (e.g. -- --require-queue-size).
   -h, --help                  Show this help and exit
 EOF
-  exit 0
 }
 
 # ── Defaults ────────────────────────────────────────────────────────────────
@@ -38,8 +37,8 @@ while [[ $# -gt 0 ]]; do
     -v|--verbose)        VERBOSE=true; shift ;;
     --extra-validate)    EXTRA_VALIDATE="$2"; shift 2 ;;
     --)                  shift; EXTRA_ARGS=("$@"); break ;;
-    -h|--help)           show_help ;;
-    *) echo "Unknown option: $1"; show_help ;;
+    -h|--help)           show_help; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; show_help >&2; exit 1 ;;
   esac
 done
 
