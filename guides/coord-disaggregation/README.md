@@ -307,6 +307,22 @@ Kubernetes Gateway. Deploy one first if your cluster doesn't already have one:
 
 1. *Deploy a Kubernetes Gateway*. Follow [the gateway guides](../../docs/infrastructure/gateway) for step by step deployment for a Gateway named `llm-d-inference-gateway`. You only need to create one Gateway for your cluster.
 
+1. *Create the caller-auth Secret*. The Coordinator signs each phase call with this
+   key, and each EPP keeps the Coordinator's `kv_transfer_params` and
+   `ec_transfer_params` only on a signed call (see
+   [Caller fields](https://github.com/llm-d/llm-d-router/blob/main/docs/coordinator_architecture.md#caller-fields)).
+   Without a valid signature the EPP removes the fields, each role computes the request
+   locally, and the response is still `200`. The command keeps an existing Secret, so
+   a second run does not change the key. The EPP and the Coordinator read the key once
+   at startup, so restart both after a change of the Secret.
+
+```bash
+kubectl get secret llm-d-coordinator-caller-auth --namespace "${NAMESPACE}" >/dev/null 2>&1 \
+  || kubectl create secret generic llm-d-coordinator-caller-auth \
+    --from-literal="secret=$(openssl rand -hex 32)" \
+    --namespace "${NAMESPACE}"
+```
+
 #### Single EPP (default)
 
 One llm-d Router release, EPP, and InferencePool cover all three roles.
@@ -334,6 +350,7 @@ helm install ${GUIDE_NAME} \
     -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
     -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
     -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml \
+    -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/caller-auth.values.yaml \
     --set provider.name=${PROVIDER_NAME} \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
@@ -369,7 +386,9 @@ helm install ${GUIDE_NAME} \
 > matched, so they can't close this. Acceptable for this guide's experimental,
 > small-scale scope; don't expose this Gateway to untrusted clients without adding
 > network-level isolation (mTLS peer identity, `NetworkPolicy`) or a provider-specific
-> ingress-level header strip (e.g. an Istio `EnvoyFilter`) first.
+> ingress-level header strip (e.g. an Istio `EnvoyFilter`) first. A forged request
+> carries no caller-auth signature, so the EPP removes any `kv_transfer_params` or
+> `ec_transfer_params` from it.
 
 ```bash
 kustomize build ${REPO_ROOT}/guides/${GUIDE_NAME}/${ROUTER_HTTPROUTE_OVERLAY}/ | envsubst | kubectl apply -n ${NAMESPACE} -f -
@@ -427,6 +446,7 @@ for ROLE in encode prefill decode; do
       -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
       -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
       -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}-${ROLE}.values.yaml \
+      -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/caller-auth.values.yaml \
       --set provider.name=${PROVIDER_NAME} \
       -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 done
@@ -958,6 +978,7 @@ kubectl delete -n ${NAMESPACE} --ignore-not-found -f ${REPO_ROOT}/guides/${GUIDE
 
 kubectl delete -n ${NAMESPACE} --ignore-not-found -k ${REPO_ROOT}/guides/${GUIDE_NAME}/render/
 kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/gpu/vllm/${INFRA_PROVIDER}
+kubectl delete secret llm-d-coordinator-caller-auth -n ${NAMESPACE} --ignore-not-found
 ```
 
 Deleting the `DisaggregatedSet` cascades to its LeaderWorkerSets, their pods, and
