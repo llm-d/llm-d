@@ -143,12 +143,12 @@ The `llm_d_epp_kv_cache_events_*` metrics are always recorded. The index admissi
 | `llm_d_epp_kv_cache_events_zmq_errors_total` | ZeroMQ subscriber errors by pod and operation | Alerts on communication failures with model-server event publishers |
 | `llm_d_epp_kv_cache_events_sequence_gaps_total` | Sequence gaps detected on each pod's event stream (`seq > lastSeq + 1`) | Each gap means messages were lost between the model server and the router |
 | `llm_d_epp_kv_cache_events_missed_total` | Missed sequence numbers inferred from those gaps, per pod | Sizes the loss behind `sequence_gaps_total` |
-| `llm_d_epp_kv_cache_events_dropped_total` | Messages dropped before indexing, by pod and `reason` (`malformed_frame`, `replay_cooldown`, `decode_error`) | Separates malformed or undecodable messages from those dropped after a gap while snapshot replay is in cooldown |
+| `llm_d_epp_kv_cache_events_dropped_total` | Messages dropped before indexing, by pod and `reason` (`malformed_frame`, `replay_cooldown`, `decode_error`, `topic_pod_mismatch`) | Separates malformed or undecodable messages from those dropped after a gap while snapshot replay is in cooldown, and from messages whose topic names another pod |
 | `llm_d_epp_kv_cache_events_live_only_subscribers` | Subscribers indexing from live events only after a failed snapshot load, until they follow a complete event sequence again or are removed | Non-zero means the index can miss blocks those pods stored before the subscription |
 | `llm_d_epp_kv_cache_events_snapshot_load_duration_seconds` | Successful snapshot loads, from the request until the batches are queued for indexing | Measures index recovery for pods that already hold cache; failed loads count in `zmq_errors_total` with `operation="snapshot"` |
 | `llm_d_epp_kv_cache_events_pool_queue_depth` | Total messages queued across all event worker shards | High queue depth indicates event processing backlog in the EPP |
 | `llm_d_epp_kv_cache_events_pool_capacity` | Number of worker shards in the event processing pool | Confirms event worker pool sizing and concurrency |
-| `llm_d_epp_kv_cache_events_processing_lag_seconds` | Time from the engine's batch timestamp to event-pool processing, for live batches, clamped at zero under clock skew | Shows how far the index trails the model servers |
+| `llm_d_epp_kv_cache_events_processing_lag_seconds` | Time from the engine's batch timestamp to the indexer applying the batch, by engine type and pod. Replayed batches and timestamps ahead of the router's clock are left out | Shows how far the index trails each model server |
 
 ## ThunderAgent Session Affinity
 
