@@ -38,25 +38,19 @@ spec:
                         secretKeyRef:
                           name: llm-d-hf-token
                           key: HF_TOKEN
-                    - name: SGLANG_USE_SGL_XPU
-                      value: "1"
                     - name: ONEAPI_DEVICE_SELECTOR
                       value: level_zero:0
                     - name: ZE_AFFINITY_MASK
                       value: "0"
                     - name: SYCL_CACHE_PERSISTENT
                       value: "1"
-                    # Early send of cached-prefix KV uses torch.cuda.Event and crashes on XPU;
-                    # the fix (sgl-project/sglang#43299) is not merged yet.
-                    - name: SGLANG_DISAGG_PREFILL_EARLY_SEND_CACHED_PREFIX
-                      value: "0"
                     - name: UCX_TLS
                       value: tcp,ze_copy
                     - name: UCX_POSIX_USE_PROC_LINK
                       value: "n"
                     # The UCX memtype cache does not track Level Zero allocations, so UCX
-                    # would detect XPU KV memory as host memory and fail registration
-                    # or the transfer. Disabling it lets the ze_copy transport detect it.
+                    # detects XPU KV memory as host memory and aborts the rendezvous
+                    # transfer. Disabling it lets the ze_copy transport detect it.
                     - name: UCX_MEMTYPE_CACHE
                       value: "n"
                   resources:

@@ -15,7 +15,8 @@ Maintainers for each accelerator type are listed below. See our well-lit path gu
 | Google | [TPU](../infrastructure/providers/gke/README.md) | Edwin Hernandez (@Edwinhr716), Cong Liu (@liu-cong, <congliu.thu@gmail.com>) |
 | Iluvatar | BI-V150 | ShiChun Yu, <shichun.yu@iluvatar.com>, Mengxuan Li(@archlitchi,<mengxuan.li@dynamia.ai>) |
 | Intel | XPU | Yuan Wu (@yuanwu2017, <yuan.wu@intel.com>) |
-| MetaX | C500X GPU | Lianjie Zhang (@lianjiezh, <lianjie.zhang@metax-tech.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
+| Hygon | HCU | kinglong08 (@kinglong08, <ise_longlong@163.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
+| MetaX | C500X, C600 | Lianjie Zhang (@lianjiezh, <lianjie.zhang@metax-tech.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | Moore Threads | MTT S5000 GPU | Jingzhi Xue (@gingerXue, <jingzhi.xue@mthreads.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | NVIDIA | GPU | Will Eaton (<weaton@redhat.com>), Greg (<grpereir@redhat.com>) |
 | Rebellions | NPU | Jinmoo Seok (@rebel-jinmoo, <jinmoo_seok@rebellions.ai>), Minwook Ahn (@rebel-minwook, <minwook.ahn@rebellions.ai>), Minho Park (@rebel-minhopark, <minho.park@rebellions.ai>) |
@@ -84,7 +85,7 @@ For P/D disaggregation with RDMA-accelerated KV-cache transfer on Intel XPU, the
 
 The RDMA overlay (`modelserver/xpu/vllm/rdma/`) reuses the standard XPU vLLM base and adds one RDMA DRA claim per pod plus RDMA-specific UCX transport settings. See the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) for deployment instructions.
 
-## Iluvatar
+## Iluvatar GPU
 
 Iluvatar BI-V150 GPUs are supported via the CoreX runtime (Iluvatar's CUDA-compatible stack) with a vLLM fork and a vendor-specific NIXL connector (`IluNixlConnector`). Each board is dual-die (32&nbsp;GiB per die, 64&nbsp;GiB per board); with ix-device-plugin `splitboard: false`, `iluvatar.com/gpu` counts boards and vLLM parallel sizes count CUDA devices (2 per board).
 
@@ -103,36 +104,48 @@ The CoreX image defaults to eager unless `VLLM_ENFORCE_CUDA_GRAPH=1` is set. The
 
 Without `cuda_copy`/`cuda_ipc`, UCX misdetects VRAM as host memory and the prefill engine crashes (SIGSEGV) during the KV read.
 
-## MetaX C500X
+## Hygon HCU
 
-MetaX C500X GPUs are supported for community-contributed well-lit paths. The device plugin must expose `metax-tech.com/gpu`. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`).
+Hygon Z100, K100, BW100, BW150, BW151, BW1000, BW1101, and BW1300 HCUs are supported for community-contributed paths. All types use the device plugin resource `hygon.com/hcunum`, the same SGLang image, and the `hygon` overlays; pods must be scheduled by `hami-scheduler`. The overlays were brought up on BW1000 (64&nbsp;GiB).
+The SGLang image comes from the [`hygon-sglang` release component](../../guides/recipes/modelserver/components/images/hygon-sglang/release/kustomization.yaml). Download it from <https://sourcefind.cn/#/service-list>; the download requires a mainland China IP address.
 
-## Enflame S60
+P/D disaggregation uses SGLang with Mooncake over RoCE; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) Hygon overlay (`modelserver/hygon/sglang/`). That overlay serves `Qwen3-32B` as one `DisaggregatedSet` with a prefill and a decode role, each TP=4, with `--model-path Qwen/Qwen3-32B`, and needs the [HCU device plugin](https://github.com/HYGON-AI/k8s-hcu-device-plugin) `v3.0.2` or newer.
 
-Enflame S60 GCUs are supported for a community optimized-baseline path. The engine is vLLM 0.20.2 from the TopsRider 3.8.107
-S60 image (`registry-egc.enflame-tech.com/enflame/topsrider3.8.107_image_s60:v1.0`). The Enflame DRA driver must publish DeviceClass `gcu.gcu-dra.enflame.com`. 
+The [optimized baseline](../../guides/optimized-baseline/README.md) overlay (`modelserver/hygon/sglang/`) serves `Qwen3-32B` colocated, two replicas at TP=4 (8 HCUs), with the same `--model-path`. Set `MODEL=Qwen3-32B` for both the P/D guide and the optimized baseline.
 
-## Biren 166M
+## MetaX GPU
 
-Biren 166M GPUs are supported for community-contributed well-lit paths. The device plugin must expose `birentech.com/gpu`; the P/D overlay also requests InfiniBand through an RDMA device plugin (`rdma/ib`):
+MetaX C500X and C600 GPUs are supported for community-contributed well-lit paths. Both cards use the device plugin resource `metax-tech.com/gpu`, the [`metax-vllm` release image](../../guides/recipes/modelserver/components/images/metax-vllm/release/kustomization.yaml), and the `metax` overlays. Register and download the image from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously.
+
+P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`). Set `ACCELERATOR_TYPE=metax` for either card.
+
+## Enflame GCU
+
+Enflame S60 GCUs are supported for a community optimized-baseline path. The vLLM image comes from the [`enflame-vllm` release component](../../guides/recipes/modelserver/components/images/enflame-vllm/release/kustomization.yaml). Download it from <https://egc.enflame-tech.com/#/containerDetail/TopsRider3.8.107_Image_S60> before use. The Enflame DRA driver must publish DeviceClass `gcu.gcu-dra.enflame.com`.
+
+## Biren GPU
+
+Biren 166M GPUs are supported for community-contributed well-lit paths. The device plugin must expose `birentech.com/gpu`; the P/D overlay also requests InfiniBand through an RDMA device plugin (`rdma/ib`).
+The vLLM image comes from the [`biren-vllm` release component](../../guides/recipes/modelserver/components/images/biren-vllm/release/kustomization.yaml).
+Download it from <https://developers.birentech.com/resources/images/detail/?tag=26.11.rc1-py310-pt2.9.0-vllm0.16.0-br1xx&digest=sha256%3Afdbef043dea25d99f6baccadf765a761080f24eef7413c0f31f0c8baa1ac151e&listReturn=%2Fresources%2Fimages%2F%3Fseries%3Dbr1xx%26family%3Dinfer%26arch%3Dx86_64&slug=birensupa-smartinfer-vllm> before use.
 
 - [Optimized Baseline](../../guides/optimized-baseline/README.md) `modelserver/biren/vllm/` — co-located P+D, two `TP=8` replicas of Qwen3-32B.
 - [P/D Disaggregation](../../guides/pd-disaggregation/README.md) `modelserver/biren/vllm/` — 1P+1D `NixlConnector` over RDMA (`UCX_TLS=rc_v`).
 
-## Moore Threads MTT S5000
+## Moore GPU
 
 Moore Threads MTT S5000 GPUs are supported for community-contributed well-lit
 paths. The device plugin must expose `mthreads.com/gpu`.
 
 ### vLLM
 
-- **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/vllm/base`](../../guides/optimized-baseline/modelserver/mthreads/vllm/base/) — Qwen3-32B, TP=8.
-- **P/D disaggregation** (one 8-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA.
+- **Colocated** (one 8-S5000-GPU node): [`guides/optimized-baseline/modelserver/mthreads/vllm/base`](../../guides/optimized-baseline/modelserver/mthreads/vllm/base/) — Qwen3-32B, TP=8.
+- **P/D disaggregation** (one 8-S5000-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA. The [`rdma-sriov`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/) overlay switches the same topology to RDMA over an SR-IOV VF.
 
 ### SGLang
 
-- **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/sglang/base`](../../guides/optimized-baseline/modelserver/mthreads/sglang/base/) — Prefill and Decode in one process (`--tp 8 --ep 8`).
-- **P/D disaggregation** (two 8-GPU nodes): [`guides/pd-disaggregation/modelserver/mthreads/sglang/base`](../../guides/pd-disaggregation/modelserver/mthreads/sglang/base/) — 1P+1D, each TP=8, Mooncake KV transfer.
+- **Colocated** (one 8-S5000-GPU node): [`guides/optimized-baseline/modelserver/mthreads/sglang/base`](../../guides/optimized-baseline/modelserver/mthreads/sglang/base/) — Prefill and Decode in one process (`--tp 8 --ep 8`).
+- **P/D disaggregation** (two 8-S5000-GPU nodes): [`guides/pd-disaggregation/modelserver/mthreads/sglang/base`](../../guides/pd-disaggregation/modelserver/mthreads/sglang/base/) — 1P+1D, each TP=8, Mooncake KV transfer.
 
 See the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) and the [optimized-baseline guide](../../guides/optimized-baseline/README.md).
 
@@ -184,5 +197,5 @@ per llm-d release tag against the release image and record the result.
 CPU-only inference is supported for deployments without GPU accelerators. This expects 4th Gen Intel Xeon processors (Sapphire Rapids) or later, or equivalent AMD processors. Each replica requires a minimum of 64 CPU cores and 64GB RAM.
 
 **Set `MODEL` when running the guide's steps.** The CPU overlay serves
-`meta-llama/Llama-3.2-3B-Instruct`, while the guide defaults `MODEL` to `Qwen/Qwen3-32B`. Export
-`MODEL=meta-llama/Llama-3.2-3B-Instruct` so the validation and benchmark steps address the served model.
+`Qwen/Qwen3-1.7B`, while the guide defaults `MODEL` to `Qwen/Qwen3-32B`. Export
+`MODEL=Qwen/Qwen3-1.7B` so the validation and benchmark steps address the served model.

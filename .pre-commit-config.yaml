@@ -66,7 +66,7 @@ repos:
         name: sync nightly testing matrix
         language: python
         entry: python scripts/sync-nightly-matrix.py --check
-        files: ^(release/README\.md|\.github/workflows/nightly-e2e-.*)$
+        files: ^(release/README\.md|\.github/workflows/nightly-e2e-.*|scripts/matrix_common\.py|scripts/sync-nightly-matrix\.py)$
         pass_filenames: false
 
   # slack channel mapping sync
@@ -99,3 +99,6 @@ repos:
     rev: v1.7.12
     hooks:
       - id: actionlint
+        # Align with the shellcheck hook above (--severity=warning) so
+        # pre-existing style/info notices do not block unrelated edits.
+        args: ['-ignore', 'SC[0-9]+:(info|style):']

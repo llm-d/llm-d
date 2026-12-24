@@ -1,0 +1,48 @@
+# One targetable traffic class per priority band -- the flow-control guide's
+# three classes. A request selects its class with the x-llm-d-inference-objective
+# header; the EPP resolves the header through the InferenceObjective whose
+# spec.priority selects the band.
+#
+# ${INFERENCE_POOL} is rendered by envsubst at apply time (see the guide
+# README's queue-policy section). Requires the inferenceobjectives.llm-d.ai CRD:
+#   kubectl apply -f https://github.com/llm-d/llm-d-router/releases/latest/download/manifests.yaml
+#
+# TRUST BOUNDARY: the x-llm-d-inference-objective header lets a client
+# self-assert its traffic class. In production, a trusted gateway must assert
+# it and strip any client-supplied x-llm-d-* headers -- see the warning in the
+# flow-control guide's Use Cases section.
+apiVersion: llm-d.ai/v1alpha2
+kind: InferenceObjective
+metadata:
+  name: premium-traffic
+  labels:
+    llm-d.ai/guide: "keda-epp"
+    llm-d.ai/inference-serving: "true"
+spec:
+  priority: 100
+  poolRef:
+    name: ${INFERENCE_POOL}
+---
+apiVersion: llm-d.ai/v1alpha2
+kind: InferenceObjective
+metadata:
+  name: standard-traffic
+  labels:
+    llm-d.ai/guide: "keda-epp"
+    llm-d.ai/inference-serving: "true"
+spec:
+  priority: 0
+  poolRef:
+    name: ${INFERENCE_POOL}
+---
+apiVersion: llm-d.ai/v1alpha2
+kind: InferenceObjective
+metadata:
+  name: best-effort-traffic
+  labels:
+    llm-d.ai/guide: "keda-epp"
+    llm-d.ai/inference-serving: "true"
+spec:
+  priority: -10
+  poolRef:
+    name: ${INFERENCE_POOL}

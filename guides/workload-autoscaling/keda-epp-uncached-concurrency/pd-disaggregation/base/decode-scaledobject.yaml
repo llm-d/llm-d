@@ -1,0 +1,193 @@
+# Uncached-concurrency KEDA autoscaling for the DECODE role of the
+# pd-disaggregation guide:
+#
+#   desired = ceil( max( conc / 510,
+#                        offered output tokens/s / (8.4 x 2133),
+#                        pods x kv / 0.8,
+#                        pods x itl / 0.05 ) )
+#
+# The README explains each trigger, the formula, the behavior block and the
+# failure semantics.
+#
+# Before applying, update:
+#   - the constants marked CALIBRATE in the formula
+#   - namespace and job in every query, to your deployment's namespace and router
+#     release
+#   - minReplicaCount / maxReplicaCount
+#   - serverAddress if your Prometheus is not the bundled llm-d stack (see ../ocp)
+#
+# Selectors: as in prefill-scaledobject.yaml, with the `decode` PodMonitor's job
+# ("<namespace>/decode") for the vLLM series and pod=~"pd-disagg-vllm-.*-decode-.*"
+# if a second DisaggregatedSet runs in the namespace. The `decode` PodMonitor
+# scrapes vLLM's own port (8200), not the routing sidecar.
+#
+# The constants marked CALIBRATE come from the reference evaluation's stack
+# (DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0), not from this guide's
+# gpt-oss-120b fleet. The README gives the rule to recompute each one.
+#
+# KEDA will create its own HPA from this ScaledObject. Do NOT apply a separate hpa.yaml.
+
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: pd-disagg-vllm-decode-uncached-concurrency
+  labels:
+    app.kubernetes.io/part-of: keda-epp-uncached-concurrency
+    llm-d.ai/role: decode
+spec:
+  scaleTargetRef:
+    apiVersion: disaggregatedset.x-k8s.io/v1
+    kind: DisaggregatedSetRoleScaler
+    name: pd-disagg-vllm-decode
+  # Never 0 under P/D: a role with no pod fails every request.
+  minReplicaCount: 1
+  # 3 pods at TP4: at most 12 GPUs.
+  maxReplicaCount: 3
+  # No pollingInterval: see prefill-scaledobject.yaml.
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+    behavior: currentReplicasIfHigher
+  triggers:
+    # Driver: requests running or waiting on the decode pods.
+    - type: prometheus
+      name: conc
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(vllm:num_requests_running{namespace="llm-d-pd-disaggregation",
+                                        job="llm-d-pd-disaggregation/decode"})
+          + sum(vllm:num_requests_waiting{namespace="llm-d-pd-disaggregation",
+                                          job="llm-d-pd-disaggregation/decode"})
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Offered requests/s at the router, flow control off: admitted plus shed for
+    # lack of endpoints.
+    - type: prometheus
+      name: lam
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(llm_d_epp_request_total{namespace="llm-d-pd-disaggregation",
+                                           job="pd-disaggregation-epp"}[1m]))
+          + (sum(rate(llm_d_epp_request_error_total{namespace="llm-d-pd-disaggregation",
+                                                    job="pd-disaggregation-epp",
+                                                    error_code="ServiceUnavailable"}[1m])) or vector(0))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Output tokens/s decode produced.
+    - type: prometheus
+      name: gen
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(vllm:generation_tokens_total{namespace="llm-d-pd-disaggregation",
+                                                job="llm-d-pd-disaggregation/decode"}[5m])) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Requests/s decode finished (gen / ok = mean output length).
+    - type: prometheus
+      name: ok
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(vllm:request_success_total{namespace="llm-d-pd-disaggregation",
+                                              job="llm-d-pd-disaggregation/decode"}[5m])) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Decode pods exporting metrics.
+    - type: prometheus
+      name: pods
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          count(count by (pod) (vllm:num_requests_running{namespace="llm-d-pd-disaggregation",
+                                                          job="llm-d-pd-disaggregation/decode"})) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Guard: mean decode KV cache usage.
+    - type: prometheus
+      name: kv
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          avg(vllm:kv_cache_usage_perc{namespace="llm-d-pd-disaggregation",
+                                       job="llm-d-pd-disaggregation/decode"}) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Guard: decode ITL p90 over 2 min; `> 0` drops an idle window's NaN.
+    - type: prometheus
+      name: itl
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          (histogram_quantile(0.9, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket{namespace="llm-d-pd-disaggregation",
+                                                                                            job="llm-d-pd-disaggregation/decode"}[2m]))) > 0)
+          or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+  advanced:
+    # Each trigger is a raw series (threshold 1); target 1 with AverageValue makes
+    # the HPA ask for ceil(formula) replicas.
+    scalingModifiers:
+      target: "1"
+      metricType: AverageValue
+      # CALIBRATE, one decode pod at its knee on the reference stack:
+      #   510  = 1.3 x the requests (running + waiting) it holds
+      #   8.4  = 1.3 x the requests/s it completes
+      #   2133 = the mean output length, used before the first completion and to
+      #          turn 8.4 req/s into output tokens/s
+      #   0.05 = the ITL SLO, in seconds
+      #   0.8  = the KV usage to act at
+      formula: "max(conc / 510, (ok > 0 ? lam * gen / ok : lam * 2133) / (8.4 * 2133), pods * kv / 0.8, pods * itl / 0.05)"
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # Up: the Kubernetes default, max(+4 pods, +100 %) per 15 s.
+        # Down: after 5 min, 1 pod / 2 min.
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          selectPolicy: Max
+          policies:
+            - type: Pods
+              value: 4
+              periodSeconds: 15
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          selectPolicy: Max
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 120

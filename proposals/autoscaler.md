@@ -11,8 +11,7 @@ Variant AutoScaler Proposal
 > [llm-d/llm-d-workload-variant-autoscaler](https://github.com/llm-d/llm-d-workload-variant-autoscaler).
 > For current architecture, scaling analyzers (saturation and SLO/queueing-model),
 > and operational details, see
-> [Workload Variant Autoscaling](../docs/architecture/autoscaling/wva.md)
-> and the [Autoscaling overview](../docs/architecture/autoscaling/README.md).
+> [Autoscaling overview](../docs/architecture/autoscaling/README.md).
 > The HPA/KEDA companion path is documented in
 > [HPA + KEDA](../docs/architecture/autoscaling/keda-epp.md). The text below
 > is preserved as the original design proposal.

@@ -18,7 +18,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_d_async_async_request_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_request_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "total",
           "datasource": {
             "type": "prometheus",
@@ -51,7 +51,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (queue_name) (rate(llm_d_async_async_request_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (queue_name) (rate(llm_d_async_async_request_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{ queue_name }}",
           "datasource": {
             "type": "prometheus",
@@ -84,7 +84,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_d_async_async_successful_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_successful_requests_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "successful",
           "datasource": {
             "type": "prometheus",
@@ -92,7 +92,7 @@
           }
         },
         {
-          "expr": "sum(rate(llm_d_async_async_failed_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_failed_requests_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "failed",
           "datasource": {
             "type": "prometheus",
@@ -100,7 +100,7 @@
           }
         },
         {
-          "expr": "sum(rate(llm_d_async_async_request_retries_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_request_retries_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "retries",
           "datasource": {
             "type": "prometheus",
@@ -108,7 +108,7 @@
           }
         },
         {
-          "expr": "sum(rate(llm_d_async_async_exceeded_deadline_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_exceeded_deadline_requests_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "deadline exceeded",
           "datasource": {
             "type": "prometheus",
@@ -116,7 +116,7 @@
           }
         },
         {
-          "expr": "sum(rate(llm_d_async_async_shedded_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_shedded_requests_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "shedded",
           "datasource": {
             "type": "prometheus",
@@ -149,7 +149,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_d_async_async_successful_requests_total{namespace=\"$namespace\"}[$__rate_interval])) / sum(rate(llm_d_async_async_request_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_successful_requests_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])) / sum(rate(llm_d_async_async_request_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "success rate",
           "instant": true,
           "datasource": {
@@ -197,7 +197,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(llm_d_async_async_request_retries_total{namespace=\"$namespace\"}[$__rate_interval])) / sum(rate(llm_d_async_async_request_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(llm_d_async_async_request_retries_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])) / sum(rate(llm_d_async_async_request_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "retry rate",
           "instant": true,
           "datasource": {
@@ -245,7 +245,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(llm_d_async_async_inference_latency_time_millis_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(llm_d_async_async_inference_latency_time_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "datasource": {
             "type": "prometheus",
@@ -253,7 +253,7 @@
           }
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(llm_d_async_async_inference_latency_time_millis_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(llm_d_async_async_inference_latency_time_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -261,7 +261,7 @@
           }
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(llm_d_async_async_inference_latency_time_millis_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(llm_d_async_async_inference_latency_time_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "exemplar": true,
           "datasource": {
@@ -296,7 +296,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le, queue_name) (rate(llm_d_async_async_queue_residence_time_millis_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, queue_name) (rate(llm_d_async_async_queue_residence_time_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "{{ queue_name }}",
           "datasource": {
             "type": "prometheus",
@@ -330,7 +330,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (queue_name) (rate(llm_d_async_async_exceeded_deadline_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (queue_name) (rate(llm_d_async_async_exceeded_deadline_requests_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{ queue_name }}",
           "datasource": {
             "type": "prometheus",
@@ -363,7 +363,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (queue_name, direction) (rate(llm_d_async_async_tokens_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (queue_name, direction) (rate(llm_d_async_async_tokens_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{ queue_name }} - {{ direction }}",
           "datasource": {
             "type": "prometheus",
@@ -396,32 +396,32 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.10, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\"})) / 1000",
-          "legendFormat": "p10 - {{ queue_name }}",
+          "expr": "histogram_quantile(0.10, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})) / 1000",
+          "legendFormat": "p10 - {{ queue_name }} / {{ pool_name }}",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           }
         },
         {
-          "expr": "histogram_quantile(0.50, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\"})) / 1000",
-          "legendFormat": "p50 - {{ queue_name }}",
+          "expr": "histogram_quantile(0.50, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})) / 1000",
+          "legendFormat": "p50 - {{ queue_name }} / {{ pool_name }}",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           }
         },
         {
-          "expr": "histogram_quantile(0.90, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\"})) / 1000",
-          "legendFormat": "p90 - {{ queue_name }}",
+          "expr": "histogram_quantile(0.90, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})) / 1000",
+          "legendFormat": "p90 - {{ queue_name }} / {{ pool_name }}",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           }
         },
         {
-          "expr": "histogram_quantile(0.99, sum by (le, queue_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\"})) / 1000",
-          "legendFormat": "p99 - {{ queue_name }}",
+          "expr": "histogram_quantile(0.99, max by (le, queue_id, queue_name, pool_name) (llm_d_async_async_deadline_proximity_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})) / 1000",
+          "legendFormat": "p99 - {{ queue_name }} / {{ pool_name }}",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
@@ -453,7 +453,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Note:** Deadline proximity (`llm_d_async_async_deadline_proximity_millis`) only works when Redis Sorted Set queues are used (`--transport=redis-sortedset`). Cloud Pub/Sub cannot expose per-item deadlines.\n\n*Scrape Semantics:* This metric is a snapshot histogram rebuilt per poll from Redis `ZCOUNT`. Because it is not monotonic, do not use `rate()`. Returns `NaN` when the queue is empty."
+        "content": "**Note:** Deadline proximity (`llm_d_async_async_deadline_proximity_millis`) is available for Redis Sorted Set and SQL queues. Cloud Pub/Sub cannot expose per-item deadlines.\n\n*Scrape Semantics:* This metric is a snapshot histogram rebuilt from exact cumulative broker queries per poll. Because it is not monotonic, do not use `rate()`. Replicas poll independently, so the dashboard uses `max` to prevent replica multiplication; the result is not an exact instantaneous queue snapshot. Returns `NaN` when the queue is empty."
       }
     },
     {
@@ -467,8 +467,8 @@
       },
       "targets": [
         {
-          "expr": "sum by (queue_name) (llm_d_async_async_broker_backlog{namespace=\"$namespace\"})",
-          "legendFormat": "{{ queue_name }}",
+          "expr": "max by (queue_id, queue_name, pool_name) (llm_d_async_async_broker_backlog{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"} and on (pod, queue_id, queue_name, pool_name) (llm_d_async_async_broker_backlog_source_available{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"} == 1))",
+          "legendFormat": "{{ queue_name }} / {{ pool_name }}",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
@@ -500,7 +500,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (queue_name) (llm_d_async_async_queue_depth{namespace=\"$namespace\"})",
+          "expr": "sum by (queue_name) (llm_d_async_async_queue_depth{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})",
           "legendFormat": "{{ queue_name }}",
           "datasource": {
             "type": "prometheus",
@@ -541,8 +541,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "min by (queue_name) (llm_d_async_async_dispatch_budget{namespace=\"$namespace\"})",
-          "legendFormat": "{{ queue_name }}"
+          "expr": "llm_d_async_async_dispatch_budget{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}",
+          "legendFormat": "{{ pod }} {{ queue_id }} {{ queue_name }} / {{ pool_name }}"
         }
       ],
       "fieldConfig": {
@@ -576,7 +576,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (reason) (rate(llm_d_async_async_gate_decisions_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (reason) (rate(llm_d_async_async_gate_decisions_total{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{ reason }}"
         }
       ],
@@ -609,7 +609,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (pool_name) (llm_d_async_async_inflight_requests{namespace=\"$namespace\"})",
+          "expr": "sum by (pool_name) (llm_d_async_async_inflight_requests{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})",
           "legendFormat": "{{ pool_name }} in flight"
         },
         {
@@ -617,7 +617,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (pool_name) (llm_d_async_async_pool_worker_limit{namespace=\"$namespace\"})",
+          "expr": "sum by (pool_name) (llm_d_async_async_pool_worker_limit{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"})",
           "legendFormat": "{{ pool_name }} worker limit"
         }
       ],
@@ -650,24 +650,24 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "min by (pool_name, queue_name) (llm_d_async_async_gate_metric_value{namespace=\"$namespace\"})",
-          "legendFormat": "{{ pool_name }} {{ queue_name }} value"
+          "expr": "llm_d_async_async_gate_metric_value{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}",
+          "legendFormat": "{{ pod }} {{ queue_id }} {{ queue_name }} / {{ pool_name }} / {{ inference_pool }} value"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (pool_name, queue_name) (llm_d_async_async_gate_metric_threshold{namespace=\"$namespace\"})",
-          "legendFormat": "{{ pool_name }} {{ queue_name }} closes at"
+          "expr": "llm_d_async_async_gate_metric_threshold{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}",
+          "legendFormat": "{{ pod }} {{ queue_id }} {{ queue_name }} / {{ pool_name }} / {{ inference_pool }} threshold"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "min by (pool_name, queue_name) (llm_d_async_async_gate_metric_source_available{namespace=\"$namespace\"})",
-          "legendFormat": "{{ pool_name }} {{ queue_name }} source available"
+          "expr": "llm_d_async_async_gate_metric_source_available{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}",
+          "legendFormat": "{{ pod }} {{ queue_id }} {{ queue_name }} / {{ pool_name }} / {{ inference_pool }} source available"
         }
       ],
       "fieldConfig": {
@@ -700,7 +700,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, queue_name) (rate(llm_d_async_async_message_latency_time_millis_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, queue_name) (rate(llm_d_async_async_message_latency_time_millis_bucket{namespace=\"$namespace\",llm_d_async_instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "{{ queue_name }} p95"
         }
       ],
@@ -742,11 +742,30 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(llm_d_async_async_request_total, namespace)",
+        "definition": "label_values(llm_d_async_async_pool_worker_limit, namespace)",
         "includeAll": false,
         "multi": false,
         "name": "namespace",
-        "query": "label_values(llm_d_async_async_request_total, namespace)",
+        "query": "label_values(llm_d_async_async_pool_worker_limit, namespace)",
+        "refresh": 1,
+        "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "definition": "label_values(llm_d_async_async_pool_worker_limit{namespace=\"$namespace\"}, llm_d_async_instance)",
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": false,
+        "name": "instance",
+        "query": "label_values(llm_d_async_async_pool_worker_limit{namespace=\"$namespace\"}, llm_d_async_instance)",
         "refresh": 1,
         "type": "query"
       }

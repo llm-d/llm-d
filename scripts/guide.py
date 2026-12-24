@@ -252,7 +252,7 @@ MARKER_PAIR = re.compile(
 ANY_START = re.compile(r"<!--\s*guide:(\S+)\s+start\s*-->")
 ANY_END = re.compile(r"<!--\s*guide:(\S+)\s+end\s*-->")
 
-BASH_FENCE = re.compile(r"```bash\n.*?\n```", re.DOTALL)
+BASH_FENCE = re.compile(r"```bash\n(?:.*?\n)??```", re.DOTALL)
 CICD_SKIP_MARKER = re.compile(r"<!--\s*llm-d-cicd:skip\s+(?:start|end)\s*-->")
 CICD_SKIP_START = "<!-- llm-d-cicd:skip start -->"
 CICD_SKIP_END = "<!-- llm-d-cicd:skip end -->"
@@ -305,7 +305,14 @@ def _line_of(text: str, offset: int) -> int:
 # --------------------------------------------------------------------------
 
 TOP_REQUIRED = {"name", "env", "deploy"}
-TOP_OPTIONAL = {"_lists", "prerequisites", "verify", "benchmark", "cleanup", "support"}
+TOP_OPTIONAL = {
+    "_lists", "prerequisites", "verify", "benchmark", "cleanup", "support", "requirements",
+}
+# `requirements:` declares what a guide needs before it is deployed. Only the
+# container shape is checked here; each sub-key's contents belong to the tool
+# that reads it (cluster: the preflight check proposed in #2639, modelServer:
+# the capability contract proposed in #2636).
+REQUIREMENTS_KEYS = {"cluster", "modelServer"}
 STEP_KEYS = {"run", "when", "skip_in"}
 ENV_KEYS = {"static", "source", "derive"}
 ENV_VAR_KEYS = {"default", "values", "sensitive", "comment"}
@@ -541,6 +548,17 @@ def _check_benchmark(node: Any, modes: list[str], declared: set[str], f: Finding
                 )
     if "execute" in node:
         _check_step_list(node["execute"], "benchmark.execute", declared, f)
+
+
+def _check_requirements(node: Any, f: Findings) -> None:
+    if not isinstance(node, dict):
+        f.error("requirements: must be a map")
+        return
+    for k, v in node.items():
+        if k not in REQUIREMENTS_KEYS:
+            f.error(f"requirements: unknown key {k!r} (allowed: {sorted(REQUIREMENTS_KEYS)})")
+        elif not isinstance(v, dict):
+            f.error(f"requirements.{k}: must be a map")
 
 
 def _declared_values(guide: Any, var: str) -> list[str]:
@@ -791,11 +809,15 @@ def _check_support(guide: dict, f: Findings) -> None:
                     f.error(f"{path}: when: targets engine(s) supported on no accelerator: {', '.join(bad)}")
 
 
+# The value is a bare literal, or the fallback of an `inputs.x || 'literal'`
+# expression where that input is declared. Both spellings appear. Horizontal
+# whitespace only, so neither can match past the end of the line into a nested
+# input declaration.
 _WORKFLOW_ACCEL = re.compile(
-    r"accelerator_type:\s*\$\{\{\s*inputs\.accelerator_type\s*\|\|\s*'([^']+)'\s*\}\}"
+    r"accelerator_type:[ \t]*(?:\$\{\{[ \t]*inputs\.accelerator_type[ \t]*\|\|[ \t]*)?'([^']+)'"
 )
 _WORKFLOW_BACKEND = re.compile(
-    r"backend_type:\s*\$\{\{\s*inputs\.backend_type\s*\|\|\s*'([^']+)'\s*\}\}"
+    r"backend_type:[ \t]*(?:\$\{\{[ \t]*inputs\.backend_type[ \t]*\|\|[ \t]*)?'([^']+)'"
 )
 
 
@@ -988,6 +1010,8 @@ def check_yaml(guide: Any) -> Findings:
         _check_step_list(guide["cleanup"], "cleanup", declared, f)
     if "support" in guide:
         _check_support(guide, f)
+    if "requirements" in guide:
+        _check_requirements(guide["requirements"], f)
     _check_when_values(guide, f)
 
     return f
@@ -1090,9 +1114,10 @@ def check_md(text: str, guide: Any = None) -> Findings:
 
     Without ``guide``, checks everything intrinsic to the markdown: marker
     pairing and body well-formedness. Pass ``guide`` to additionally resolve
-    every ``guide:<path>`` against the YAML — the one check that cannot be made
-    from the markdown alone. Callers that skip it should say so; see
-    ``resolves_paths``.
+    and render every ``guide:<path>`` against the YAML — the one check that
+    cannot be made from the markdown alone. Rendering catches a path that
+    resolves to a node ``render`` cannot fill (e.g. ``guide:name``). Callers
+    that skip it should say so; see ``resolves_paths``.
     """
     f = check_markers(text)
     if not f.ok():
@@ -1104,9 +1129,10 @@ def check_md(text: str, guide: Any = None) -> Findings:
         path = m.group("path")
         line = _line_of(text, m.start())
         if guide is not None:
-            found, _value, msg = resolve_path(guide, path)
-            if not found:
-                f.error(f"guide:{path} — {msg}", source="md", line=line)
+            try:
+                render_path(guide, path)
+            except GuideError as exc:
+                f.error(f"guide:{path} — {exc}", source="md", line=line)
         if path in MARKDOWN_PATHS:
             continue
         if not _is_valid_body(m.group("body")):

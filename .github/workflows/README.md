@@ -1,6 +1,14 @@
 # Nightly Benchmark Regression tests
 
-Each one of the [guides](../../guides) in `llm-d` (also known as "well-lit paths", undergoes a nightly test cycle. This test aims to check not only the basic functionality of a given guide, but in addition to it, track performance regressions by running a "representative" (as defined by the "guide owners", e.g., [optimized-baseline](../../guides/optimized-baseline/OWNERS)) workload against it.
+Each one of the [guides](../../guides) in `llm-d` (also known as "well-lit paths", undergoes a nightly test cycle. This test aims to check not only the basic functionality of a given guide, but in addition to it, track performance regressions by running a "representative" (as defined by the "guide owners" listed in [CODEOWNERS](../../CODEOWNERS)) workload against it.
+
+## Container vulnerability scans
+
+Image builds attach a full Trivy JSON report for each image digest to their workflow run. The scheduled [dev image build](nightly-build-image.yaml) publishes the default branch's Code Scanning baseline for RDMA tools. Pull request and manual build reports are available as workflow artifacts. Release scans report against the release tags.
+
+The scheduled run also attaches `dependency-upgrades.csv`. Each row groups findings by image, package ecosystem, installed version, and the fixed versions reported by Trivy. The count uses distinct vulnerability IDs so repeated findings at multiple paths do not inflate an upgrade's ranking. The original reports include findings without an available fix.
+
+After GitHub shows a fresh baseline for the RDMA tools image, use [Trivy tool status](https://github.com/llm-d/llm-d/security/code-scanning/tools/Trivy/status) to verify and remove retired configurations from the default branch. Review the old `build-image.yml` workflow, the previous PR and manual upload configurations, and the retired CPU, CUDA, ROCm, HPU, SGLang XPU, vLLM XPU, and vLLM-Omni XPU nightly configurations. [GitHub documents the removal procedure](https://docs.github.com/en/code-security/how-tos/manage-security-alerts/manage-code-scanning-alerts/resolve-alerts#removing-stale-configurations-and-alerts-from-a-branch).
 
 ## Components
 
@@ -57,9 +65,72 @@ workflow files:
   rewritten. Step-by-step commands are in the [new release issue
   template](../ISSUE_TEMPLATE/new-release.md).
 
+### Cluster maintenance
+
+When a provider's cluster is down, its Nightly Testing cells show a static
+`maintenance` badge (`blueviolet`) in place of the live result. The flag is the
+`MAINTENANCE` set in [`scripts/matrix_common.py`](../../scripts/matrix_common.py),
+keyed by provider (`ibm`, `cks`, `gke`, `amd`, `intel`), and it covers that
+provider's whole column. The badge URL is written into `release/README.md`, so no
+lane run can change it: lanes keep writing `badges/<badge_name>.json`, and the
+matrix does not read those files while the provider is flagged. The Release
+Testing sections are unaffected.
+
+`scripts/sync-nightly-matrix.py` runs only when a `.release-team` file exists at
+the repository root (it is gitignored); without it the script exits 0 and changes
+nothing.
+
+To start maintenance (IBM shown):
+
+1. Add the provider to the flag in `scripts/matrix_common.py`:
+
+   ```python
+   MAINTENANCE: set[str] = {"ibm"}
+   ```
+
+2. Re-render the matrix and confirm only that provider's column changed:
+
+   ```bash
+   python scripts/sync-nightly-matrix.py --fix
+   git diff release/README.md
+   ```
+
+3. Commit with `git commit -s -S` and open a PR. The matrix shows `maintenance`
+   once it merges.
+4. Optionally, stop the provider's lanes so they do not fail and alert every night.
+   A disabled workflow also cannot be dispatched, including by `release-e2e.yaml`.
+
+   ```bash
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh workflow disable "$(basename "$wf")"
+   done
+   ```
+
+To end maintenance:
+
+1. Re-enable the lanes if they were disabled, dispatch one run of each, and check
+   the results. The cells read the live badge files again once the flag is
+   cleared, and those files hold whatever the last run wrote, usually an
+   `infra-error` from the outage.
+
+   ```bash
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh workflow enable "$(basename "$wf")"
+     gh workflow run "$(basename "$wf")"
+   done
+   for wf in .github/workflows/nightly-e2e-*-ibm-*.yaml; do
+     gh run list --workflow "$(basename "$wf")" --limit 1 \
+       --json conclusion,name --jq '.[] | "\(.conclusion)\t\(.name)"'
+   done
+   ```
+
+2. Remove the provider from `MAINTENANCE`, run
+   `python scripts/sync-nightly-matrix.py --fix`, commit with `git commit -s -S`,
+   and open a PR.
+
 ## Slack notifications
 
-[`notify-slack-nightly.yaml`](notify-slack-nightly.yaml) posts failed, unstable, and timed-out **scheduled** nightly results to `#llm-d-ci-alerts`. Successful runs are not posted. For these runs, the notifier mentions the owners in that guide's `OWNERS` file (the nearest one at or above the workflow's `guide_path`, or `guides/<guide>/` when it has none) when their Slack IDs are listed in [`.github/slack-owner-ids.yaml`](../slack-owner-ids.yaml).
+[`notify-slack-nightly.yaml`](notify-slack-nightly.yaml) posts failed, unstable, and timed-out **scheduled** nightly results to `#llm-d-ci-alerts`. Successful runs are not posted. For these runs, the notifier mentions the code owners of that guide's `README.md` in [`CODEOWNERS`](../../CODEOWNERS) (the guide is the workflow's `guide_path`, or `guides/<guide>/` when it has none) when their Slack IDs are listed in [`.github/slack-owner-ids.yaml`](../slack-owner-ids.yaml).
 
 This replaces the old `/github subscribe` integration, which also fired on manual `workflow_dispatch` runs.
 
@@ -132,7 +203,7 @@ One-time, needs Slack workspace admin plus repo admin:
 4. **Invite the bot to `#llm-d-ci-alerts`**: `/invite @llm-d-ci` (let Slack's autocomplete resolve the handle). For a private channel, a member has to do this from inside it. Forgetting this makes the posting step fail with `not_in_channel`.
 5. Add the token as the `SLACK_BOT_TOKEN` repository secret (*Settings → Secrets and variables → Actions*).
 
-The [`.github/slack-owner-ids.yaml`](../slack-owner-ids.yaml) file lists every login in `guides/**/OWNERS`. Fill in each Slack member ID, and comment out owners without a Slack account; add new guide owners there as they are added. Only listed owners with a blank ID produce a warning. Slack member IDs look like `U012ABCDEF`; GitHub logins alone do not create Slack mentions.
+The [`.github/slack-owner-ids.yaml`](../slack-owner-ids.yaml) file lists every login on the guide entries in [`CODEOWNERS`](../../CODEOWNERS). Fill in each Slack member ID, and comment out owners without a Slack account; add new guide owners there as they are added. Only listed owners with a blank ID produce a warning. Slack member IDs look like `U012ABCDEF`; GitHub logins alone do not create Slack mentions.
 
 ## Adding a new guide
 

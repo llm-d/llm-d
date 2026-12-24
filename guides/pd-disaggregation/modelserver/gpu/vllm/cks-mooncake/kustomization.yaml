@@ -87,6 +87,8 @@ patches:
                           - --kv-connector=mooncake
                           - --zap-log-level=1
                           - --secure-serving=false
+                          - --enable-ssrf-protection=true
+                          - --inference-pool=$(POD_NAMESPACE)/pd-disaggregation
                     containers:
                       - name: modelserver
                         args:
