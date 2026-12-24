@@ -4,4 +4,4 @@ kind: Component
 images:
   - name: REPLACE_MODEL_SERVER_IMAGE
     newName: registry.mthreads.com/devtech/sglang-dsv4
-    newTag: "1.0"
+    newTag: "4.1-20261010-sglang-v0.5.13-amd64-ph1-musa4.3.x"

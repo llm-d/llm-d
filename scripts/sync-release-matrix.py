@@ -79,9 +79,7 @@ def generate_section(workflows: dict, version: str, series: str) -> str:
         f" — branch [`{series}`]({BRANCH_URL}/{series})"
     )
 
-    header = "| Guide | " + " | ".join(mc.PROVIDER_LABELS[p] for p in mc.PROVIDERS) + " |"
-    separator = "|-------|" + "|".join("-----" for _ in mc.PROVIDERS) + "|"
-    lines = [header, separator]
+    lines = mc.table_header_lines()
 
     for display_name, guide_path, guide_slugs, connector_filter in mc.GUIDES:
         cells = [f"[{display_name}]({guide_path})"]
@@ -95,7 +93,7 @@ def generate_section(workflows: dict, version: str, series: str) -> str:
             ]
             cells.append(" ".join(badges))
 
-        lines.append("| " + " | ".join(cells) + " |")
+        lines.append(mc.format_table_row(cells))
 
     start, end = series_markers(series)
     table = "\n".join(lines)

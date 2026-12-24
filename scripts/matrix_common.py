@@ -9,6 +9,7 @@ workflow discovery, the guide/provider configuration, and sentinel I/O.
 
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -49,6 +50,24 @@ def badge_file_name(badge_name: str, matrix_type: str = NIGHTLY_MATRIX_TYPE) -> 
 def badge_endpoint(badge_name: str, matrix_type: str = NIGHTLY_MATRIX_TYPE) -> str:
     """Shields endpoint URL for a badge, suffixed by matrix_type."""
     return f"{SHIELDS_ENDPOINT}/{badge_file_name(badge_name, matrix_type)}"
+
+
+# Providers whose cluster is down. Their Nightly Testing cells render a static
+# "maintenance" badge instead of the live endpoint, so no lane run can change
+# them. Procedure: .github/workflows/README.md#cluster-maintenance
+MAINTENANCE: set[str] = {"cks"}
+MAINTENANCE_MESSAGE = "maintenance"
+MAINTENANCE_COLOR = "blueviolet"
+
+
+def maintenance_badge(label: str) -> str:
+    """Static shields badge URL showing ``label`` | maintenance.
+
+    Shields static badges read "-" as the field separator and "_" as a space,
+    so both are doubled before URL-encoding to render the label verbatim.
+    """
+    escaped = quote(label.replace("-", "--").replace("_", "__"), safe="")
+    return f"https://img.shields.io/badge/{escaped}-{MAINTENANCE_MESSAGE}-{MAINTENANCE_COLOR}"
 
 # ---------------------------------------------------------------------------
 # Table structure
@@ -255,6 +274,24 @@ def matrix_badge_labels() -> dict[str, str]:
                     labels[badge_name] = label
 
     return labels
+
+
+def format_table_row(cells: list[str]) -> str:
+    """Format a Markdown table row in markdownlint MD060 compact style.
+
+    Pad non-empty cells with one space on each side, and render empty cells as
+    a single space between pipes (``| |``) rather than two (``|  |``).
+    """
+    return "|" + "|".join(f" {cell} " if cell else " " for cell in cells) + "|"
+
+
+def table_header_lines() -> list[str]:
+    """Return the header and separator lines for the guide x provider matrix."""
+    headers = ["Guide", *(PROVIDER_LABELS[p] for p in PROVIDERS)]
+    return [
+        format_table_row(headers),
+        format_table_row(["---"] * len(headers)),
+    ]
 
 
 # ---------------------------------------------------------------------------

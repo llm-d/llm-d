@@ -77,7 +77,7 @@ def _run(tmp_path: Path, **extra_env: str) -> subprocess.CompletedProcess[str]:
         "FAKE_STDIN_APPLIED": str(tmp_path / "stdin-applied.yaml"),
         "REAL_KUBECTL": real_kubectl,
     })
-    for name in ("REPO_ROOT", "POSTGRES_STORAGE_CLASS", "MODELSERVER_TIMEOUT"):
+    for name in ("REPO_ROOT", "MODEL_SERVER", "POSTGRES_STORAGE_CLASS", "MODELSERVER_TIMEOUT"):
         env.pop(name, None)
     env.update(extra_env)
     return subprocess.run(["bash", str(SCRIPT)], cwd=ROOT, env=env, text=True, capture_output=True, check=False)
@@ -100,8 +100,10 @@ def _modelserver(tmp_path: Path) -> dict:
     return deployments[0]
 
 
-def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
-    result = _run(tmp_path)
+@pytest.mark.parametrize("model_server", ["vllm", "sglang"])
+def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path, model_server: str) -> None:
+    extra_env = {"MODEL_SERVER": model_server} if model_server != "vllm" else {}
+    result = _run(tmp_path, **extra_env)
     assert result.returncode == 0, result.stderr
     calls = _calls(tmp_path)
 
@@ -119,7 +121,14 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
     ms = _modelserver(tmp_path)
     assert ms["spec"]["replicas"] == 1
     assert ms["spec"]["template"]["spec"]["priorityClassName"] == "nightly-gpu-critical"
-    assert "--enable-auto-tool-choice" in ms["spec"]["template"]["spec"]["containers"][0]["args"]
+    container = ms["spec"]["template"]["spec"]["containers"][0]
+    if model_server == "vllm":
+        assert "--enable-auto-tool-choice" in container["args"]
+    else:
+        assert "--tool-call-parser=qwen" in container["args"]
+        assert "--reasoning-parser=qwen3" in container["args"]
+        env_by_name = {e["name"]: e.get("value") for e in container.get("env", [])}
+        assert env_by_name.get("SGLANG_RUST_SERVER") == "0"
     ms_apply = _index(calls, f"kubectl apply -n {NS} -f {tmp_path}/out/modelserver.yaml")
     ms_wait = _index(calls, f"kubectl rollout status -n {NS} deployment/{ms['metadata']['name']} ")
 

@@ -91,8 +91,6 @@ Deployment. Either scaling path can be used:
   deployment. Do not rely on `model_name` alone when multiple pools can serve
   the same model. This is a current EPP metric-label limitation.
 
-- **[HPA + WVA Metrics](../wva/README.md)**: Create one HPA per model using the `wva_desired_replicas` metric. Each HPA must carry the WVA discovery annotations (`llm-d.ai/managed`, `llm-d.ai/model-id`, `llm-d.ai/variant-cost`).
-
 ## Cleanup
 
 Uninstall each additional release you added:

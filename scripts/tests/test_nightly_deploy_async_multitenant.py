@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -22,6 +23,19 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "guides/batch-serving/asynchronous-processing/multitenant"
 SCRIPT = GUIDE / "scripts/nightly-deploy-gke.sh"
+
+
+def _env_sh_default(var: str) -> str:
+    """The default of ``export <var>=${<var>:-<value>}`` in guides/env.sh.
+
+    Read from the file rather than written as a literal: a release branch pins
+    these (scripts/prepare_for_release.sh), so a literal passes on main and
+    fails on every release branch.
+    """
+    pattern = r"^export " + re.escape(var) + r"=\$\{" + re.escape(var) + r":-([^}]*)\}"
+    match = re.search(pattern, (ROOT / "guides/env.sh").read_text(), re.MULTILINE)
+    assert match, f"guides/env.sh has no 'export {var}=${{{var}:-...}}'"
+    return match.group(1)
 TRACKED_SOURCES = [
     GUIDE / "guide.yaml",
     GUIDE / "README.md",
@@ -138,7 +152,7 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
     assert "--set router.epp.flags.v=4" in router
     # CI-only: the validator scrapes the EPP metrics without a token.
     assert "--set router.monitoring.prometheus.auth.enabled=false" in router
-    assert router.endswith(f"-n {NS} --version v0")
+    assert router.endswith(f"-n {NS} --version {_env_sh_default('ROUTER_CHART_VERSION')}")
     async_ = _helm(tmp_path, "llm-d-async")
     async_version = yaml.safe_load((GUIDE / "guide.yaml").read_text())["env"]["static"]["ASYNC_VERSION"]["default"]
     assert f"-f {GUIDE}/values/redis/quota-only.yaml" in async_ and async_.endswith(f"-n {NS} --version {async_version}")

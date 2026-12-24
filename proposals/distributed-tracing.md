@@ -286,7 +286,7 @@ vLLM uses built-in OpenTelemetry support (no code changes required), enabled via
 
 The following shows an abbreviated trace structure for a P/D disaggregation request:
 
-```
+```text
 gateway.request (2150ms) [gateway-api-inference-extension]
 │
 ├── llm_d.epp.scorer.prefix_cache (12ms)

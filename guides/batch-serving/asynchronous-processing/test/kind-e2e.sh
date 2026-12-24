@@ -8,7 +8,7 @@
 #   * uses a dedicated KUBECONFIG in a temp dir (your current kubecontext is
 #     never read or modified)
 #
-# The optimized-baseline CPU modelserver defaults to a gated 3B model requesting
+# The optimized-baseline CPU modelserver defaults to a small model requesting
 # 64 CPU / 64Gi, which will not fit a laptop. This script patches it down to a
 # tiny ungated model (default: facebook/opt-125m) with small resources so the
 # whole chain runs on a developer machine.
@@ -29,7 +29,7 @@ BASELINE_NAMESPACE="${BASELINE_NAMESPACE:-llm-d-optimized-baseline}"
 BASELINE_GUIDE="${BASELINE_GUIDE:-optimized-baseline}"
 
 MODEL="${MODEL:-facebook/opt-125m}"        # tiny, ungated, CPU-friendly
-ASYNC_VERSION="${ASYNC_VERSION:-v1.0.0}"     # chart + image are public under ghcr.io/llm-d (latest llm-d-async release)
+ASYNC_VERSION="${ASYNC_VERSION:-v1.1.0}"     # chart + image are public under ghcr.io/llm-d (latest llm-d-async release)
 
 BASELINE_TIMEOUT="${BASELINE_TIMEOUT:-1800}"  # seconds to wait for vLLM ready
 ASYNC_POLL_TRIES="${ASYNC_POLL_TRIES:-120}"   # smoke-test result polls
@@ -173,10 +173,18 @@ spec:
           args:
             - ${MODEL}
             - --max_model_len=2048
+            # Without eager mode, vLLM CPU can hang in startup warmup on this 2-CPU pod.
+            - --enforce-eager
             - --disable-access-log-for-endpoints=/health,/metrics,/v1/models
           env:
             - name: VLLM_CPU_KVCACHE_SPACE
               value: "4"
+            # Match the 2-CPU pod limit so auto thread-binding on high-core hosts
+            # does not oversubscribe OpenMP threads and trigger cgroup throttling.
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: "nobind"
+            - name: OMP_NUM_THREADS
+              value: "2"
           resources:
             requests:
               cpu: "1"

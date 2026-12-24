@@ -27,7 +27,6 @@ Options:
                               discovers the model through agentic-api's /v1/models)
   -h, --help                  Show help
 EOF
-  exit 0
 }
 
 NAMESPACE="llm-d"
@@ -37,8 +36,8 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     -n|--namespace) NAMESPACE="$2"; shift 2 ;;
     -m|--model)     MODEL_ID="$2"; shift 2 ;;
-    -h|--help)      show_help ;;
-    *) echo "Unknown option: $1"; show_help ;;
+    -h|--help)      show_help; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; show_help >&2; exit 1 ;;
   esac
 done
 

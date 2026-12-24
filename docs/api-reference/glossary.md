@@ -77,5 +77,3 @@ Quick-reference definitions for terms used throughout the llm-d documentation. F
 **vLLM** — An open-source high-throughput LLM serving engine and the default Model Server in llm-d. Provides PagedAttention, continuous batching, Prefix Caching, and KV-Events for cache-aware routing. See [vLLM](../architecture/model-servers/vllm.md).
 
 **Wide Expert Parallelism** — A deployment pattern for large MoE models that combines Data Parallelism and Expert Parallelism across multiple nodes, maximizing KV-cache space for long-context serving. See [Wide Expert Parallelism](../architecture/disaggregation/wide-expert-parallelism.md).
-
-**Workload Variant Autoscaler (WVA)** — A multi-model, SLO-aware autoscaler that optimizes cost on heterogeneous hardware by measuring instance capacity, deriving load functions, and calculating the optimal mix of model variants. See [Workload Variant Autoscaler (WVA)](../architecture/autoscaling/wva.md).

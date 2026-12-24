@@ -36,9 +36,8 @@ and preempts to take its floor back when demand returns.
    so `DEPLOYMENT_B` below is a placeholder for whichever Deployment you run as
    the second model. With a single model server there is nothing to rebalance —
    one ClusterQueue would own the whole budget.
-2. An autoscaler per pool — either
-   [KEDA + EPP Metrics](../keda-epp/README.md) or
-   [KEDA + WVA Metrics](../wva/README.md). Nothing in this guide changes that
+2. An autoscaler per pool, such as
+   [KEDA + EPP Metrics](../keda-epp/README.md). Nothing in this guide changes that
    configuration.
 3. No hard `requests.nvidia.com/gpu` `ResourceQuota` on the namespace. A gated
    pod still counts against a `ResourceQuota`, so one left in place would stop

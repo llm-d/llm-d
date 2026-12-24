@@ -10,3 +10,8 @@ labels:
     includeTemplates: true
 patches:
   - path: patch-vllm.yaml
+
+# LMCacheConnectorV1 requires the scheduler resume metadata in vLLM 0.31.0.
+images:
+  - name: docker.io/vllm/vllm-openai-rocm
+    newTag: v0.31.0
