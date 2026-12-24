@@ -30,18 +30,22 @@
 ## fallback for displaced requests, not a throughput feature. No placement
 ## recovers a restarted router: the index loses the pre-restart cache map.
 ##
-## Pod-discovery mode: the EPP dials every vLLM pod's per-pod ZMQ socket.
-##
-## Single EPP replica: the inflight-load-producer counts only the requests its
-## own EPP routes, so with two serving replicas each would see about half of
-## every pod's in-flight load and keep placing requests on a prefix owner past
-## the load at which one replica spills. Sharing that load across replicas
-## needs a syncer; see ../../../docs/operations/components/router-high-availability.md.
+## Pod-discovery mode with active-active HA (replicas: 2). Each replica dials
+## every vLLM pod's per-pod ZMQ socket; both indexes converge identically.
+## Each replica's inflight-load-producer counts only the requests that replica
+## routes, so crossReplica shares those counts. Without it, each replica sees
+## about half of every pod's load and spills from a loaded prefix owner late.
+## The replicas exchange counts on container port 9005, which has no TLS or
+## authentication: restrict it to the EPP pods with a NetworkPolicy (see
+## ../../../docs/operations/components/router-high-availability.md).
 
 router:
   epp:
-    replicas: 1
+    replicas: 2
     haMode: all-active
+    crossReplica:
+      enabled: true
+      type: p2p # needs a router chart later than v1.1.0
     # TEMPORARY, tracked under the v0.9 "Multi-tier offloading: NIXL P/D +
     # P2P backends" goal: the chart's default EPP image (the chart version's
     # tag) predates the `p2p-source-producer` plugin and rejects this config
@@ -61,6 +65,7 @@ router:
       tag: main
       pullPolicy: Always
     flags:
+      ha-enable-leader-election: false
       allow-experimental-plugins: true
     env:
       - name: HF_TOKEN
