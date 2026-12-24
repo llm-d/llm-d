@@ -26,8 +26,6 @@ dataLayer:
 > [!IMPORTANT]
 > While the configuration syntax looks like a Kubernetes Custom Resource, it is **not** a Kubernetes CRD. The configuration is not reconciled by a controller and is only read on startup. Updating the configuration requires a restart of the EPP.
 
-Use `apiVersion: llm-d.ai/v1` for new configurations. The router still accepts `llm-d.ai/v1alpha1`, but reports it as deprecated at startup and plans to remove support in a later release. When migrating, move `dataLayer.discovery.pluginRef` to `dataLayer.discovery.endpoints.pluginRef`. Rename `dataLayer.crossReplicaSyncerPluginRef` to `dataLayer.crossReplica.syncerPluginRef`, `dataLayer.crossReplicaSyncInterval` to `dataLayer.crossReplica.syncInterval`, and `dataLayer.crossReplicaPublishTimeout` to `dataLayer.crossReplica.publishTimeout`.
-
 - **Metadata**: The first two lines of the configuration are constant (`apiVersion` and `kind`) and must appear as is.
 - **Plugins**: Defines the set of plugins that will be instantiated and their parameters.
 - **Feature Gates**: Enables or disables specific experimental or optional features (such as Flow Control).

@@ -259,7 +259,7 @@ kubectl apply -n ${NAMESPACE} \
 
 A pool returns the model server's token IDs because its overlay takes three things from the model server overlay beside it (e.g., [pool](./modelserver/gpu/vllm/tokenizer/kustomization.yaml) and [patch](./modelserver/gpu/vllm/base/patch-vllm.yaml) for vLLM on GPU):
 
-- **vLLM release.** The pool runs the CPU build of the model server's vLLM release. The overlay takes the tag from the model server's [image component](../recipes/modelserver/components/images/README.md), so a version bump moves both; the Intel XPU pool pins the release its model server image is built on.
+- **vLLM release.** The pool runs the CPU build of the model server's vLLM release. The overlay takes the tag from the model server's [image component](../recipes/modelserver/components/images/README.md), so a version bump moves both.
 - **Model.** The model the accelerator serves.
 - **Rendering flags.** The model server's tool and reasoning parser flags and its context length. On NVIDIA GPU these are `--enable-auto-tool-choice`, `--tool-call-parser=hermes` and `--reasoning-parser=qwen3`: a pool without them answers 400 to every request that carries tools, and the router then routes those requests without cache information.
 

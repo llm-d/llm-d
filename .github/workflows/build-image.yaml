@@ -14,23 +14,16 @@ on:
         type: string
         default: ''
       platforms:
-        description: 'Platforms to build (comma-separated: xpu,xpu-omni). Overrides change detection when non-empty.'
+        description: 'Platforms to build (comma-separated: rdma-tools). Overrides change detection when non-empty.'
         required: false
         type: string
         default: ''
-    outputs:
-      xpu:
-        description: 'Whether XPU image was built'
-        value: ${{ jobs.detect-changes.outputs.xpu }}
-      xpu-omni:
-        description: 'Whether XPU vLLM-Omni image was built'
-        value: ${{ jobs.detect-changes.outputs['xpu-omni'] }}
   workflow_dispatch:
     inputs:
       platforms:
-        description: "Platforms to build (comma-separated: xpu,xpu-omni)"
+        description: "Platforms to build (comma-separated: rdma-tools)"
         required: false
-        default: "xpu"
+        default: "rdma-tools"
         type: string
       ref:
         description: 'Git ref to checkout (SHA or branch). Defaults to the triggering ref.'
@@ -72,18 +65,12 @@ jobs:
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
-      xpu: ${{ steps.force.outputs.xpu || steps.platforms-input.outputs.xpu || steps.filter.outputs.xpu }}
-      xpu-omni: ${{ steps.force.outputs['xpu-omni'] || steps.platforms-input.outputs['xpu-omni'] || steps.filter.outputs['xpu-omni'] }}
-      rdma-tools: ${{ github.event_name == 'schedule' || steps.filter.outputs.rdma-tools == 'true' }}
+      rdma-tools: ${{ steps.force.outputs.rdma-tools || steps.platforms-input.outputs.rdma-tools || (github.event_name == 'schedule' || steps.filter.outputs.rdma-tools == 'true') }}
     steps:
       - name: Force all platforms
         if: inputs.force_build == true
         id: force
-        run: |
-          {
-            echo "xpu=true"
-            echo "xpu-omni=true"
-          } >> "$GITHUB_OUTPUT"
+        run: echo "rdma-tools=true" >> "$GITHUB_OUTPUT"
       # shim to convert comma-separated platforms input into same boolean outputs as path filter
       # covers both the workflow_call override and workflow_dispatch
       - name: Parse platforms input
@@ -99,10 +86,7 @@ jobs:
               *) printf 'false' ;;
             esac
           }
-          {
-            echo "xpu=$(has_platform xpu)"
-            echo "xpu-omni=$(has_platform xpu-omni)"
-          } >> "$GITHUB_OUTPUT"
+          echo "rdma-tools=$(has_platform rdma-tools)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || '' }}
@@ -210,220 +194,3 @@ jobs:
       - name: Sign image with cosign
         if: ${{ needs.resolve-registry.outputs.is_pr == 'false' && steps.build-and-push.outputs.digest != '' }}
         run: cosign sign --yes ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-rdma-tools@${{ steps.build-and-push.outputs.digest }}
-  xpu-build-llm-d:
-    needs: [detect-changes, resolve-registry]
-    if: ${{ needs.detect-changes.outputs.xpu == 'true' }}
-    strategy:
-      fail-fast: false
-    runs-on: vllm-runner
-    steps:
-      - name: Set target registry
-        run: echo "REGISTRY=${{ needs.resolve-registry.outputs.registry }}" >> "$GITHUB_ENV"
-
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || '' }}
-          allow-unsafe-pr-checkout: true
-
-      - name: Load vLLM XPU base image from file
-        id: common-versions
-        run: |
-          # Read prebuilt XPU base image ref from docker/common-versions
-          source docker/common-versions
-          echo "base_image=${VLLM_XPU_BASE_IMAGE}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ needs.resolve-registry.outputs.registry }}
-          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
-          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
-
-      - name: Set image tag
-        id: set-tag
-        run: |
-          TAG="sha-$(git rev-parse --short HEAD)"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          PR_TAG="${{ github.event.pull_request.number }}"
-          if [ -n "${PR_TAG}" ]; then
-            echo "pr_tag=pr-${PR_TAG}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Calculate Cache Bust Timestamp
-        id: cache_buster_timestamp
-        run: |
-          echo "cache_buster_timestamp=$(date)" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push the image
-        id: build-and-push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./docker/Dockerfile.xpu
-          platforms: linux/amd64
-          push: true
-          provenance: true
-          build-args: |
-            BASE_IMAGE=${{ steps.common-versions.outputs.base_image }}
-            CACHE_BUSTER=${{ steps.cache_buster_timestamp.outputs.cache_buster_timestamp }}
-          tags: |
-            ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu:${{ steps.set-tag.outputs.tag }}
-            ${{ steps.set-tag.outputs.pr_tag != '' && format('{0}/{1}-xpu:{2}', env.REGISTRY, github.repository, steps.set-tag.outputs.pr_tag) || '' }}
-            ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request_target' && format('{0}/{1}-xpu:latest', env.REGISTRY, github.repository) || '' }}
-          github-token: ${{ github.token }}
-        env:
-          DOCKER_BUILDKIT: "1"
-          BUILDKIT_PROGRESS: "plain"
-
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu@${{ steps.build-and-push.outputs.digest }}
-          format: json
-          output: trivy-results.json
-          scanners: vuln # skip secrets/config/license analyzers
-          timeout: 30m
-          skip-dirs: /root/.cache/uv
-        env:
-          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
-          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
-
-      - name: Save Trivy report
-        uses: actions/upload-artifact@v7
-        with:
-          name: trivy-xpu-amd64
-          path: trivy-results.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
-      - name: Convert nightly Trivy report to SARIF
-        if: github.event_name == 'schedule'
-        run: trivy convert --format sarif --output trivy-results.sarif trivy-results.json
-
-      - name: Publish nightly vulnerability baseline
-        if: github.event_name == 'schedule'
-        uses: github/codeql-action/upload-sarif@v4.37.6
-        with:
-          sarif_file: "trivy-results.sarif"
-
-      - name: Install cosign
-        if: ${{ needs.resolve-registry.outputs.is_pr == 'false' && steps.build-and-push.outputs.digest != '' }}
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign image with cosign
-        if: ${{ needs.resolve-registry.outputs.is_pr == 'false' && steps.build-and-push.outputs.digest != '' }}
-        run: cosign sign --yes ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu@${{ steps.build-and-push.outputs.digest }}
-
-  xpu-omni-build-llm-d:
-    needs: [detect-changes, resolve-registry]
-    if: ${{ needs.detect-changes.outputs['xpu-omni'] == 'true' }}
-    runs-on: vllm-runner
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || '' }}
-          allow-unsafe-pr-checkout: true
-
-      - name: Load vLLM-Omni source configuration
-        id: common-versions
-        run: |
-          source docker/common-versions
-          {
-            echo "repository=${VLLM_OMNI_REPOSITORY}"
-            echo "ref=${VLLM_OMNI_REF}"
-            echo "short_ref=${VLLM_OMNI_REF:0:8}"
-            echo "base_image=${VLLM_OMNI_BASE_IMAGE}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Checkout vLLM-Omni source
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ steps.common-versions.outputs.repository }}
-          ref: ${{ steps.common-versions.outputs.ref }}
-          path: .cache/vllm-omni
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ needs.resolve-registry.outputs.registry }}
-          username: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
-          password: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
-
-      - name: Set image tags
-        id: set-tag
-        run: |
-          echo "tag=sha-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          echo "source_tag=sha-${{ steps.common-versions.outputs.short_ref }}" >> "$GITHUB_OUTPUT"
-          PR_TAG="${{ github.event.pull_request.number }}"
-          if [ -n "${PR_TAG}" ]; then
-            echo "pr_tag=pr-${PR_TAG}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build and push the image
-        id: build-and-push
-        uses: docker/build-push-action@v7
-        with:
-          context: ./.cache/vllm-omni
-          file: ./docker/Dockerfile.xpu-omni
-          platforms: linux/amd64
-          push: true
-          provenance: true
-          build-args: |
-            BASE_IMAGE=${{ steps.common-versions.outputs.base_image }}
-          tags: |
-            ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu-omni:${{ steps.set-tag.outputs.tag }}
-            ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu-omni:${{ steps.set-tag.outputs.source_tag }}
-            ${{ steps.set-tag.outputs.pr_tag != '' && format('{0}/{1}-xpu-omni:{2}', needs.resolve-registry.outputs.registry, github.repository, steps.set-tag.outputs.pr_tag) || '' }}
-            ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request_target' && format('{0}/{1}-xpu-omni:latest', needs.resolve-registry.outputs.registry, github.repository) || '' }}
-          github-token: ${{ github.token }}
-
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu-omni@${{ steps.build-and-push.outputs.digest }}
-          format: json
-          output: trivy-results.json
-          scanners: vuln
-          timeout: 30m
-          skip-dirs: /root/.cache/uv
-        env:
-          TRIVY_USERNAME: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_USER || github.actor }}
-          TRIVY_PASSWORD: ${{ needs.resolve-registry.outputs.is_pr == 'true' && secrets.QUAY_TOKEN || github.token }}
-
-      - name: Save Trivy report
-        uses: actions/upload-artifact@v7
-        with:
-          name: trivy-xpu-omni-amd64
-          path: trivy-results.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
-      - name: Convert nightly Trivy report to SARIF
-        if: github.event_name == 'schedule'
-        run: trivy convert --format sarif --output trivy-results.sarif trivy-results.json
-
-      - name: Publish nightly vulnerability baseline
-        if: github.event_name == 'schedule'
-        uses: github/codeql-action/upload-sarif@v4.37.6
-        with:
-          sarif_file: "trivy-results.sarif"
-          category: trivy-xpu-omni
-
-      - name: Install cosign
-        if: ${{ needs.resolve-registry.outputs.is_pr == 'false' && steps.build-and-push.outputs.digest != '' }}
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign image with cosign
-        if: ${{ needs.resolve-registry.outputs.is_pr == 'false' && steps.build-and-push.outputs.digest != '' }}
-        run: cosign sign --yes ${{ needs.resolve-registry.outputs.registry }}/${{ github.repository }}-xpu-omni@${{ steps.build-and-push.outputs.digest }}

@@ -1,0 +1,197 @@
+# Uncached-concurrency KEDA autoscaling for the DECODE role of the
+# coord-disaggregation guide, PD-only deployment:
+#
+#   desired = ceil( max( conc / 62,
+#                        offered output tokens/s / (0.919 x 2133),
+#                        pods x kv / 0.8,
+#                        pods x itl / 0.05 ) )
+#
+# The README explains each trigger, the formula, how it differs from the
+# pd-disaggregation variant, the behavior block and the failure semantics.
+#
+# Before applying, update:
+#   - the constants marked CALIBRATE in the formula
+#   - namespace in every query, and the pod regex if your DisaggregatedSet is not
+#     named pd-disagg-coord
+#   - minReplicaCount / maxReplicaCount
+#   - serverAddress if your Prometheus is not the bundled llm-d stack (see ../ocp)
+#
+# Selectors: as in prefill-scaledobject.yaml, with the decode pod regex for the
+# vLLM series.
+#
+# The constants marked CALIBRATE come from the reference GPU evaluation of the
+# coord-disaggregation guide's own stack (Qwen3-VL-32B-Instruct, bf16, TP=2, two
+# H100 per pod, vLLM v0.31.0, KV transfer over RDMA). The README gives the rule to
+# recompute each one.
+#
+# KEDA will create its own HPA from this ScaledObject. Do NOT apply a separate hpa.yaml.
+
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: pd-disagg-coord-decode-uncached-concurrency
+  labels:
+    app.kubernetes.io/part-of: keda-epp-uncached-concurrency
+    llm-d.ai/role: decode
+spec:
+  scaleTargetRef:
+    apiVersion: disaggregatedset.x-k8s.io/v1
+    kind: DisaggregatedSetRoleScaler
+    name: pd-disagg-coord-decode
+  # Never 0 under P/D: a role with no pod fails every request. 2, not 1: on the
+  # reference stack the losses below the pool's capacity were openings on one
+  # decode pod.
+  minReplicaCount: 2
+  # 4 pods at TP=2: at most 8 GPUs, the guide's default decode size.
+  maxReplicaCount: 4
+  # No pollingInterval: see prefill-scaledobject.yaml.
+  fallback:
+    failureThreshold: 3
+    replicas: 2
+    behavior: currentReplicasIfHigher
+  triggers:
+    # Driver: requests running or waiting on the decode pods.
+    - type: prometheus
+      name: conc
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(max by (pod, engine) (vllm:num_requests_running{namespace="llm-d-coord-disaggregation",
+                                                              pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"}))
+          + sum(max by (pod, engine) (vllm:num_requests_waiting{namespace="llm-d-coord-disaggregation",
+                                                                pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"}))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Client requests/s at the router, flow control off. Under the Coordinator the
+    # EPP schedules each prefill-routed request twice (its prefill step, then its
+    # decode leg), so llm_d_epp_request_total reads (1 + prefill share) x the
+    # client rate. Subtracting the prefill-role scheduling calls (the prefix
+    # producer records one per call) gives the client rate; the 503s shed for lack
+    # of endpoints are added back.
+    - type: prometheus
+      name: lam
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(rate(llm_d_epp_request_total{namespace="llm-d-coord-disaggregation",
+                                           job="coord-disaggregation-epp"}[1m]))
+          - (sum(rate(llm_d_epp_prefix_prompt_tokens_count{namespace="llm-d-coord-disaggregation",
+                                                           job="coord-disaggregation-epp",
+                                                           endpoint_role="prefill",
+                                                           plugin_name="decode-prefix-producer"}[1m])) or vector(0))
+          + (sum(rate(llm_d_epp_request_error_total{namespace="llm-d-coord-disaggregation",
+                                                    job="coord-disaggregation-epp",
+                                                    error_code="ServiceUnavailable"}[1m])) or vector(0))
+        threshold: "1"
+        activationThreshold: "0"
+        ignoreNullValues: "false"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Output tokens/s decode produced.
+    - type: prometheus
+      name: gen
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(max by (pod, engine) (rate(vllm:generation_tokens_total{namespace="llm-d-coord-disaggregation",
+                                                                      pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"}[5m]))) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Requests/s decode finished (gen / ok = mean output length).
+    - type: prometheus
+      name: ok
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          sum(max by (pod, engine) (rate(vllm:request_success_total{namespace="llm-d-coord-disaggregation",
+                                                                    pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"}[5m]))) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Decode pods exporting metrics.
+    - type: prometheus
+      name: pods
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          count(count by (pod) (vllm:num_requests_running{namespace="llm-d-coord-disaggregation",
+                                                          pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"})) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Guard: mean decode KV cache usage.
+    - type: prometheus
+      name: kv
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          avg(max by (pod, engine) (vllm:kv_cache_usage_perc{namespace="llm-d-coord-disaggregation",
+                                                             pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"})) or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+    # Guard: decode ITL p90 over 2 min; `> 0` drops an idle window's NaN.
+    - type: prometheus
+      name: itl
+      metricType: AverageValue
+      metadata:
+        serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
+        query: |
+          (histogram_quantile(0.9, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket{namespace="llm-d-coord-disaggregation",
+                                                                                            pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"}[2m]))) > 0)
+          or vector(0)
+        threshold: "1"
+        activationThreshold: "0"
+        unsafeSsl: "false"
+      authenticationRef:
+        name: prometheus-auth
+  advanced:
+    # Each trigger is a raw series (threshold 1); target 1 with AverageValue makes
+    # the HPA ask for ceil(formula) replicas.
+    scalingModifiers:
+      target: "1"
+      metricType: AverageValue
+      # CALIBRATE, one decode pod at its blend knee on the reference stack:
+      #   62    = 0.7 x the requests (running + waiting) it holds (88.2)
+      #   0.919 = 0.7 x the requests/s it completes (1.313)
+      #   2133  = the blend's mean output length, used before the first completion
+      #           and to turn 0.919 req/s into output tokens/s
+      #   0.05  = the ITL SLO, in seconds
+      #   0.8   = the KV usage to act at
+      # 0.7 x the knee, not the pd-disaggregation variant's 1.3 x: see the README.
+      formula: "max(conc / 62, (ok > 0 ? lam * gen / ok : lam * 2133) / (0.919 * 2133), pods * kv / 0.8, pods * itl / 0.05)"
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # Up: at once, up to 4 pods / 60 s. Down: after 5 min, 1 pod / 5 min.
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 4
+              periodSeconds: 60
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 300

@@ -20,7 +20,7 @@ name: /test-nightly Slash Command
 #   cleanup=<bool>        Cleanup the llm-d stack after the run (default: true, set false for debugging)
 #
 # Optional parameters (passed to build-image nightly):
-#   platforms=<list>      Platforms to build (comma-separated: xpu,xpu-omni,all; default: xpu)
+#   platforms=<list>      Platforms to build (comma-separated: rdma-tools,all; default: rdma-tools)
 #
 # Examples:
 #   /test-nightly pd-disaggregation-ibm-acc-gpu-vllm-x
@@ -28,7 +28,7 @@ name: /test-nightly Slash Command
 #   /test-nightly optimized-baseline-*
 #   /test-nightly optimized-baseline-cks-acc-gpu-vllm-x workload=sanity_random.yaml decode_pods=1
 #   /test-nightly build-image
-#   /test-nightly build-image platforms=cuda
+#   /test-nightly build-image platforms=rdma-tools
 #
 # The matching nightly workflow(s) always run with the workflow definition
 # from the PR head, not from the default branch:
@@ -155,7 +155,7 @@ jobs:
                   '- `cleanup=false` — keep the llm-d stack alive after the run (for debugging)',
                   '',
                   'Optional parameters (applied to `build-image` only):',
-                  '- `platforms=<list>` — platforms to build, comma-separated: xpu,xpu-omni,all (default: `xpu`)',
+                  '- `platforms=<list>` — platforms to build, comma-separated: rdma-tools,all (default: `rdma-tools`)',
                   '',
                   '`/test-nightly help` shows this message; `/test-nightly list` lists the nightlies one per line;',
                   '`/test-nightly results` shows the status of every nightly triggered on this PR.',
@@ -326,7 +326,7 @@ jobs:
               decode_pods: '1',
               prefill_pods: '1',
               harness: 'inference-perf',
-              platforms: 'cuda',
+              platforms: 'rdma-tools',
               update_badge: 'false',
               cleanup: 'true',
             };

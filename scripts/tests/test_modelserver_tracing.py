@@ -34,6 +34,9 @@ EXPECTED_INCOMPATIBLE = {
         Path("gpu/vllm/ocp"),  # Shell launcher for the node-local model cache.
         Path("biren/vllm/base"),  # Vendor entrypoint wraps vllm serve.
         Path("iluvatar/vllm/base"),  # Shell launcher configures the accelerator.
+        # Simulator image serves simulated requests rather than running vllm serve.
+        Path("sim/vllm/base"),
+        Path("sim/vllm/gke"),
         # Dynamic slices use LeaderWorkerSets instead of Deployments.
         Path("tpu/v7-dynamic-slice/vllm/2x2x1"),
         Path("tpu/v7-dynamic-slice/vllm/2x2x2"),

@@ -5,13 +5,15 @@ KEDA scales the prefill and decode roles of the [pd-disaggregation guide](../../
 - **Prefill** is sized to the offered *uncached* prompt work: the prompt tokens the router sends to prefill pods, times the share of prompt tokens those pods actually compute.
 - **Decode** is sized to its concurrency (requests running or waiting on decode pods), guarded by the offered output-token demand, KV cache usage and inter-token latency (ITL).
 
+The same signals also scale the [coord-disaggregation guide](../../coord-disaggregation/README.md)'s PD-only deployment, behind the Coordinator, with its own constants, floors and behavior blocks: set `TOPOLOGY=coord-disaggregation` and see [Coordinator disaggregation (PD-only)](#coordinator-disaggregation-pd-only).
+
 Choose this path over [token-aware autoscaling](../keda-epp-token-aware/README.md) when prefix caching absorbs a large or changing share of prompt tokens. A raw prompt-token count then overstates prefill work by the cached share, and a backlog signal such as `llm_d_epp_inflight_tokens` also rises when decode is short.
 
 The design and its evaluation come from [llm-d-autoscaling's `uncached-concurrency` scenario](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/config/scenarios/staging/pd-disaggregation/uncached-concurrency.yaml); see [References](#references). For the KEDA + EPP architecture, see [KEDA with EPP Metrics](../../../docs/architecture/autoscaling/keda-epp.md).
 
 **Status: experimental.** The metrics, formulas and behavior blocks of the `ScaledObject`s in this guide are the scenario's, which was evaluated in simulation and on one GPU stack: DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0, llm-d-router v1.0.0, OpenShift Custom Metrics Autoscaler 2.19.0. Only the label selectors, the replica bounds and `fallback.replicas` differ. On the pd-disaggregation guide's `ocp` overlay (gpt-oss-120b on H100, the same Custom Metrics Autoscaler) every trigger resolves and each role's HPA adds a replica under load, but the constants are not recalibrated for that stack.
 
-**Reference environment:** the [pd-disaggregation guide](../../pd-disaggregation/README.md) on NVIDIA GPUs with vLLM (gpt-oss-120b, 1 prefill pod at TP=1 and 1 decode pod at TP=4), generic Kubernetes with the bundled kube-prometheus-stack (`k8s` overlay) or OpenShift with Thanos Querier (`ocp` overlay).
+**Reference environment:** the [pd-disaggregation guide](../../pd-disaggregation/README.md) on NVIDIA GPUs with vLLM (gpt-oss-120b, 1 prefill pod at TP=1 and 1 decode pod at TP=4), or the [coord-disaggregation guide](../../coord-disaggregation/README.md)'s PD-only deployment (single EPP), on generic Kubernetes with the bundled kube-prometheus-stack (`k8s` overlay) or OpenShift with Thanos Querier (`ocp` overlay).
 
 ## What you get
 
@@ -21,7 +23,7 @@ The design and its evaluation come from [llm-d-autoscaling's `uncached-concurren
 | `ScaledObject` `pd-disagg-vllm-decode-uncached-concurrency` | `DisaggregatedSetRoleScaler` `pd-disagg-vllm-decode` | 1 to 3 | 12 (TP=4) |
 | `TriggerAuthentication` `prometheus-auth` | both | | |
 
-At both maxima the pool holds 16 GPUs, two 8-GPU nodes. KEDA creates one HPA per `ScaledObject`.
+At both maxima the pool holds 16 GPUs, two 8-GPU nodes. KEDA creates one HPA per `ScaledObject`. The coord-disaggregation objects are listed in [their own section](#coordinator-disaggregation-pd-only).
 
 ```text
 router (EPP)   ── offered, lam ───────────────────┐
@@ -118,32 +120,90 @@ The guards and the mean-length inputs (`gen`, `ok`, `pods`, `kv`, `itl`) default
 
 The worked numbers assume **open-loop** arrivals: a request rate that continues regardless of how fast the pool answers. Under **closed-loop** load, where a fixed number of clients each wait for a reply before sending again, the readings depend on the pool's own latency. `conc` settles near the number of clients whatever the decode pool size, and `offered` rises as added prefill pods shorten each request. Load with a constant request rate to reproduce the replica counts above.
 
+## Coordinator disaggregation (PD-only)
+
+With `TOPOLOGY=coord-disaggregation`, the [`coord-disaggregation/`](./coord-disaggregation/) overlays apply the same triggers to the [coord-disaggregation guide](../../coord-disaggregation/README.md)'s PD-only deployment. There the Coordinator calls the router once per phase, and the router's `prefix-based-pd-decider` sends a request to prefill only when its uncached prompt suffix reaches `nonCachedTokens` (8,192 in the guide); decode serves every other request alone.
+
+| Object | Targets | Replicas | GPUs at the maximum |
+| --- | --- | --- | --- |
+| `ScaledObject` `pd-disagg-coord-prefill-uncached-concurrency` | `DisaggregatedSetRoleScaler` `pd-disagg-coord-prefill` | 1 to 4 | 8 (TP=2) |
+| `ScaledObject` `pd-disagg-coord-decode-uncached-concurrency` | `DisaggregatedSetRoleScaler` `pd-disagg-coord-decode` | 2 to 4 | 8 (TP=2) |
+| `TriggerAuthentication` `prometheus-auth` | both | | |
+
+```text
+prefill: desired = ceil( (done > 0 ? offered × comp / done : offered) / 5549 )
+
+decode:  desired = ceil( max( conc / 62,
+                              (ok > 0 ? lam × gen / ok : lam × 2133) / (0.919 × 2133),
+                              pods × kv / 0.8,
+                              pods × itl / 0.05 ) )
+```
+
+The triggers mean what [How it works](#how-it-works) describes, with these differences:
+
+| | pd-disaggregation | coord-disaggregation | Why |
+| --- | --- | --- | --- |
+| Decode constants | 1.3 × the knee (`510`, `8.4`) | 0.7 × the knee (`62`, `0.919`) | On the Coordinator stack, in simulation, the 1.3 × rule left decode short and 0.7 × matched or beat `coordinator-kv`, the KV-based configuration evaluated on the same stack: the calibration rule mattered more than the choice of signals |
+| `lam` | router scheduling calls, plus 503s | minus the prefill-role scheduling calls | The Coordinator calls the router once per phase, so it schedules each prefill-routed request twice and `llm_d_epp_request_total` reads (1 + prefill share) × the client rate, between 1 × and 2 × as the mix changes. `decode-prefix-producer` records one `llm_d_epp_prefix_prompt_tokens` observation per prefill-role call, so the difference is the client rate |
+| Prefill formula | `max(…, comp)` floor | no floor | Prefill holds a request's KV until decode pulls it. While decode is saturated prefill stalls, and when decode recovers prefill drains its queue at several times the arrival rate: the floor reads that drain as demand |
+| Floors | 1 prefill, 1 decode | 1 prefill, 2 decode | On the reference stack the losses below the pool's capacity were openings on one decode pod |
+| Behavior | prefill: 15 min window up, 60 min down; decode: +4 pods or +100 % per 15 s | prefill: 1 pod per 180 s up; decode: up to 4 pods per 60 s; both down after 5 min, 1 pod per 5 min | The windows of `coordinator-kv`, the KV-based configuration evaluated on the same stack, so that prefill follows load within a cold start rather than after 15 minutes |
+| vLLM selectors | `job="<namespace>/<role>"` | a pod-name regex per role, `max by (pod, engine)` | As evaluated. The [prefill manifest](./coord-disaggregation/base/prefill-scaledobject.yaml) explains the regex |
+
+The coord-disaggregation guide's router runs a `token-producer`, so `offered` counts engine tokens and the [tokenizer note](#prefill) does not apply.
+
+### Status and evaluation
+
+**Status: experimental.** The metrics, formulas, behavior blocks and bounds of these `ScaledObject`s are those evaluated on the GPU; only the namespace in the queries, the TLS setting, the TriggerAuthentication and `pollingInterval` (see the manifests) differ. They were measured on the coord-disaggregation guide's own stack: Qwen3-VL-32B-Instruct, bf16, TP=2 with two H100 GPUs per pod, vLLM v0.31.0, llm-d-router v1.0.0 (Coordinator) and `main` (EPP), KV transfer over RDMA, OpenShift Custom Metrics Autoscaler 2.19.0. The `k8s` overlay has not been run on a cluster.
+
+On that stack, over seven load shapes (a staircase, a mix shift, overload under the cap, agentic sessions, bursts, short spikes and a scale-down), against `coordinator-kv` on the same loads, these objects held a mean SLO attainment of 0.900 against 0.832 for 6.3 % more GPU-seconds.
+They did worse on one run, the scale-down, whose loss is in its opening hold, where both configurations made the same replica decisions; with one run per configuration that is not separable from run-to-run variation. The evaluation is in review: the GPU runs in [llm-d-autoscaling#1658](https://github.com/llm-d/llm-d-autoscaling/pull/1658) and the simulation comparison in [llm-d-autoscaling#1656](https://github.com/llm-d/llm-d-autoscaling/pull/1656).
+
+Two defaults of the coord-disaggregation guide changed after the evaluation:
+
+- **vLLM v0.34.0** (from v0.31.0). The new image sizes the KV cache differently by default, which changes what each decode pod holds at its knee and what a KV usage of 0.8 means. Re-measure the decode constants on your image (see [Calibrate the constants](#calibrate-the-coord-disaggregation-constants)).
+- **The Coordinator's gateway timeout, 300 s** (from 60 s). In the evaluation, requests queued past the pools' capacity failed at 60 s; they now wait up to 300 s, so an overload backlog lasts longer and is served later.
+
+### Limitations
+
+- **Single-EPP topology only.** The 3-EPP topology labels its prefill EPP's series `decode`, so the prefill triggers find no series.
+- **KV transfer must be fast.** The constants were measured with prefill-to-decode KV transfer over RDMA. If transfers fall back to TCP, decode requests wait for their KV, `conc` counts them as waiting, and the knees, and so the constants, do not hold.
+- **Overload surfaces as Coordinator timeouts.** Past the pools' capacity, or while a step outruns the scale-up, queued requests fail at the Coordinator's gateway timeout and `write_timeout`, not at the client's own timeout.
+- **Cold start sets the floor.** A load step faster than one cold start is served by the pods already running. If your load steps up faster than that, raise `minReplicaCount` to the capacity you need on hand.
+
 ## Prerequisites
 
 1. **KEDA and a monitoring stack with Prometheus over HTTPS.** See [autoscaling prerequisites](../README.md#prerequisites) and the [Prometheus Setup Guide](../../../docs/operations/observability/setup.md). On OpenShift, the Custom Metrics Autoscaler; it must support `fallback.behavior` and `scalingModifiers` (the reference stack ran 2.19.0).
 
-2. **The [pd-disaggregation guide](../../pd-disaggregation/README.md) deployed with `MONITORING=true`.** The EPP triggers (`offered`, `lam`) need the router's ServiceMonitor, and the vLLM triggers need the model servers' PodMonitors (`recipes/modelserver/components/monitoring-pd`); without them the drivers error and fallback holds the pool. The guide also needs:
+2. **For `TOPOLOGY=pd-disaggregation`: the [pd-disaggregation guide](../../pd-disaggregation/README.md) deployed with `MONITORING=true`.** The EPP triggers (`offered`, `lam`) need the router's ServiceMonitor, and the vLLM triggers need the model servers' PodMonitors (`recipes/modelserver/components/monitoring-pd`); without them the drivers error and fallback holds the pool. The guide also needs:
    - **llm-d-router v1.0.0 or later**, which emits `llm_d_epp_prefix_prompt_tokens` with its `endpoint_role` label. The default `ROUTER_EPP_VERSION`, `main`, qualifies.
    - **`approx-prefix-cache-producer`** in the router config, which the pd-disaggregation router values register. Its `maxPrefixTokensToMatch` caps the blocks it hashes for matching, not the prompt length it records.
    - **Flow control off**, as in the pd-disaggregation router values. `llm_d_epp_request_total` counts a request when it is scheduled, so with flow control on `lam` would miss the requests queued in the router.
    - **vLLM v0.31.0 or later**, the guide's image, which emits every vLLM series read here.
 
-3. **Both DisaggregatedSet roles handed to KEDA**, which requires a single slice: Deploy step 1.
+3. **For `TOPOLOGY=coord-disaggregation`: the [coord-disaggregation guide](../../coord-disaggregation/README.md), single-EPP topology, deployed PD-only** (the PD-only note in its Installation Instructions), with these differences:
+   - **Skip the PD-only note's step 2** (encode replicas 0). LWS rejects encode 0 while prefill and decode are `Static`; Deploy step 1 below sets encode to 0 together with `External` scaling, which LWS accepts.
+   - **Monitoring on** (the guide's step 5): the router installed with `-f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml`, which the EPP triggers need, and the model-server PodMonitors (`kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/coord-disaggregation/modelserver/monitoring`), which the vLLM triggers need. Without them the drivers error and fallback holds the pools. On OpenShift, user-workload monitoring must be enabled so that Thanos Querier serves them; GKE Managed Prometheus is not covered by either overlay.
+   - **A working PD-only deployment before you start:** after the PD-only note's steps 1 and 3, send one short request (the coord-disaggregation guide's Verification step) and check it succeeds, so that Deploy starts from a known-good state.
+   - **llm-d-router v1.0.0 or later** and flow control off, as for the pd-disaggregation guide. The guide's EPP, `main`, and its router values qualify.
 
-4. **Your own constants**, if your stack is not the reference one. See [Calibrate the constants](#calibrate-the-constants).
+4. **Both DisaggregatedSet roles handed to KEDA**, which requires a single slice: Deploy step 1.
+
+5. **Your own constants**, if your stack is not the reference one. See [Calibrate the constants](#calibrate-the-constants).
 
 ## Deploy
 
-Set the guide environment variables:
+Set the guide environment variables. For the coord-disaggregation guide, set `TOPOLOGY=coord-disaggregation` and `NAMESPACE=llm-d-coord-disaggregation` together:
 
 <!-- guide:env.static start -->
 ```bash
 export BRANCH=main
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
-export NAMESPACE=llm-d-pd-disaggregation
+export NAMESPACE=llm-d-pd-disaggregation # options: llm-d-pd-disaggregation, llm-d-coord-disaggregation
 export MONITORING_NAMESPACE=llm-d-monitoring
 export ENV=existing # options: existing, ocp
-export OVERLAY_ROOT=${REPO_ROOT}/guides/workload-autoscaling/keda-epp-uncached-concurrency/pd-disaggregation
+export TOPOLOGY=pd-disaggregation # options: pd-disaggregation, coord-disaggregation
+export OVERLAY_ROOT=${REPO_ROOT}/guides/workload-autoscaling/keda-epp-uncached-concurrency/${TOPOLOGY}
 ```
 <!-- guide:env.static end -->
 
@@ -157,12 +217,18 @@ source ${REPO_ROOT}/guides/env.sh
 
 ### 1. Hand both roles to KEDA
 
-Set both roles' scaling mode to `External` and the set to a single slice; the ScaledObjects then target the auto-created `pd-disagg-vllm-prefill` and `pd-disagg-vllm-decode` `DisaggregatedSetRoleScaler`s:
+Set both roles' scaling mode to `External` and the set to a single slice; the ScaledObjects then target the auto-created `<set>-prefill` and `<set>-decode` `DisaggregatedSetRoleScaler`s. For `TOPOLOGY=coord-disaggregation` the same change sets the encode role's replicas to 0: LWS requires the `Static` roles of a set to be all zero or all non-zero and exempts `External` roles, so it accepts encode 0 only together with `External` prefill and decode. Both roles keep their current replica counts until KEDA resizes them:
 
 <!-- guide:deploy.external_scaling start -->
 ```bash
+# only when TOPOLOGY=pd-disaggregation:
 kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
   | jq '.spec.slices = 1 | .spec.roles |= map(.scaling = {"mode": "External"})' \
+  | kubectl replace -f -
+
+# only when TOPOLOGY=coord-disaggregation:
+kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
+  | jq '.spec.slices = 1 | .spec.roles |= map(if .name == "encode" then .spec.replicas = 0 else .scaling = {"mode": "External"} end)' \
   | kubectl replace -f -
 ```
 <!-- guide:deploy.external_scaling end -->
@@ -186,13 +252,13 @@ kubectl create secret generic prometheus-token \
 
 ### 3. Edit the manifests
 
-In [`pd-disaggregation/base/`](./pd-disaggregation/base/), edit:
+In [`pd-disaggregation/base/`](./pd-disaggregation/base/) (or [`coord-disaggregation/base/`](./coord-disaggregation/base/)), edit:
 
-- **`namespace` and `job`** in every query, if your namespace or router release name differs. The [prefill manifest](./pd-disaggregation/base/prefill-scaledobject.yaml) explains how each selector picks its role and when to add a `pod` regex. Kustomize cannot reach inside a PromQL string.
-- **the constants** in both formulas: see [Calibrate the constants](#calibrate-the-constants).
+- **`namespace` and `job`** in every query, if your namespace or router release name differs. The [prefill manifest](./pd-disaggregation/base/prefill-scaledobject.yaml) explains how each selector picks its role and when to add a `pod` regex; for coord-disaggregation, also the pod regex if your DisaggregatedSet is not named `pd-disagg-coord` ([its prefill manifest](./coord-disaggregation/base/prefill-scaledobject.yaml)). Kustomize cannot reach inside a PromQL string.
+- **the constants** in both formulas: see [Calibrate the constants](#calibrate-the-constants) (for coord-disaggregation, [its own rules](#calibrate-the-coord-disaggregation-constants)).
 - **`minReplicaCount`, `maxReplicaCount`**.
 - **`serverAddress`** in every trigger, if your Prometheus is not the bundled llm-d stack.
-- **On OpenShift, three values in [`pd-disaggregation/ocp/kustomization.yaml`](./pd-disaggregation/ocp/kustomization.yaml)**, if your namespace differs: `namespace`, and the ClusterRoleBinding patch's name suffix and subject namespace. `kubectl apply -n` does not override the overlay's `namespace` (the apply fails with a namespace mismatch), and the namespace transformer does not rewrite the binding's subject.
+- **On OpenShift, three values in [`pd-disaggregation/ocp/kustomization.yaml`](./pd-disaggregation/ocp/kustomization.yaml)** (or [`coord-disaggregation/ocp/kustomization.yaml`](./coord-disaggregation/ocp/kustomization.yaml)), if your namespace differs: `namespace`, and the ClusterRoleBinding patch's name suffix and subject namespace. `kubectl apply -n` does not override the overlay's `namespace` (the apply fails with a namespace mismatch), and the namespace transformer does not rewrite the binding's subject.
 
 ### 4. Apply the ScaledObjects and TriggerAuthentication
 
@@ -220,6 +286,27 @@ The `ocp` overlay points every trigger at Thanos Querier with `authModes: bearer
 
 Send at least one request through the router first (the pd-disaggregation guide's Verify step): until then the EPP series do not exist and both ScaledObjects report fallback.
 
+For `TOPOLOGY=coord-disaggregation`, send at least one request whose prompt exceeds `nonCachedTokens` (8,192 tokens), so that it goes to prefill: until then the prefill triggers' series do not exist and the prefill ScaledObject reports fallback. The coord-disaggregation guide's Verification step only sends a short prompt, which decode serves alone. From the same `curl-debug` shell that step opens, send one long prompt:
+
+```bash
+P="Request ${RANDOM}: $(for i in $(seq 1 1000); do printf 'Prefill pods compute the uncached part of each long prompt. '; done)"
+curl -s -X POST http://${IP}:${PORT}/v1/completions \
+    -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg p "$P" '{model: "Qwen/Qwen3-VL-32B-Instruct", prompt: $p, max_tokens: 16}')" | jq '.usage'
+```
+
+`usage.prompt_tokens` should be above 8,192. The random number at the start keeps the prompt from matching an earlier one in the prefix cache, so each send goes to prefill. Wait a minute before the checks below, so that Prometheus scrapes the new series: until then the prefill ScaledObject can report `Fallback` `True`.
+
+Then check that the prompt's KV cache moved from prefill to decode, which the constants assume. From your workstation, on each decode pod:
+
+```bash
+for POD in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/role=decode -o name); do
+  kubectl exec -n ${NAMESPACE} ${POD} -c modelserver -- curl -s localhost:8000/metrics | grep '^vllm:nixl_xfer_time_seconds_count'
+done
+```
+
+The counts should sum to at least one per long prompt sent. If they stay at 0 and the Coordinator logs `prefill returned no kv_transfer_params; decode will recompute the prompt` (`kubectl logs -n ${NAMESPACE} deploy/llm-d-coordinator`), decode computes every long prompt again after prefill: the stack does not match the one these constants were measured on, so fix the KV transfer before relying on them.
+
 Check that both ScaledObjects are ready and KEDA has created one HPA per role:
 
 <!-- guide:verify.tests.scaledobject_hpa start -->
@@ -242,7 +329,7 @@ keda-hpa-pd-disagg-vllm-decode-uncached-concurrency    DisaggregatedSetRoleScale
 keda-hpa-pd-disagg-vllm-prefill-uncached-concurrency   DisaggregatedSetRoleScaler/pd-disagg-vllm-prefill   0/1 (avg)   1
 ```
 
-With `scalingModifiers` each HPA reads one composite metric, so `TARGETS` shows one pair: the formula's value divided by the current replica count, against `1`.
+With `scalingModifiers` each HPA reads one composite metric, so `TARGETS` shows one pair: the formula's value divided by the current replica count, against `1`. For `TOPOLOGY=coord-disaggregation` the names read `pd-disagg-coord-` in place of `pd-disagg-vllm-`, and an idle decode rests at 2 replicas.
 
 `Ready=True` only proves the scaler configuration parses. Confirm the queries resolve:
 
@@ -278,17 +365,32 @@ kubectl delete -k ${OVERLAY_ROOT}/ocp -n ${NAMESPACE} --ignore-not-found=true
 # only when ENV=existing:
 kubectl delete secret prometheus-token -n ${NAMESPACE} --ignore-not-found=true
 
+# only when TOPOLOGY=pd-disaggregation:
 kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
   | jq '.spec.roles |= map(del(.scaling))' \
   | kubectl replace -f -
 ```
 <!-- guide:cleanup end -->
 
+For `TOPOLOGY=coord-disaggregation` the last command does not run. Deleting the ScaledObjects leaves prefill and decode `External` at their last replica count, with nothing resizing them, and they cannot simply return to `Static`: with encode at 0, LWS rejects `Static` prefill and decode with replicas above 0. So there is no way back to a PD-only deployment with `Static` roles.
+To keep running PD-only without autoscaling, leave the roles `External` and set a fixed count on each `DisaggregatedSetRoleScaler` (for example `kubectl scale disaggregatedsetrolescaler pd-disagg-coord-decode --replicas=2 -n ${NAMESPACE}`), or delete and recreate the set.
+
+To return the coord set to its EPD shape, set encode's replicas back (2 in the guide) in the same change that removes the roles' `scaling`, then undo the PD-only note's steps 1 and 3 (the router's `requiredRoles` and the Coordinator pipeline). Prefill and decode return to the replica counts stored in the set (4 and 4 in the guide), so with encode at 2 that is 10 pods, 20 GPUs. This step is outside the automated cleanup on purpose, since it changes the coord-disaggregation deployment itself:
+
+```bash
+kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
+  | jq '.spec.roles |= map(if .name == "encode" then .spec.replicas = 2 else del(.scaling) end)' \
+  | kubectl replace -f -
+```
+
 ## Troubleshooting
 
 - **A ScaledObject stays in fallback with an idle router.** The EPP series appear with the first request after each EPP start; see [Failure semantics](#failure-semantics).
 - **A vLLM trigger fails to resolve.** Check that the PodMonitors exist (`kubectl get podmonitor -n ${NAMESPACE}`) and that each role's series carries the `job` the query pins: `count by (job) (vllm:num_requests_running{namespace="llm-d-pd-disaggregation"})` should return `llm-d-pd-disaggregation/prefill` and `llm-d-pd-disaggregation/decode`, one each.
 - **`offered` fails to resolve with traffic flowing.** Check the EPP job and producer: `count by (job, plugin_name, endpoint_role) (llm_d_epp_prefix_prompt_tokens_count{namespace="llm-d-pd-disaggregation"})` should return one series with `endpoint_role="prefill"`.
+- **coord-disaggregation: the prefill ScaledObject stays in fallback with traffic flowing.** Only requests whose uncached prompt suffix reaches `nonCachedTokens` go to prefill; send a long prompt (see [Verify](#verify)). Then check the EPP job and producer: `count by (job, plugin_name, endpoint_role) (llm_d_epp_prefix_prompt_tokens_count{namespace="llm-d-coord-disaggregation"})` should return a series with `job="coord-disaggregation-epp"`, `plugin_name="decode-prefix-producer"` and `endpoint_role="prefill"`.
+- **coord-disaggregation: a vLLM trigger fails to resolve.** Check that the model-server PodMonitors exist (`kubectl get podmonitor -n ${NAMESPACE}`), then that the regex matches exactly the decode pods: `count by (pod) (vllm:num_requests_running{namespace="llm-d-coord-disaggregation", pod=~"pd-disagg-coord-[0-9]+-[0-9a-f]{8}-decode-([0-9]+(-[0-9]+)?|[a-z0-9]+-[a-z0-9]{5})"})` should list each decode pod once (and the same with `-prefill-` for the prefill pods).
+- **coord-disaggregation: requests fail with HTTP 503 after Deploy step 1.** The router's rollout screener still requires an encode pod: apply the PD-only note's step 1 (`requiredRoles: [prefill, decode]`).
 
 ## Calibrate the constants
 
@@ -315,9 +417,24 @@ The maxima (4 prefill, 3 decode) bound the pool at 16 GPUs. Raise them to your G
 
 The 900 s window must exceed the time the prefill floor needs to absorb a fill of the shared session working set: working set × copies ÷ (floor × the knee). Without a shared working set, for example on random prompts, the step 1 analysis suggests 120 to 300 s, so that prefill follows load within one cold start.
 
+### Calibrate the coord-disaggregation constants
+
+The coord-disaggregation constants were measured on that guide's own stack ([Status and evaluation](#status-and-evaluation)). Recompute them if your model, GPU, tensor parallelism, vLLM version, SLO or prompt lengths differ. Measure each role's knee (TTFT ≤ 2 s, TPOT ≤ 50 ms) with the other role pinned high enough not to bind, with open-loop load:
+
+| Constant | Reference value | Rule |
+| --- | --- | --- |
+| prefill divisor | `5549` | 0.7 × the uncached prompt tokens/s one prefill pod computes at its knee on the longest prompts you serve (7,927 on 8192:256). Only prompts whose uncached suffix reaches `nonCachedTokens` reach prefill |
+| decode concurrency per pod | `62` | 0.7 × the requests (running + waiting) one decode pod holds at its knee on the blend (88.2), as means over the last 120 s of each load stage |
+| decode completions per pod | `0.919` | 0.7 × the requests/s one decode pod completes at its knee on the blend (1.313) |
+| mean output length | `2133` (both places) | the mean output length of your mix |
+| ITL SLO, KV guard | `0.05`, `0.8` | as for the pd-disaggregation variant |
+
+Keep the decode concurrency and completions constants at the same factor of the same knee, so the two proportional terms still hand over at the knee's residency.
+
 ## References
 
 - The scenario: [`uncached-concurrency.yaml`](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/config/scenarios/staging/pd-disaggregation/uncached-concurrency.yaml) in llm-d-autoscaling.
 - Its evaluation: [step 1, static signal analysis](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/protocol/verdicts/pd-disaggregation/uncached-concurrency.md) (per-trigger semantics, source citations, failure cases); [step 3, simulation](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/protocol/verdicts/pd-disaggregation/uncached-concurrency-step3.md) (calibration); [step 5, GPU run](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/protocol/verdicts/pd-disaggregation/uncached-concurrency-step5.md).
 - Metrics: [Router (EPP) Metrics](../../../docs/operations/observability/router-metrics.md), [Model Server Metrics](../../../docs/operations/observability/model-server-metrics.md), and vLLM's [`loggers.py` at v0.31.0](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/v1/metrics/loggers.py) for `vllm:prompt_tokens_by_source_total` and `vllm:request_success_total`.
+- The coord-disaggregation variant: its scenario, step 1 analysis and GPU evaluation in [llm-d-autoscaling#1658](https://github.com/llm-d/llm-d-autoscaling/pull/1658), and the simulation comparison with `coordinator-kv` in [llm-d-autoscaling#1656](https://github.com/llm-d/llm-d-autoscaling/pull/1656) (both in review); `coordinator-kv`'s [step 5 GPU evaluation](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/protocol/verdicts/coord-disaggregation/coordinator-kv-step5.md), whose prefill knee the prefill divisor uses.
 - [Autoscaling DisaggregatedSet roles](../../../docs/operations/disaggregation/disaggregatedset.md#autoscaling-roles).

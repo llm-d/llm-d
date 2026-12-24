@@ -16,7 +16,7 @@ Maintainers for each accelerator type are listed below. See our well-lit path gu
 | Iluvatar | BI-V150 | ShiChun Yu, <shichun.yu@iluvatar.com>, Mengxuan Li(@archlitchi,<mengxuan.li@dynamia.ai>) |
 | Intel | XPU | Yuan Wu (@yuanwu2017, <yuan.wu@intel.com>) |
 | Hygon | BW1000 HCU | kinglong08 (@kinglong08, <ise_longlong@163.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
-| MetaX | C500X GPU | Lianjie Zhang (@lianjiezh, <lianjie.zhang@metax-tech.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
+| MetaX | C500X, C600 | Lianjie Zhang (@lianjiezh, <lianjie.zhang@metax-tech.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | Moore Threads | MTT S5000 GPU | Jingzhi Xue (@gingerXue, <jingzhi.xue@mthreads.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
 | NVIDIA | GPU | Will Eaton (<weaton@redhat.com>), Greg (<grpereir@redhat.com>) |
 | Rebellions | NPU | Jinmoo Seok (@rebel-jinmoo, <jinmoo_seok@rebellions.ai>), Minwook Ahn (@rebel-minwook, <minwook.ahn@rebellions.ai>), Minho Park (@rebel-minhopark, <minho.park@rebellions.ai>) |
@@ -85,7 +85,7 @@ For P/D disaggregation with RDMA-accelerated KV-cache transfer on Intel XPU, the
 
 The RDMA overlay (`modelserver/xpu/vllm/rdma/`) reuses the standard XPU vLLM base and adds one RDMA DRA claim per pod plus RDMA-specific UCX transport settings. See the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) for deployment instructions.
 
-## Iluvatar
+## Iluvatar GPU
 
 Iluvatar BI-V150 GPUs are supported via the CoreX runtime (Iluvatar's CUDA-compatible stack) with a vLLM fork and a vendor-specific NIXL connector (`IluNixlConnector`). Each board is dual-die (32&nbsp;GiB per die, 64&nbsp;GiB per board); with ix-device-plugin `splitboard: false`, `iluvatar.com/gpu` counts boards and vLLM parallel sizes count CUDA devices (2 per board).
 
@@ -104,7 +104,7 @@ The CoreX image defaults to eager unless `VLLM_ENFORCE_CUDA_GRAPH=1` is set. The
 
 Without `cuda_copy`/`cuda_ipc`, UCX misdetects VRAM as host memory and the prefill engine crashes (SIGSEGV) during the KV read.
 
-## Hygon BW1000 HCU
+## Hygon HCU
 
 Hygon BW1000 HCUs (64&nbsp;GiB, DTK) are supported for community-contributed paths. The device plugin must expose `hygon.com/hcunum` and pods must be scheduled by `hami-scheduler`. The SGLang image comes from the [`hygon-sglang` release component](../../guides/recipes/modelserver/components/images/hygon-sglang/release/kustomization.yaml). Download it from <https://sourcefind.cn/#/service-list>; the download requires a mainland China IP address.
 
@@ -112,15 +112,17 @@ P/D disaggregation uses SGLang with Mooncake over RoCE; see the [P/D Disaggregat
 
 The [optimized baseline](../../guides/optimized-baseline/README.md) overlay (`modelserver/hygon/sglang/`) serves `Qwen3-32B` colocated, two replicas at TP=4 (8 HCUs), with the same `--model-path`. Set `MODEL=Qwen3-32B` for both the P/D guide and the optimized baseline.
 
-## MetaX C500X
+## MetaX GPU
 
-MetaX C500X GPUs are supported for community-contributed well-lit paths. The device plugin must expose `metax-tech.com/gpu`. The vLLM image comes from the [`metax-vllm` release component](../../guides/recipes/modelserver/components/images/metax-vllm/release/kustomization.yaml). Register and download it from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously. P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`).
+MetaX C500X and C600 GPUs are supported for community-contributed well-lit paths. Both cards use the device plugin resource `metax-tech.com/gpu`, the [`metax-vllm` release image](../../guides/recipes/modelserver/components/images/metax-vllm/release/kustomization.yaml), and the `metax` overlays. Register and download the image from <https://developer.metax-tech.com/softnova/docker> before use; the registry does not serve this image anonymously.
 
-## Enflame S60
+P/D disaggregation uses vLLM `NixlConnector` over TCP; see the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) MetaX overlay (`modelserver/metax/vllm/`). Set `ACCELERATOR_TYPE=metax` for either card.
+
+## Enflame GCU
 
 Enflame S60 GCUs are supported for a community optimized-baseline path. The vLLM image comes from the [`enflame-vllm` release component](../../guides/recipes/modelserver/components/images/enflame-vllm/release/kustomization.yaml). Download it from <https://egc.enflame-tech.com/#/containerDetail/TopsRider3.8.107_Image_S60> before use. The Enflame DRA driver must publish DeviceClass `gcu.gcu-dra.enflame.com`.
 
-## Biren 166M
+## Biren GPU
 
 Biren 166M GPUs are supported for community-contributed well-lit paths. The device plugin must expose `birentech.com/gpu`; the P/D overlay also requests InfiniBand through an RDMA device plugin (`rdma/ib`).
 The vLLM image comes from the [`biren-vllm` release component](../../guides/recipes/modelserver/components/images/biren-vllm/release/kustomization.yaml).
@@ -129,20 +131,20 @@ Download it from <https://developers.birentech.com/resources/images/detail/?tag=
 - [Optimized Baseline](../../guides/optimized-baseline/README.md) `modelserver/biren/vllm/` — co-located P+D, two `TP=8` replicas of Qwen3-32B.
 - [P/D Disaggregation](../../guides/pd-disaggregation/README.md) `modelserver/biren/vllm/` — 1P+1D `NixlConnector` over RDMA (`UCX_TLS=rc_v`).
 
-## Moore Threads MTT S5000
+## Moore GPU
 
 Moore Threads MTT S5000 GPUs are supported for community-contributed well-lit
 paths. The device plugin must expose `mthreads.com/gpu`.
 
 ### vLLM
 
-- **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/vllm/base`](../../guides/optimized-baseline/modelserver/mthreads/vllm/base/) — Qwen3-32B, TP=8.
-- **P/D disaggregation** (one 8-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA. The [`rdma-sriov`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/) overlay switches the same topology to RDMA over an SR-IOV VF.
+- **Colocated** (one 8-S5000-GPU node): [`guides/optimized-baseline/modelserver/mthreads/vllm/base`](../../guides/optimized-baseline/modelserver/mthreads/vllm/base/) — Qwen3-32B, TP=8.
+- **P/D disaggregation** (one 8-S5000-GPU node): [`guides/pd-disaggregation/modelserver/mthreads/vllm/base`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/base/) — 1P TP=4 + 1D TP=4, vLLM `MooncakeConnector` over TCP/MUSA. The [`rdma-sriov`](../../guides/pd-disaggregation/modelserver/mthreads/vllm/rdma-sriov/) overlay switches the same topology to RDMA over an SR-IOV VF.
 
 ### SGLang
 
-- **Colocated** (one 8-GPU node): [`guides/optimized-baseline/modelserver/mthreads/sglang/base`](../../guides/optimized-baseline/modelserver/mthreads/sglang/base/) — Prefill and Decode in one process (`--tp 8 --ep 8`).
-- **P/D disaggregation** (two 8-GPU nodes): [`guides/pd-disaggregation/modelserver/mthreads/sglang/base`](../../guides/pd-disaggregation/modelserver/mthreads/sglang/base/) — 1P+1D, each TP=8, Mooncake KV transfer.
+- **Colocated** (one 8-S5000-GPU node): [`guides/optimized-baseline/modelserver/mthreads/sglang/base`](../../guides/optimized-baseline/modelserver/mthreads/sglang/base/) — Prefill and Decode in one process (`--tp 8 --ep 8`).
+- **P/D disaggregation** (two 8-S5000-GPU nodes): [`guides/pd-disaggregation/modelserver/mthreads/sglang/base`](../../guides/pd-disaggregation/modelserver/mthreads/sglang/base/) — 1P+1D, each TP=8, Mooncake KV transfer.
 
 See the [P/D Disaggregation guide](../../guides/pd-disaggregation/README.md) and the [optimized-baseline guide](../../guides/optimized-baseline/README.md).
 
