@@ -152,7 +152,7 @@
       "id": 60,
       "type": "stat",
       "title": "Requests (router count)",
-      "description": "Requests the router counted for this fairness ID in the time range, from its llm_d_epp_request_total metric. Empty for the over-limit row 'other'.",
+      "description": "Requests that the router routed for this fairness ID in the time range, from its llm_d_epp_request_total metric. The router does not count a request it rejected. The metric has no fairness ID source, so the Fairness ID source filter does not apply here. Empty for the over-limit row 'other'.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -160,7 +160,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 8,
+        "w": 6,
         "h": 3
       },
       "targets": [
@@ -211,15 +211,15 @@
       "id": 61,
       "type": "stat",
       "title": "Traced requests",
-      "description": "Requests of this fairness ID with a trace in Tempo. The search returns at most 1000 traces; at 1000 some requests are not shown, so pick a shorter time range.",
+      "description": "Requests of this fairness ID with a trace in Tempo. This includes requests that the router rejected. A request rejected before the router resolved its fairness ID has the fairness ID of its header, or default-flow without the header. The search returns at most 1000 traces. At 1000, some requests are not shown, so pick a shorter time range.",
       "datasource": {
         "type": "tempo",
         "uid": "tempo"
       },
       "gridPos": {
-        "x": 8,
+        "x": 6,
         "y": 0,
-        "w": 8,
+        "w": 6,
         "h": 3
       },
       "targets": [
@@ -238,10 +238,22 @@
       ],
       "transformations": [
         {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "one",
+            "binary": {
+              "left": "Duration",
+              "operator": "*",
+              "right": "0"
+            }
+          }
+        },
+        {
           "id": "groupBy",
           "options": {
             "fields": {
-              "Trace Service": {
+              "one": {
                 "operation": "groupby",
                 "aggregations": []
               },
@@ -253,11 +265,21 @@
               }
             }
           }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Duration (count)"
+              ]
+            }
+          }
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "noValue": "-",
+          "noValue": "0",
           "decimals": 0,
           "thresholds": {
             "mode": "absolute",
@@ -305,15 +327,15 @@
       "id": 62,
       "type": "stat",
       "title": "Requests without a trace",
-      "description": "Router count minus traced requests. Traces are missing when sampling dropped them (the router's sampler, or tail sampling in the collector); no dashboard can show those. A difference also appears when the search limit is reached.",
+      "description": "The router count minus the traced requests that the router routed. Like the router count, it ignores the Fairness ID source filter. Requests that the router rejected are in neither number. A trace is missing when sampling dropped it, in the router's sampler or in the collector's tail sampling. A difference also appears when the search limit is reached. The traces are not limited to the selected namespace. A negative value can come from a router restart in the time range, which resets its count.",
       "datasource": {
         "type": "datasource",
         "uid": "-- Mixed --"
       },
       "gridPos": {
-        "x": 16,
+        "x": 12,
         "y": 0,
-        "w": 8,
+        "w": 6,
         "h": 3
       },
       "targets": [
@@ -327,7 +349,7 @@
           "tableType": "spans",
           "limit": 1000,
           "spss": 10,
-          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && name = \"request\" }"
+          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && name = \"request_orchestration\" && status != error }"
         },
         {
           "refId": "P",
@@ -347,10 +369,22 @@
           "options": {}
         },
         {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "one",
+            "binary": {
+              "left": "Duration",
+              "operator": "*",
+              "right": "0"
+            }
+          }
+        },
+        {
           "id": "groupBy",
           "options": {
             "fields": {
-              "Trace Service": {
+              "one": {
                 "operation": "groupby",
                 "aggregations": []
               },
@@ -427,6 +461,110 @@
       }
     },
     {
+      "id": 63,
+      "type": "stat",
+      "title": "Rows with more than one router request",
+      "description": "Rows of the table whose trace has more than one router request. This dashboard does not support that, and those rows and bars mix the requests. It happens with the coordinator, where the router handles one request per phase, and when a client sends several requests in one trace.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "T",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "tableType": "traces",
+          "limit": 1000,
+          "spss": 10,
+          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && name = \"request\" } | count() > 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "one",
+            "binary": {
+              "left": "Duration",
+              "operator": "*",
+              "right": "0"
+            }
+          }
+        },
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "one": {
+                "operation": "groupby",
+                "aggregations": []
+              },
+              "Duration": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "count"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Duration (count)"
+              ]
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
       "id": 50,
       "type": "barchart",
       "datasource": {
@@ -434,7 +572,7 @@
         "uid": "tempo"
       },
       "title": "Where each request's time went, 1 = oldest (seconds)",
-      "description": "One bar per traced request. Router scheduling: the router's request_orchestration span (tokenize, filter, score, pick). Gateway and network: the router's request span minus scheduling minus vLLM's e2e time. vLLM preprocessing = vLLM TTFT - queue - prefill. Queue, prefill and decode come from vLLM's llm_request span. Without a vLLM span, everything after scheduling is one grey part. All parts are computed from durations, so clocks of different pods are not compared.",
+      "description": "One bar per request. Router scheduling: the router's request_orchestration span (flow control wait, tokenize, filter, score, pick). Gateway and network: the router's request span minus scheduling, the sidecar prefill and vLLM's e2e time. Sidecar prefill: how long the P/D sidecar's prefill took, when the sidecar runs prefill before decode. With a connector that runs them at the same time, the prefill is inside the decode pod's time. vLLM preprocessing = vLLM TTFT - queue - prefill. Queue, prefill and decode come from vLLM's llm_request span, from the decode pod with P/D. No vLLM span (grey): the time after scheduling and the sidecar prefill when vLLM's span is missing, because vLLM is not traced or the request failed before reaching vLLM; the Status column of the same row says which. All parts are computed from durations, so clocks of different pods are not compared. With encode disaggregation through the sidecar (multimodal), the vLLM parts can come from an encode pod.",
       "gridPos": {
         "x": 0,
         "y": 3,
@@ -452,7 +590,7 @@
           "tableType": "spans",
           "limit": 1000,
           "spss": 10,
-          "query": "({ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && (name = \"request\" || name = \"request_orchestration\") }) || ({ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" } > { name = \"llm_request\" }) | select(span.gen_ai.latency.e2e, span.gen_ai.latency.time_to_first_token, span.gen_ai.latency.time_in_queue, span.gen_ai.latency.time_in_model_prefill, span.gen_ai.latency.time_in_model_decode)"
+          "query": "(({ name = \"prefill\" } !>> { name = \"llm_request\" }) || { name = \"request\" }) && { span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && (name = \"request\" || name = \"request_orchestration\" || (name = \"prefill\" && !(span.llm_d.pd_proxy.prefill.async = true || span.llm_d.pd_proxy.parallel_dispatch = true))) } | select(span.gen_ai.latency.e2e, span.gen_ai.latency.time_to_first_token, span.gen_ai.latency.time_in_queue, span.gen_ai.latency.time_in_model_prefill, span.gen_ai.latency.time_in_model_decode, span.llm_d.pd_proxy.prefill.duration_ms)"
         }
       ],
       "transformations": [
@@ -463,6 +601,17 @@
               {
                 "field": "Name",
                 "desc": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "Duration",
+                "destinationType": "number"
               }
             ]
           }
@@ -479,12 +628,6 @@
                 "operation": "aggregate",
                 "aggregations": [
                   "min"
-                ]
-              },
-              "Name": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "distinctCount"
                 ]
               },
               "Duration": {
@@ -523,6 +666,12 @@
                 "aggregations": [
                   "firstNotNull"
                 ]
+              },
+              "llm_d.pd_proxy.prefill.duration_ms": {
+                "operation": "aggregate",
+                "aggregations": [
+                  "firstNotNull"
+                ]
               }
             }
           }
@@ -537,10 +686,6 @@
               },
               {
                 "targetField": "Duration (first)",
-                "destinationType": "number"
-              },
-              {
-                "targetField": "Name (distinctCount)",
                 "destinationType": "number"
               },
               {
@@ -561,6 +706,10 @@
               },
               {
                 "targetField": "gen_ai.latency.time_in_model_decode (firstNotNull)",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "llm_d.pd_proxy.prefill.duration_ms (firstNotNull)",
                 "destinationType": "number"
               }
             ]
@@ -602,12 +751,107 @@
         {
           "id": "calculateField",
           "options": {
+            "mode": "reduceRow",
+            "alias": "e2e_any",
+            "reduce": {
+              "include": [
+                "gen_ai.latency.e2e (firstNotNull)"
+              ],
+              "reducer": "sum"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
             "mode": "binary",
-            "alias": "has_vllm",
+            "alias": "e2e_eps",
             "binary": {
-              "left": "Name (distinctCount)",
+              "left": "e2e_any",
+              "operator": "+",
+              "right": "0.000000001"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "e2e_ratio",
+            "binary": {
+              "left": "e2e_any",
+              "operator": "/",
+              "right": "e2e_eps"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "unary",
+            "alias": "has_vllm",
+            "unary": {
+              "operator": "ceil",
+              "fieldName": "e2e_ratio"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "Sidecar prefill",
+            "binary": {
+              "left": "llm_d.pd_proxy.prefill.duration_ms (firstNotNull)",
+              "operator": "/",
+              "right": "1000"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "first_ratio",
+            "binary": {
+              "left": "Duration (first)",
+              "operator": "/",
+              "right": "Duration (max)"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "unary",
+            "alias": "first_is_request",
+            "unary": {
+              "operator": "floor",
+              "fieldName": "first_ratio"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "has_scheduling",
+            "binary": {
+              "left": "1",
               "operator": "-",
-              "right": "2"
+              "right": "first_is_request"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "scheduling_ns",
+            "binary": {
+              "left": "Duration (first)",
+              "operator": "*",
+              "right": "has_scheduling"
             }
           }
         },
@@ -617,7 +861,7 @@
             "mode": "binary",
             "alias": "Router scheduling",
             "binary": {
-              "left": "Duration (first)",
+              "left": "scheduling_ns",
               "operator": "/",
               "right": "1000000000"
             }
@@ -650,12 +894,26 @@
         {
           "id": "calculateField",
           "options": {
+            "mode": "reduceRow",
+            "alias": "known_after_gateway",
+            "reduce": {
+              "include": [
+                "gen_ai.latency.e2e (firstNotNull)",
+                "Sidecar prefill"
+              ],
+              "reducer": "sum"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
             "mode": "binary",
             "alias": "gw_any",
             "binary": {
               "left": "after_scheduling",
               "operator": "-",
-              "right": "gen_ai.latency.e2e (firstNotNull)"
+              "right": "known_after_gateway"
             }
           }
         },
@@ -710,10 +968,35 @@
         {
           "id": "calculateField",
           "options": {
+            "mode": "reduceRow",
+            "alias": "sidecar_any",
+            "reduce": {
+              "include": [
+                "Sidecar prefill"
+              ],
+              "reducer": "sum"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
             "mode": "binary",
-            "alias": "vLLM and network (no vLLM span)",
+            "alias": "after_sidecar",
             "binary": {
               "left": "after_scheduling",
+              "operator": "-",
+              "right": "sidecar_any"
+            }
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "No vLLM span",
+            "binary": {
+              "left": "after_sidecar",
               "operator": "*",
               "right": "no_vllm"
             }
@@ -748,11 +1031,12 @@
                 "#",
                 "Router scheduling",
                 "Gateway and network",
+                "Sidecar prefill",
                 "vLLM preprocessing",
                 "vLLM queue",
                 "vLLM prefill",
                 "vLLM decode",
-                "vLLM and network (no vLLM span)"
+                "No vLLM span"
               ]
             }
           }
@@ -764,11 +1048,12 @@
               "#": 0,
               "Router scheduling": 1,
               "Gateway and network": 2,
-              "vLLM preprocessing": 3,
-              "vLLM queue": 4,
-              "vLLM prefill": 5,
-              "vLLM decode": 6,
-              "vLLM and network (no vLLM span)": 7
+              "Sidecar prefill": 3,
+              "vLLM preprocessing": 4,
+              "vLLM queue": 5,
+              "vLLM prefill": 6,
+              "vLLM decode": 7,
+              "No vLLM span": 8
             }
           }
         }
@@ -806,7 +1091,22 @@
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#CCCCDC"
+                  "fixedColor": "#2CA6A4"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sidecar prefill"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FADE2A"
                 }
               }
             ]
@@ -874,7 +1174,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "vLLM and network (no vLLM span)"
+              "options": "No vLLM span"
             },
             "properties": [
               {
@@ -922,11 +1222,11 @@
       "id": 6,
       "type": "table",
       "datasource": {
-        "type": "tempo",
-        "uid": "tempo"
+        "type": "datasource",
+        "uid": "-- Mixed --"
       },
       "title": "Requests of $fairness_id, oldest first (click # to show the trace below)",
-      "description": "One row per traced request of the fairness ID; a turn when the fairness ID is a session ID. Pod is the router picker's target endpoint. Cache affinity is the prefix-cache-affinity filter's decision, a dash when that filter is not configured. TTFT (router) is the time from the router receiving the request to the first response bytes reaching the router, as in the router's TTFT metric; it is recorded for streaming responses only. E2E latency (router) is the router's request span: from the router receiving the request to the last response bytes passing the router. The token columns come from the router's request span. A dash means the trace has no value.",
+      "description": "Setups with the coordinator, where the router handles one request per phase, are not supported (see the box Rows with more than one router request). One row per request of the fairness ID; a turn when the fairness ID is a session ID. Status is ok when the router recorded no error. The router records no error for a request the client cancelled after routing or a response stream cut off before its end. Otherwise Status is the router's error, for example ResourceExhausted for a request the router could not route, ServiceUnavailable for a client that left while its request was queued, or ModelServerError and ModelServerClientError for an error status on the response, from the model server or the gateway. Pod is the router picker's target endpoint. With the P/D sidecar, Pod is the decode pod, and Prefill pod and Prefill cache affinity come from the router's profile named prefill. Cache affinity is the prefix-cache-affinity filter's decision, a dash when that filter is not configured. TTFT (router) is the time from the router receiving the request to the first response bytes reaching the router, as in the router's TTFT metric; it is recorded for streaming responses only. E2E latency (router) is the router's request span: from the router receiving the request to the last response bytes passing the router. The token columns come from the router's request span. A dash means the trace has no value.",
       "gridPos": {
         "x": 0,
         "y": 17,
@@ -937,74 +1237,28 @@
         {
           "refId": "A",
           "datasource": {
-            "type": "tempo",
-            "uid": "tempo"
+            "type": "datasource",
+            "uid": "-- Dashboard --"
           },
-          "queryType": "traceql",
-          "tableType": "spans",
-          "limit": 1000,
-          "spss": 10,
-          "query": "{ span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && (name = \"request\" || name = \"pick_endpoints\" || span.llm_d.epp.filter.decision != nil) } | select(span.llm_d.epp.picker.target_endpoints, span.llm_d.epp.filter.decision, span.llm_d.epp.ttft_ms, span.gen_ai.usage.input_tokens, span.gen_ai.usage.output_tokens, span.gen_ai.usage.cache_read.input_tokens)"
+          "panelId": 70,
+          "withTransforms": true
+        },
+        {
+          "refId": "P",
+          "datasource": {
+            "type": "datasource",
+            "uid": "-- Dashboard --"
+          },
+          "panelId": 71,
+          "withTransforms": true
         }
       ],
       "transformations": [
         {
-          "id": "groupBy",
+          "id": "joinByField",
           "options": {
-            "fields": {
-              "traceIdHidden": {
-                "operation": "groupby",
-                "aggregations": []
-              },
-              "Start time": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "first"
-                ]
-              },
-              "Duration": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "max"
-                ]
-              },
-              "llm_d.epp.picker.target_endpoints": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "firstNotNull"
-                ]
-              },
-              "llm_d.epp.filter.decision": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "firstNotNull"
-                ]
-              },
-              "llm_d.epp.ttft_ms": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "firstNotNull"
-                ]
-              },
-              "gen_ai.usage.input_tokens": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "firstNotNull"
-                ]
-              },
-              "gen_ai.usage.output_tokens": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "firstNotNull"
-                ]
-              },
-              "gen_ai.usage.cache_read.input_tokens": {
-                "operation": "aggregate",
-                "aggregations": [
-                  "firstNotNull"
-                ]
-              }
-            }
+            "byField": "traceIdHidden",
+            "mode": "outer"
           }
         },
         {
@@ -1073,17 +1327,21 @@
             "indexByName": {
               "#": 0,
               "Start time (first)": 1,
-              "llm_d.epp.picker.target_endpoints (firstNotNull)": 2,
-              "llm_d.epp.filter.decision (firstNotNull)": 3,
-              "llm_d.epp.ttft_ms (firstNotNull)": 4,
-              "E2E latency (router)": 5,
-              "gen_ai.usage.input_tokens (firstNotNull)": 6,
-              "gen_ai.usage.output_tokens (firstNotNull)": 7,
-              "gen_ai.usage.cache_read.input_tokens (firstNotNull)": 8,
-              "traceIdHidden": 9
+              "statusMessage (firstNotNull)": 2,
+              "llm_d.epp.picker.target_endpoints (firstNotNull)": 3,
+              "llm_d.epp.filter.decision (firstNotNull)": 4,
+              "llm_d.epp.ttft_ms (firstNotNull)": 5,
+              "E2E latency (router)": 6,
+              "gen_ai.usage.input_tokens (firstNotNull)": 7,
+              "gen_ai.usage.output_tokens (firstNotNull)": 8,
+              "gen_ai.usage.cache_read.input_tokens (firstNotNull)": 9,
+              "traceIdHidden": 10,
+              "Prefill pod": 11,
+              "Prefill cache affinity": 12
             },
             "renameByName": {
               "Start time (first)": "Start",
+              "statusMessage (firstNotNull)": "Status",
               "llm_d.epp.picker.target_endpoints (firstNotNull)": "Pod",
               "llm_d.epp.filter.decision (firstNotNull)": "Cache affinity",
               "llm_d.epp.ttft_ms (firstNotNull)": "TTFT (router)",
@@ -1097,7 +1355,8 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "align": "auto"
+            "align": "auto",
+            "minWidth": 100
           },
           "noValue": "-"
         },
@@ -1135,7 +1394,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 430
+                "value": 412
               },
               {
                 "id": "mappings",
@@ -1179,12 +1438,93 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.inspect",
+                "value": true
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "ok",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "ok",
+                        "index": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^inference error: (.+)$",
+                      "result": {
+                        "text": "$1",
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^(.+)$",
+                      "result": {
+                        "text": "$1",
+                        "color": "red",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "Cache affinity"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 140
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "E2E latency (router)"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 150
               }
             ]
           },
@@ -1311,6 +1651,55 @@
                 "value": true
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prefill pod"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 412
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^[^/]+/(.+)-rank-0$",
+                      "result": {
+                        "text": "$1",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^[^/]+/(.+)$",
+                      "result": {
+                        "text": "$1",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prefill cache affinity"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
           }
         ]
       },
@@ -1345,6 +1734,203 @@
           },
           "queryType": "traceql",
           "query": "$trace"
+        }
+      ]
+    },
+    {
+      "id": 79,
+      "type": "row",
+      "title": "Helper searches (used by the table above)",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 71,
+          "type": "table",
+          "title": "Helper: prefill profile (P/D)",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "description": "Search for the table's Prefill columns; the table above reads its rows.",
+          "gridPos": {
+            "x": 0,
+            "y": 51,
+            "w": 12,
+            "h": 6
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "tempo",
+                "uid": "tempo"
+              },
+              "queryType": "traceql",
+              "tableType": "spans",
+              "limit": 1000,
+              "spss": 10,
+              "query": "{ span.llm_d.epp.scheduling.profile.name = \"prefill\" && span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" } >> { name = \"pick_endpoints\" || span.llm_d.epp.filter.decision != nil } | select(span.llm_d.epp.picker.target_endpoints, span.llm_d.epp.filter.decision)"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "groupBy",
+              "options": {
+                "fields": {
+                  "traceIdHidden": {
+                    "operation": "groupby",
+                    "aggregations": []
+                  },
+                  "llm_d.epp.picker.target_endpoints": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "lastNotNull"
+                    ]
+                  },
+                  "llm_d.epp.filter.decision": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "lastNotNull"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "renameByName": {
+                  "llm_d.epp.picker.target_endpoints (lastNotNull)": "Prefill pod",
+                  "llm_d.epp.filter.decision (lastNotNull)": "Prefill cache affinity"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 70,
+          "type": "table",
+          "title": "Helper: requests (table)",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "description": "Search for the table's main columns; the table above reads its rows.",
+          "gridPos": {
+            "x": 12,
+            "y": 51,
+            "w": 12,
+            "h": 6
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "tempo",
+                "uid": "tempo"
+              },
+              "queryType": "traceql",
+              "tableType": "spans",
+              "limit": 1000,
+              "spss": 10,
+              "query": "{ span.llm_d.epp.scheduling.profile.name =~ \"prefill|encode\" } !>> { span.llm_d.epp.fairness.id = \"$fairness_id\" && span.llm_d.epp.fairness.source =~ \"${source:pipe}\" && (name = \"request\" || name = \"pick_endpoints\" || span.llm_d.epp.filter.decision != nil) } | select(span.llm_d.epp.picker.target_endpoints, span.llm_d.epp.filter.decision, span.llm_d.epp.ttft_ms, span.gen_ai.usage.input_tokens, span.gen_ai.usage.output_tokens, span.gen_ai.usage.cache_read.input_tokens, statusMessage)"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Name",
+                    "desc": true
+                  }
+                ]
+              }
+            },
+            {
+              "id": "convertFieldType",
+              "options": {
+                "conversions": [
+                  {
+                    "targetField": "Duration",
+                    "destinationType": "number"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "groupBy",
+              "options": {
+                "fields": {
+                  "traceIdHidden": {
+                    "operation": "groupby",
+                    "aggregations": []
+                  },
+                  "Start time": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "first"
+                    ]
+                  },
+                  "Duration": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "max"
+                    ]
+                  },
+                  "llm_d.epp.picker.target_endpoints": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  },
+                  "llm_d.epp.filter.decision": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  },
+                  "llm_d.epp.ttft_ms": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  },
+                  "gen_ai.usage.input_tokens": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  },
+                  "gen_ai.usage.output_tokens": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  },
+                  "gen_ai.usage.cache_read.input_tokens": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  },
+                  "statusMessage": {
+                    "operation": "aggregate",
+                    "aggregations": [
+                      "firstNotNull"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
         }
       ]
     }
