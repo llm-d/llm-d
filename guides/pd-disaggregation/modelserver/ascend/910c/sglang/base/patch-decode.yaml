@@ -1,0 +1,144 @@
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: pd-disagg
+spec:
+  roles:
+    - name: decode
+      spec:
+        rolloutStrategy:
+          type: RollingUpdate
+          rollingUpdateConfiguration:
+            maxSurge: 0
+            maxUnavailable: 1
+        leaderWorkerTemplate:
+          workerTemplate:
+            spec:
+              terminationGracePeriodSeconds: 60
+              nodeSelector:
+                kubernetes.io/arch: arm64
+                kubernetes.io/os: linux
+              containers:
+                - name: modelserver
+                  # Use the A3 image entrypoint to initialize CANN and ATB.
+                  command: null
+                  args:
+                    - python3
+                    - -m
+                    - sglang.launch_server
+                    - --model-path
+                    - Qwen/Qwen3-32B
+                    - --served-model-name
+                    - Qwen3-32B
+                    - --mem-fraction-static
+                    - '0.8'
+                    - --context-length
+                    - '4096'
+                    - --tp-size
+                    - '2'
+                    - --disaggregation-mode
+                    - decode
+                    - --disaggregation-transfer-backend
+                    - ascend
+                    - --port
+                    - '8200'
+                    - --disaggregation-bootstrap-port
+                    - '34000'
+                    - --host
+                    - 0.0.0.0
+                    - --enable-metrics
+                  env:
+                    - name: ASCEND_MF_STORE_HOST
+                      value: store-ascend-910c-sglang
+                    - name: ASCEND_MF_STORE_PORT
+                      value: '22222'
+                    - name: ASCEND_MF_STORE_URL
+                      value: 'tcp://$(ASCEND_MF_STORE_HOST):$(ASCEND_MF_STORE_PORT)'
+                    - name: HF_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: llm-d-hf-token
+                          key: HF_TOKEN
+                          optional: true
+                    - name: PYTORCH_NPU_ALLOC_CONF
+                      value: expandable_segments:True
+                    # TP ranks communicate within one Pod. MemFabric uses the Store URL.
+                    - name: HCCL_SOCKET_IFNAME
+                      value: lo
+                    - name: GLOO_SOCKET_IFNAME
+                      value: lo
+                  ports:
+                    - containerPort: 5600
+                      $patch: delete
+                  resources:
+                    # One whole A3 card exposes both dies to the two TP ranks.
+                    requests:
+                      cpu: "4"
+                      memory: 48Gi
+                      huawei.com/Ascend910C: "1"
+                    limits:
+                      cpu: "16"
+                      memory: 96Gi
+                      huawei.com/Ascend910C: "1"
+                  startupProbe:
+                    initialDelaySeconds: 15
+                    periodSeconds: 30
+                    timeoutSeconds: 5
+                    failureThreshold: 120
+                  livenessProbe:
+                    periodSeconds: 30
+                    timeoutSeconds: 30
+                    failureThreshold: 10
+                  readinessProbe:
+                    httpGet:
+                      path: /health
+                    periodSeconds: 30
+                    timeoutSeconds: 30
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                  volumeMounts:
+                    - name: shm
+                      mountPath: /dev/shm
+                    - name: metrics-volume
+                      mountPath: /.config
+                    - name: ascend-driver
+                      mountPath: /usr/local/Ascend/driver
+                      readOnly: true
+                    - name: hccn-conf
+                      mountPath: /etc/hccn.conf
+                      readOnly: true
+              initContainers:
+                - name: routing-proxy
+                  env:
+                    - name: SGLANG_BOOTSTRAP_PORT
+                      value: "34000"
+                  securityContext:
+                    capabilities:
+                      drop: [ALL]
+                  readinessProbe:
+                    tcpSocket:
+                      port: sidecar
+                    periodSeconds: 5
+                    timeoutSeconds: 2
+                  resources:
+                    requests:
+                      cpu: 100m
+                      memory: 128Mi
+                    limits:
+                      cpu: "1"
+                      memory: 512Mi
+              volumes:
+                - name: shm
+                  emptyDir:
+                    medium: Memory
+                    sizeLimit: 16Gi
+                - name: metrics-volume
+                  emptyDir: {}
+                - name: ascend-driver
+                  hostPath:
+                    path: /usr/local/Ascend/driver
+                    type: Directory
+                - name: hccn-conf
+                  hostPath:
+                    path: /etc/hccn.conf
+                    type: File

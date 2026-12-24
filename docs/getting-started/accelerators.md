@@ -198,3 +198,11 @@ CPU-only inference is supported for deployments without GPU accelerators. This e
 **Set `MODEL` when running the guide's steps.** The CPU overlay serves
 `Qwen/Qwen3-1.7B`, while the guide defaults `MODEL` to `Qwen/Qwen3-32B`. Export
 `MODEL=Qwen/Qwen3-1.7B` so the validation and benchmark steps address the served model.
+
+## Huawei Ascend
+
+### Ascend 910C
+
+The `ascend/910c` community overlays serve `Qwen/Qwen3-32B` as `Qwen3-32B` on Linux ARM64.
+[Optimized Baseline](../../guides/optimized-baseline/README.md#2-deploy-the-model-server) uses one dual-die Atlas A3 card for a vLLM TP=2 replica.
+[P/D Disaggregation](../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) uses two cards on one node, one per TP=2 role, with Mooncake for vLLM or MemFabric for SGLang.
