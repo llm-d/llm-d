@@ -290,41 +290,15 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[1] end -->
 
-<details data-when="ACCELERATOR_TYPE=ascend/910b3">
-<summary><b>Huawei Ascend router values</b></summary>
-
-Use the shared P/D Router profile. For Ascend, keep endpoint selection fail-closed and scope the pool to the selected engine’s P/D leaders.
+**(Huawei Ascend 910B3 vLLM only) Set the router target ports** for the Decode sidecar and Prefill API on the shared node IP:
 
 <!-- guide:deploy.accelerator_values[2] start -->
 <!-- llm-d-cicd:skip start -->
 ```bash
-export ACCELERATOR_VALUES="--set router.inferencePool.failureMode=FailClose --set router.proxy.failOpen=false"
-export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set-string router.modelServers.matchLabels.llm-d\.ai/deployment=ascend-${MODEL_SERVER}-pd --set-string router.modelServers.matchLabels.leaderworkerset\.sigs\.k8s\.io/worker-index=0"
+export ACCELERATOR_VALUES="--set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[2] end -->
-
-For `MODEL_SERVER=vllm`, select the Decode sidecar and Prefill ports.
-
-<!-- guide:deploy.accelerator_values[3] start -->
-<!-- llm-d-cicd:skip start -->
-```bash
-export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
-```
-<!-- llm-d-cicd:skip end -->
-<!-- guide:deploy.accelerator_values[3] end -->
-
-For `MODEL_SERVER=sglang`, set the Router model server type to SGLang.
-
-<!-- guide:deploy.accelerator_values[4] start -->
-<!-- llm-d-cicd:skip start -->
-```bash
-export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.type=sglang"
-```
-<!-- llm-d-cicd:skip end -->
-<!-- guide:deploy.accelerator_values[4] end -->
-
-</details>
 
 **Deploy the router** in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in front of the router. The release name `${GUIDE_NAME}` is mandatory: the `InferencePool` selector matches a guide label that pairs with this release. To front the router with a Kubernetes Gateway instead, see Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
 
@@ -693,7 +667,7 @@ Set `ACCELERATOR_TYPE=ascend/910b3`, `MODEL_SERVER=vllm` or `sglang`, `INFRA_PRO
 
 **Requirements:**
 
-- One Linux ARM64 Ascend 910B3 node with four whole NPUs (two per role). If multiple nodes are eligible, use a site overlay to place both roles on the same node.
+- One Linux ARM64 Ascend 910B3 node with four whole NPUs (two per role). Decode requires a Prefill Pod from the same deployment on its node. If capacity varies across nodes, constrain Prefill to a node with four free NPUs.
 - A device plugin that exposes whole NPUs as `huawei.com/Ascend910B3`.
 
 **Configuration notes:**

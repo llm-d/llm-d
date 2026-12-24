@@ -6,7 +6,6 @@ spec:
   roles:
     - name: decode
       spec:
-        # Both NPUs are allocated. Release a card before replacing Decode.
         rolloutStrategy:
           rollingUpdateConfiguration:
             maxSurge: 0
@@ -17,6 +16,14 @@ spec:
               nodeSelector:
                 kubernetes.io/arch: arm64
                 kubernetes.io/os: linux
+              affinity:
+                podAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                    - labelSelector:
+                        matchLabels:
+                          disaggregatedset.x-k8s.io/role: prefill
+                          llm-d.ai/deployment: ascend-sglang-pd
+                      topologyKey: kubernetes.io/hostname
               terminationGracePeriodSeconds: 60
               containers:
                 - name: modelserver
@@ -57,12 +64,6 @@ spec:
                     - --enable-metrics
                   env:
                     - $patch: replace
-                    - name: LD_LIBRARY_PATH
-                      value: "/usr/local/Ascend/driver/lib64/driver:\
-                        /usr/local/Ascend/driver/lib64/common:\
-                        /usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/lib64:\
-                        /usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/devlib:\
-                        /usr/local/Ascend/driver/lib64:/usr/local/lib"
                     - name: PYTORCH_NPU_ALLOC_CONF
                       value: expandable_segments:True
                     - name: HCCL_SOCKET_IFNAME
@@ -112,14 +113,8 @@ spec:
                     - mountPath: /usr/local/Ascend/driver
                       name: ascend-driver
                       readOnly: true
-                    - mountPath: /usr/local/Ascend/tools
-                      name: ascend-tools
-                      readOnly: true
                     - mountPath: /usr/local/Ascend/firmware
                       name: ascend-firmware
-                      readOnly: true
-                    - mountPath: /usr/local/sbin
-                      name: ascend-sbin
                       readOnly: true
                   startupProbe:
                     failureThreshold: 120
@@ -178,14 +173,6 @@ spec:
                     type: Directory
                   name: ascend-driver
                 - hostPath:
-                    path: /usr/local/Ascend/toolbox/latest
-                    type: Directory
-                  name: ascend-tools
-                - hostPath:
                     path: /usr/local/Ascend/firmware
                     type: Directory
                   name: ascend-firmware
-                - hostPath:
-                    path: /usr/local/sbin
-                    type: Directory
-                  name: ascend-sbin

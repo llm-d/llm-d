@@ -70,14 +70,6 @@ spec:
                           optional: true
                     - name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE
                       value: '120'
-                    - name: LD_LIBRARY_PATH
-                      value: "/vllm-workspace/vllm-ascend/vllm_ascend/lib64:\
-                        /vllm-workspace/vllm-ascend/vllm_ascend:/usr/local/lib64:\
-                        /usr/local/Ascend/driver/lib64/driver:\
-                        /usr/local/Ascend/driver/lib64/common:\
-                        /usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/lib64:\
-                        /usr/local/Ascend/ascend-toolkit/latest/aarch64-linux/devlib:\
-                        /usr/local/Ascend/driver/lib64:/usr/local/lib"
                     - name: PYTORCH_NPU_ALLOC_CONF
                       value: expandable_segments:True
                     - name: POD_IP
@@ -128,9 +120,6 @@ spec:
                     - mountPath: /usr/local/Ascend/firmware
                       name: ascend-firmware
                       readOnly: true
-                    - mountPath: /etc/hccn.conf
-                      name: hccn-conf
-                      readOnly: true
                   startupProbe:
                     failureThreshold: 120
                     initialDelaySeconds: 15
@@ -163,7 +152,3 @@ spec:
                     path: /usr/local/Ascend/firmware
                     type: Directory
                   name: ascend-firmware
-                - name: hccn-conf
-                  hostPath:
-                    path: /etc/hccn.conf
-                    type: File

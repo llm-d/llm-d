@@ -230,17 +230,9 @@ deploy:
     - when: {ACCELERATOR_TYPE: ["tpu/v7"], MODEL_SERVER: [vllm]}
       skip_in: [ci]
       run: export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.values.yaml"
-    - when: {ACCELERATOR_TYPE: ["ascend/910b3"]}
-      skip_in: [ci]
-      run: |
-        export ACCELERATOR_VALUES="--set router.inferencePool.failureMode=FailClose --set router.proxy.failOpen=false"
-        export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set-string router.modelServers.matchLabels.llm-d\.ai/deployment=ascend-${MODEL_SERVER}-pd --set-string router.modelServers.matchLabels.leaderworkerset\.sigs\.k8s\.io/worker-index=0"
     - when: {ACCELERATOR_TYPE: ["ascend/910b3"], MODEL_SERVER: [vllm]}
       skip_in: [ci]
-      run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
-    - when: {ACCELERATOR_TYPE: ["ascend/910b3"], MODEL_SERVER: [sglang]}
-      skip_in: [ci]
-      run: export ACCELERATOR_VALUES="${ACCELERATOR_VALUES} --set router.modelServers.type=sglang"
+      run: export ACCELERATOR_VALUES="--set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
 
   standalone:
     - run: |
