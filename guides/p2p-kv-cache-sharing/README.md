@@ -151,7 +151,8 @@ export ROUTER_VALUES="${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.val
 ```
 <!-- guide:deploy.router_values end -->
 
-The [router values](router/p2p-kv-cache-sharing.values.yaml) deploy the token-aware + P2P scheduling configuration: the precise prefix index, the `inflight-load-producer` and `token-load-scorer`, and the `p2p-source-producer` with `minCachedTokenDelta: 2048`. Two router replicas serve and share their in-flight load over port `9005`; restrict that port to the router pods with a NetworkPolicy (see [Peer-to-peer syncer](../../docs/operations/components/router-high-availability.md#peer-to-peer-syncer)). [When to use this path](#when-to-use-this-path) gives the affinity alternative. On Intel XPU, set the `token-producer` `modelName` to `MODEL` first (see the note in [Supported Accelerators and Model Servers](#supported-accelerators-and-model-servers)).
+The [router values](router/p2p-kv-cache-sharing.values.yaml) deploy the token-aware + P2P scheduling configuration: the precise prefix index, the `inflight-load-producer` and `token-load-scorer`, and the `p2p-source-producer` with `minCachedTokenDelta: 2048`.
+Two router replicas serve and share their in-flight load over port `9005`; restrict that port to the router pods with a NetworkPolicy (see [Peer-to-peer syncer](../../docs/operations/components/router-high-availability.md#peer-to-peer-syncer)). [When to use this path](#when-to-use-this-path) gives the affinity alternative. On Intel XPU, set the `token-producer` `modelName` to `MODEL` first (see the note in [Supported Accelerators and Model Servers](#supported-accelerators-and-model-servers)).
 
 **(Optional) Enable Prometheus monitoring on the `llm-d` router** by defining the `helm` values file (requires installing the monitoring stack mentioned in [Prerequisites](#prerequisites)):
 
