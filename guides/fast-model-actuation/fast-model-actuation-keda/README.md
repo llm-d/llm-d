@@ -256,7 +256,7 @@ kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/fast-model-actuation/${GUID
 ```
 <!-- llm-d-cicd:skip end -->
 
-### GKE Google Managed Prometheus
+#### GKE Google Managed Prometheus
 
 > [!NOTE]
 > **GKE (Google Managed Prometheus).** With `INFRA_PROVIDER=gke` the router values in
