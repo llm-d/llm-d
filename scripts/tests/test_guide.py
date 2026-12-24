@@ -627,3 +627,21 @@ def test_monitoring_cleanup_matches_deployment(name, monitoring):
     assert bool(MONITORING_COMPONENT_RE.search(deploy)) == (monitoring == "true")
     assert bool(MONITORING_COMPONENT_RE.search(cleanup)) == (monitoring == "true")
     assert "helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}" in cleanup
+
+
+@pytest.mark.parametrize("monitoring", [None, "false", "true"])
+def test_tiered_lmcache_monitoring_cleanup_matches_deployment(monitoring):
+    g = guide.Guide.load(GUIDES_DIR / "tiered-prefix-cache")
+    variables = {
+        "ACCELERATOR_TYPE": "xpu",
+        "MODEL_SERVER": "vllm",
+        "CONNECTOR": "lmcache-connector",
+    }
+    if monitoring is not None:
+        variables["MONITORING"] = monitoring
+    deploy = g.emit(["deploy.monitoring"], variables=variables)
+    cleanup = g.emit(["cleanup"], variables=variables)
+
+    path = "/modelserver/xpu/vllm/lmcache-connector/monitoring"
+    assert (path in deploy) == (monitoring == "true")
+    assert (path in cleanup) == (monitoring == "true")
