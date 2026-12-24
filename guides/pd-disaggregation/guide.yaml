@@ -88,7 +88,7 @@ support:
       engines: {vllm: community}
     hygon:
       label: Hygon HCU
-      notes: "BW1000 64 GiB · SGLang 1P (TP=4) + 1D (TP=4) · Mooncake over RoCE"
+      notes: "Hygon HCU · SGLang 1P (TP=4) + 1D (TP=4) · Mooncake over RoCE"
       model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
