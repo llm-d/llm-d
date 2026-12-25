@@ -86,6 +86,8 @@ spec:
                     - --kv-connector=nixlv2
                     - --zap-log-level=1
                     - --secure-proxy=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/pd-disaggregation
                     - --moriio-write-mode
                     - --moriio-tp-size=8
                     - --moriio-parallel-dispatch

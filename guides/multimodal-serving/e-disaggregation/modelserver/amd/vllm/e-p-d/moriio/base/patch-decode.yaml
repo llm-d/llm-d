@@ -21,6 +21,8 @@ spec:
                     - --ec-connector=ec-nixl
                     - --zap-log-level=1
                     - --secure-serving=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/e-disaggregation
                     # MoRI-IO WRITE mode. Prefill and decode are dispatched one after the other
                     # (no --moriio-parallel-dispatch): the sidecar's KV-wait timer starts at
                     # dispatch, so with parallel dispatch time queued at prefill counts against

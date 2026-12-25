@@ -384,6 +384,8 @@ spec:
                     - --port=8000
                     - --model-server-port=8200
                     - --kv-connector=nixlv2
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/wide-ep
                     # Must agree with read_mode=false in both --kv-transfer-config blocks.
                     # Serial dispatch waits for the prefill response before sending decode.
                     - --moriio-write-mode

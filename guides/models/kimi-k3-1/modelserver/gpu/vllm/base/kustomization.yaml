@@ -4,6 +4,8 @@ resources:
   - mooncake.yaml
   - prefill-lws.yaml
   - decode-lws.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
 
 namePrefix: kimi-k3-1-gpu-vllm-
 
