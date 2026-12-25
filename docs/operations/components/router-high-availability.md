@@ -41,10 +41,11 @@ A standby builds its own endpoint list, metrics and precise prefix index, and it
 
 ```yaml
 router:
+  epp:
+    haMode: priority-routing
   proxy:
     mode: service
     priorityRouting:
-      enabled: true
       primaryReplicas: 1
       standbyReplicas: 1
 ```
@@ -90,12 +91,13 @@ Both syncers are eventually consistent. Two replicas can place requests on the s
 
 ### Redis syncer
 
-`router.epp.crossReplica.enabled: true` selects `all-active` mode when no active-passive mode is configured, and `type` defaults to `redis` for backwards compatibility:
+`router.epp.crossReplica.enabled: true` needs an explicit `router.epp.haMode` other than `none`, and `type` defaults to `redis` for backwards compatibility:
 
 ```yaml
 router:
   epp:
     replicas: 2
+    haMode: all-active
     crossReplica:
       enabled: true
       type: redis
@@ -113,6 +115,7 @@ The `p2p-syncer` needs no external store. Enable `router.epp.crossReplica` with 
 router:
   epp:
     replicas: 2
+    haMode: all-active
     crossReplica:
       enabled: true
       type: p2p
@@ -120,7 +123,7 @@ router:
 
 The chart exposes TCP container port `p2p` (`router.epp.crossReplica.p2p.port`, default `9005`), injects `POD_IP`, sets `--allow-experimental-plugins=true`, defaults `syncInterval` to `20ms`, and appends `k8s-peer-discovery` and `p2p-syncer` to the `llm-d.ai/v1` EPP config.
 
-With no active-passive mode configured, `crossReplica.enabled: true` selects `all-active` mode. Combining an active-passive mode (`router.proxy.priorityRouting`, GKE `provider.gke.preferredBackends`, or `router.epp.haMode: leader-elected`) with `crossReplica.enabled: true` and `type: p2p` keeps standby prefix-cache state warm before failover. In `leader-elected` mode, the chart sets `includeNotReady: true` on `k8s-peer-discovery` automatically so the active leader streams state to `NotReady` standbys.
+`crossReplica.enabled: true` renders under every mode but `none`, so `router.epp.haMode` picks one. Combining an active-passive mode (`priority-routing`, `gke-preferred-backends` or `leader-elected`) with `crossReplica.enabled: true` and `type: p2p` keeps standby prefix-cache state warm before failover. In `leader-elected` mode, the chart sets `includeNotReady: true` on `k8s-peer-discovery` automatically so the active leader streams state to `NotReady` standbys.
 
 [`k8s-peer-discovery`](https://github.com/llm-d/llm-d-router/blob/main/docs/peer-discovery.md) lists Pods in the router's namespace matching the release selector labels, leaving out its own pod (by `POD_IP`). By default, a new replica joins its peers once it is Ready; a draining replica is unready, so its peers stop sending to it while it keeps sending its own values until it exits. Set `includeNotReady: true` in custom plugin configurations to include `Running`, non-terminating pods with a `PodIP` before readiness probes pass.
 
@@ -207,6 +210,7 @@ Run the proxies in their own Deployment (`router.proxy.mode: service`) so that p
 router:
   epp:
     replicas: 2
+    haMode: all-active
     podDisruptionBudget:
       enabled: true
       minAvailable: 1

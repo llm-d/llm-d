@@ -315,6 +315,7 @@ helm upgrade --install ${GUIDE_NAME} \
     -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
     -f ${ROUTER_VALUES} \
     ${EXTRA_HELM_ARGS} \
+    --set router.proxy=null \
     --set provider.name=${PROVIDER_NAME} \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```

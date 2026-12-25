@@ -105,6 +105,7 @@ helm install ${GUIDE_NAME} \
   -f ${ROUTER_BASE_VALUES} \
   ${MONITORING_VALUES} \
   -f ${ROUTER_VALUES} \
+  --set router.proxy=null \
   --set provider.name=${PROVIDER_NAME} \
   --set httpRoute.create=true \
   --set httpRoute.inferenceGatewayName=llm-d-inference-gateway \
@@ -138,8 +139,9 @@ helm install ${GUIDE_NAME} \
   -f ${ROUTER_BASE_VALUES} \
   ${MONITORING_VALUES} \
   -f ${ROUTER_VALUES} \
+  --set router.proxy=null \
   --set provider.name=${PROVIDER_NAME} \
-  --set provider.gke.preferredBackends.enabled=true \
+  --set router.epp.haMode=gke-preferred-backends \
   --set provider.gke.preferredBackends.preferredReplicas=1 \
   --set provider.gke.preferredBackends.defaultReplicas=1 \
   --set httpRoute.create=true \
