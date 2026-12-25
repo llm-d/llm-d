@@ -311,11 +311,13 @@ If you only see generic `GET` spans, check that:
 - **Backend**: Use Google Cloud Trace on GKE, Jaeger with Elasticsearch/Cassandra storage, or Grafana Tempo for long-term retention
 - **Service names**: Set `OTEL_SERVICE_NAME` per container (e.g., `vllm-decode`, `vllm-prefill`, `routing-proxy`) to distinguish roles and environments
 
-### Sampling by Fairness ID
+### Sampling by Session or Fairness ID
 
-A trace view of the requests of one router (EPP) fairness ID, a tenant or a session, shows only the sampled requests: with `samplerArg: "0.05"`, about 1 in 20 requests of each fairness ID. To trace every request, set `router.tracing.sampling.samplerArg="1.0"`. The model server's `parentbased_traceidratio` sampler follows the router's decision.
+A trace view of the requests of one session or one router (EPP) fairness ID shows only the sampled requests: with `samplerArg: "0.05"`, about 1 in 20 requests of each key. To trace every request, set `router.tracing.sampling.samplerArg="1.0"`. The model server's `parentbased_traceidratio` sampler follows the router's decision.
 
-To store fewer traces and still keep every request of a kept fairness ID, keep the router at `"1.0"` and add the `tail_sampling` processor to the collector config (the `otel-collector-config` ConfigMap, or `spec.config` of the `OpenTelemetryCollector` CR):
+The router attaches `gen_ai.conversation.id` on every EPP span of a request when the fairness identity is a session (`llm_d.epp.fairness.source` is `header`, `agent_identity`, or `derived_root`). It omits the attribute for `tenant_key` and `default`. Per-session views and sampling key on `gen_ai.conversation.id` so a tenant or `default-flow` is not treated as a conversation.
+
+To store fewer traces and still keep every request of a kept session or tenant, keep the router at `"1.0"` and add the `tail_sampling` processor to the collector config (the `otel-collector-config` ConfigMap, or `spec.config` of the `OpenTelemetryCollector` CR):
 
 ```yaml
 processors:
@@ -323,14 +325,21 @@ processors:
     decision_wait: 10s
     num_traces: 100000
     policies:
-      # About 1 in 10 fairness IDs, with all their requests.
+      # About 1 in 10 sessions, with all their requests.
       # OTTL has no modulo operator: x - (x / 10) * 10 is the remainder.
-      - name: one-in-ten-fairness-ids
+      - name: one-in-ten-sessions
         type: ottl_condition
         ottl_condition:
           error_mode: ignore
           span:
-            - 'attributes["llm_d.epp.fairness.source"] != nil and attributes["llm_d.epp.fairness.source"] != "default" and FNV(attributes["llm_d.epp.fairness.id"]) - (FNV(attributes["llm_d.epp.fairness.id"]) / 10) * 10 == 0'
+            - 'attributes["gen_ai.conversation.id"] != nil and FNV(attributes["gen_ai.conversation.id"]) - (FNV(attributes["gen_ai.conversation.id"]) / 10) * 10 == 0'
+      # About 1 in 10 tenant fairness IDs (no conversation id), with all their requests.
+      - name: one-in-ten-tenant-fairness-ids
+        type: ottl_condition
+        ottl_condition:
+          error_mode: ignore
+          span:
+            - 'attributes["llm_d.epp.fairness.source"] == "tenant_key" and FNV(attributes["llm_d.epp.fairness.id"]) - (FNV(attributes["llm_d.epp.fairness.id"]) / 10) * 10 == 0'
       # About 1 in 10 requests without a fairness ID, which share "default-flow".
       - name: one-in-ten-default-requests
         type: and
@@ -352,11 +361,11 @@ service:
       processors: [filter/drop-metrics-scraping, tail_sampling, batch]
 ```
 
-The first policy hashes `llm_d.epp.fairness.id`, so a fairness ID is kept or dropped with all its requests: whole sessions when the fairness ID is a session ID, and whole tenants when it is a tenant. Requests without a fairness ID have the source `default` and all share the fairness ID `default-flow`, so the second policy samples them per request. To keep 1 in N, replace both `10`s in the first policy's condition with N and set `sampling_percentage` to 100 / N.
+The first policy hashes `gen_ai.conversation.id`, so a session is kept or dropped with all its requests. The second hashes `llm_d.epp.fairness.id` for `tenant_key` traffic, which has no conversation id. Requests without a fairness ID have the source `default` and all share the fairness ID `default-flow`, so the third policy samples them per request. To keep 1 in N, replace both `10`s in each hash condition with N and set `sampling_percentage` to 100 / N.
 
-The collector decides `decision_wait` after the first span of a trace arrives. Every router span carries the fairness ID, so the decision does not wait for the response. Spans that arrive later, such as the router's `request` span and the model server's `llm_request` span of a long streaming response, follow the decision while the trace is among the last `num_traces` traces, so `num_traces` must hold the traces that arrive during the longest request.
+The collector decides `decision_wait` after the first span of a trace arrives. Every router span that carries a fairness ID or conversation id can decide without waiting for the response. Spans that arrive later, such as the router's `request` span and the model server's `llm_request` span of a long streaming response, follow the decision while the trace is among the last `num_traces` traces, so `num_traces` must hold the traces that arrive during the longest request.
 
-Tail sampling needs every span of a trace in one collector. The model server's spans do not carry the fairness ID, so with more than one collector replica, a first collector layer routes spans by trace ID with the `loadbalancing` exporter to the sampling collectors, here found through the DNS name `otel-sampler` (a headless Service):
+Tail sampling needs every span of a trace in one collector. The model server's spans do not carry the fairness ID or conversation id, so with more than one collector replica, a first collector layer routes spans by trace ID with the `loadbalancing` exporter to the sampling collectors, here found through the DNS name `otel-sampler` (a headless Service):
 
 ```yaml
 exporters:
