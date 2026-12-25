@@ -19,6 +19,8 @@ spec:
                     - --ec-connector=ec-nixl
                     - --zap-log-level=1
                     - --secure-serving=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/e-disaggregation
                   ports:
                     - containerPort: 8000
                       name: sidecar

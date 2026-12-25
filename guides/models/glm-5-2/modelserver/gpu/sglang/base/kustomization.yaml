@@ -6,17 +6,12 @@ resources:
   - disaggregatedset.yaml
   - serviceAccount.yaml
 
-# The schema teaches kustomize the DisaggregatedSet merge keys, so strategic
-# merge patches anywhere in a build composing this base match roles,
-# containers, volumes, and env entries by name instead of array index.
-openapi:
-  path: disaggregatedset-schema.json
-
 components:
   - ../../../../../../recipes/modelserver/components/images/gpu-sglang/release
   # Only the main sidecar image routes SGLang requests through the P/D
   # handler so far.
   - ../../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
+  - ../../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist
 
 # Pin SGLang v0.5.23-cu130 by digest: includes per-rank Rust listeners with
 # native chat-template rendering (sglang-processor), /flush_cache, busy-scheduler

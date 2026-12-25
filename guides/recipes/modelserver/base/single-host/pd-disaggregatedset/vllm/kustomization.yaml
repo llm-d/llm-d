@@ -5,6 +5,7 @@ resources:
 
 components:
   - ../../../../components/disaggregatedset-schema
+  - ../../../../components/sidecar-ssrf-allowlist
 
 patches:
   # Routing sidecar in front of the decode model server, speaking the vLLM NIXL protocol.
@@ -29,6 +30,13 @@ patches:
                           - --kv-connector=nixlv2
                           - --zap-log-level=1
                           - --secure-serving=false
+                          - --enable-ssrf-protection=true
+                          - --inference-pool=$(POD_NAMESPACE)/$(INFERENCE_POOL)
+                        env:
+                          - name: INFERENCE_POOL
+                            valueFrom:
+                              fieldRef:
+                                fieldPath: metadata.labels['llm-d.ai/guide']
                         ports:
                           - name: sidecar
                             containerPort: 8000

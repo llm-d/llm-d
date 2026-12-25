@@ -15,6 +15,7 @@ components:
   - ../../../../../recipes/modelserver/components/images/amd-vllm/release
   - ../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
   - ../../../../../recipes/modelserver/components/graceful-shutdown
+  - ../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist
 
 labels:
   - pairs:

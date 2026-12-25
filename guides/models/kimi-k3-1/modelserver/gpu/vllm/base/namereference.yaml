@@ -1,5 +1,11 @@
 # Kustomize nameReference configuration for LeaderWorkerSet volume references.
 nameReference:
+  - kind: ServiceAccount
+    version: v1
+    fieldSpecs:
+      - kind: LeaderWorkerSet
+        group: leaderworkerset.x-k8s.io
+        path: spec/leaderWorkerTemplate/workerTemplate/spec/serviceAccountName
   - kind: ConfigMap
     version: v1
     fieldSpecs:
