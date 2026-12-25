@@ -95,7 +95,7 @@ support:
       engines: {vllm: community}
     metax:
       label: MetaX GPU
-      notes: "2 replicas × TP=8 (16 GPUs)"
+      notes: "C500X, C600 · 2 replicas × TP=8 (16 GPUs)"
       model: deepseek-ai/DeepSeek-R1-Distill-Llama-70B
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -121,7 +121,7 @@ support:
       engines: {vllm: community, sglang: community}
     hygon:
       label: Hygon HCU
-      notes: "BW1000 64 GiB · SGLang colocated, loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 2 replicas × TP=4 (8 HCUs), `hygon.com/hcunum: 4` per pod · requires HAMi (`hami-scheduler`) · not covered by the default H100 calibration"
+      notes: "Hygon HCU · SGLang colocated, loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 2 replicas × TP=4 (8 HCUs), `hygon.com/hcunum: 4` per pod · requires HAMi (`hami-scheduler`) · not covered by the default H100 calibration"
       model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
