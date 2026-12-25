@@ -6,7 +6,7 @@ llm-d supports multiple accelerator vendors and we are expanding our coverage.
 
 Maintainers for each accelerator type are listed below. See our well-lit path guides for details of deploying on each hardware type.
 
-| Vendor | Models | Maintainers |
+| Vendor | Type | Maintainers |
 | --- | --- | --- |
 | AMD | GPU | Kenny Roche (<Kenny.Roche@amd.com>), Vincent Cave (<Vincent.Cave@amd.com>) |
 | Biren | GPU | FengSibo (@fengsibo, <fengsiboacer@gmail.com>), Mengxuan Li (@archlitchi, <mengxuan.li@dynamia.ai>) |
