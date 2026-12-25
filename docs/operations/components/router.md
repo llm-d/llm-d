@@ -17,7 +17,7 @@ When running multiple Endpoint Picker replicas (`router.epp.replicas > 1`), choo
 
 #### Horizontal Pod Autoscaling (HPA)
 
-EPP supports HorizontalPodAutoscaler (HPA v2) in **Active-Active mode** (`router.epp.autoscaling.enabled: true`). Autoscaling is incompatible with leader election and priority routing. Set target CPU utilization around **80%** to leave headroom for traffic bursts while new pods initialize:
+EPP supports HorizontalPodAutoscaler (HPA v2) with both `router.epp.haMode: all-active` and `router.epp.autoscaling.enabled: true`. Autoscaling is incompatible with leader election and priority routing. Set target CPU utilization around **80%** to leave headroom for traffic bursts while new pods initialize:
 
 ```yaml
 router:

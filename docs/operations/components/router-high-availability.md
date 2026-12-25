@@ -52,7 +52,7 @@ router:
 
 **GKE preferred backends** does the same in gateway mode on GKE; see [Preferred Backends](../../infrastructure/gateway/gke.md#option-b-high-availability-with-preferred-backends).
 
-**Leader election** is what the chart selects when `router.epp.replicas` is above 1 and no other mode or `crossReplica.enabled` is set. The replicas contend for a `coordination.k8s.io/Lease`, and only the holder passes readiness. A failover waits for the lease to expire (`--ha-lease-duration`, 15 s by default), for the standby to become Ready, and for the Service to pick it up, so use priority routing or GKE preferred backends where one is available.
+**Leader election** requires `router.epp.haMode: leader-elected` with `router.epp.replicas` above 1. The replicas contend for a `coordination.k8s.io/Lease`, and only the holder passes readiness. A failover waits for the lease to expire (`--ha-lease-duration`, 15 s by default), for the standby to become Ready, and for the Service to pick it up, so use priority routing or GKE preferred backends where one is available.
 
 ## Check What the Scheduling Profile Holds
 
