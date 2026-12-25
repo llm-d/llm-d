@@ -621,9 +621,7 @@ kubectl rollout status deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=30
 > [!NOTE]
 >
 > * [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml) uses `approx-prefix-cache-producer` so it works directly with this guide's default model servers (no ZMQ KV-event configuration required). For ZMQ-backed exact KV-block tracking, apply the same `flowControl` section on top of the [Precise Prefix Cache Routing](../precise-prefix-cache-routing/README.md) guide.
-> * This profile uses `utilization-detector` (`queueDepthThreshold: 8`, `kvCacheUtilThreshold: 0.85`) with high-capacity buffering defaults (`maxBytes: "10Gi"` globally — below the `16Gi` EPP memory limit in `base.values.yaml` — `defaultRequestTTL: "0s"`, and generous per-band limits) so Flow Control bounds GPU queues without cache-blind drops. For production deployments, see [Tune Flow Control Concurrency](../../docs/operations/traffic/flow-control-tuning.md) to evaluate `concurrency-detector` (`concurrencyMode: hybrid`) and set `defaultRequestTTL` below your client timeout.
-> * Both Flow Control ON reference runs used `kvCacheUtilThreshold: 0.85`. At that value, Flow Control holds requests once mean KV cache usage across the endpoints reaches 85%, even when the engine queues are empty. If this happens under normal load, set `kvCacheUtilThreshold: 1.0`, the [`utilization-detector` default](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/flowcontrol/saturationdetector/utilization/README.md).
-> * `prefix-cache-aware-admitter` reads the same detector, so `kvCacheUtilThreshold` also decides when it sheds cold `priority < 0` requests. With `shedThreshold: 0.85`, KV cache usage alone triggers shedding from about 72% mean usage at `0.85`, and from 85% at `1.0`.
+> * This profile uses `utilization-detector` (`queueDepthThreshold: 8`, `kvCacheUtilThreshold: 1.0`) with high-capacity buffering defaults (`maxBytes: "10Gi"` globally — below the `16Gi` EPP memory limit in `base.values.yaml` — `defaultRequestTTL: "0s"`, and generous per-band limits) so Flow Control bounds GPU queues without cache-blind drops. For production deployments, see [Tune Flow Control Concurrency](../../docs/operations/traffic/flow-control-tuning.md) to evaluate `concurrency-detector` (`concurrencyMode: hybrid`) and set `defaultRequestTTL` below your client timeout.
 
 #### 2. Verify Cascade Mitigation Under Overload
 
@@ -808,6 +806,7 @@ For fleet-wide outage protection, layer **`prefix-cache-aware-admitter`** (**Alp
 ##### Reference Results (8 × TP=2 H200, 4/8 Pod Outage)
 
 Results below are from an 8-replica `Qwen/Qwen3-32B` (TP=2 H200) cluster under sustained `20 QPS × 720 s` long-context traffic (`12k` shared prefix + `1.2k` question + `300` output tokens, `14,400` requests, `120 s` timeout, 4/8 pods force-deleted at `+150 s`, [llm-d-router#4042 verification](https://github.com/llm-d/llm-d-router/issues/4042#issuecomment-7562961730)).
+Both Flow Control ON runs used `kvCacheUtilThreshold: 0.85`, rather than `1.0` in the shipped profile above.
 All three reference runs used `precise-prefix-cache-producer` (ZMQ-backed KV-event tracking, rather than `approx-prefix-cache-producer` in the shipped profile above) with `speculativeIndexing` and `speculativeLifecycleRelease` enabled (`peakPrefillThroughput: 15981`, `maxTTFTPenaltyMs: 5000`, `affinityThreshold: 0.80`):
 
 | Configuration | Completed (`200 OK`) | Timeouts / `HTTP 429` | TTFT `p50 / p90` | Full-Run `load_override` | Outage / Late 2m Hit Rate | Peak GPU Queue |
