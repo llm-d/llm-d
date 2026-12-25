@@ -12,16 +12,17 @@ When deploying the Endpoint Picker (EPP) in either **Standalone** or **Gateway**
 
 When running multiple Endpoint Picker replicas (`router.epp.replicas > 1`), choose an HA mode based on whether you need failover capacity or horizontal routing throughput. [Router High Availability](router-high-availability.md) covers mode comparison, Helm configuration, cross-replica state sharing, rotation and drain, and fail-open.
 
-- **Active-Passive (Priority Routing, GKE Preferred Backends, or Leader Election)**: Standby replicas provide failover without adding steady-state routing throughput. Use Priority Routing (`router.proxy.priorityRouting.enabled: true` in standalone service mode) or GKE Preferred Backends in gateway mode rather than leader election where available.
+- **Active-Passive (Priority Routing, GKE Preferred Backends, or Leader Election)**: Standby replicas provide failover without adding steady-state routing throughput. Use Priority Routing (`router.epp.haMode: priority-routing` with `router.proxy.mode: service` in the standalone chart) or GKE Preferred Backends (`router.epp.haMode: gke-preferred-backends` in the gateway chart) rather than leader election where available.
 - **All-Active (`router.epp.haMode: all-active`)**: All replicas serve concurrently to scale routing throughput and support HPA. Stateless and model-server-metric plugins work as is; plugins with per-replica state (such as in-flight load and approximate prefix caching) need a cross-replica syncer. See [Check What the Scheduling Profile Holds](router-high-availability.md#check-what-the-scheduling-profile-holds).
 
 #### Horizontal Pod Autoscaling (HPA)
 
-EPP supports HorizontalPodAutoscaler (HPA v2) in **Active-Active mode** (`router.epp.autoscaling.enabled: true`). Autoscaling is incompatible with leader election and priority routing. Set target CPU utilization around **80%** to leave headroom for traffic bursts while new pods initialize:
+EPP supports HorizontalPodAutoscaler (HPA v2) with both `router.epp.haMode: all-active` and `router.epp.autoscaling.enabled: true`. Autoscaling is incompatible with leader election and priority routing. Set target CPU utilization around **80%** to leave headroom for traffic bursts while new pods initialize:
 
 ```yaml
 router:
   epp:
+    haMode: all-active
     autoscaling:
       enabled: true
       minReplicas: 1

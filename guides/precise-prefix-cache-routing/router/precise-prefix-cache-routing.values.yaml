@@ -22,11 +22,9 @@ router:
   epp:
     replicas: 1
     flags:
-      # The chart auto-adds `--ha-enable-leader-election` when replicas > 1,
-      # which makes only the leader's readiness probe pass — collapsing to
-      # active-passive. Embedding `=false` into the key forces the single-arg
-      # form (pflag won't parse `--key value` as a bool); pflag honors
-      # last-occurrence wins. No-op when replicas=1.
+      # Scaling to active-active needs `router.epp.haMode: all-active`, which
+      # already turns leader election off. This flag agrees with that mode, and
+      # the chart rejects it with `leader-elected`. No-op when replicas=1.
       ha-enable-leader-election: false
     env:
       - name: HF_TOKEN

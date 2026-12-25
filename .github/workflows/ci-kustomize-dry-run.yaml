@@ -111,6 +111,10 @@ jobs:
           CHART_VERSION=v0
           failed=0
           for chart in llm-d-router-standalone llm-d-router-gateway; do
+            # The gateway chart renders no proxy and rejects the router.proxy
+            # settings that base.values.yaml carries for the standalone chart.
+            proxy_args=()
+            [ "${chart}" = "llm-d-router-gateway" ] && proxy_args=(--set router.proxy=null)
             echo ""
             echo "========================================"
             echo "optimized-baseline: router (${chart})"
@@ -121,6 +125,7 @@ jobs:
               -f guides/recipes/router/base.values.yaml \
               -f guides/recipes/router/features/monitoring.values.yaml \
               -f guides/optimized-baseline/router/optimized-baseline.values.yaml \
+              "${proxy_args[@]}" \
               --version "${CHART_VERSION}" > /tmp/rendered.yaml; then
               echo "FAIL: helm template failed for ${chart}"
               failed=1
@@ -141,6 +146,10 @@ jobs:
           CHART_VERSION=v0
           failed=0
           for chart in llm-d-router-standalone llm-d-router-gateway; do
+            # The gateway chart renders no proxy and rejects the router.proxy
+            # settings that base.values.yaml carries for the standalone chart.
+            proxy_args=()
+            [ "${chart}" = "llm-d-router-gateway" ] && proxy_args=(--set router.proxy=null)
             echo ""
             echo "========================================"
             echo "pd-disaggregation: router (${chart})"
@@ -151,6 +160,7 @@ jobs:
               -f guides/recipes/router/base.values.yaml \
               -f guides/recipes/router/features/monitoring.values.yaml \
               -f guides/pd-disaggregation/router/pd-disaggregation.values.yaml \
+              "${proxy_args[@]}" \
               --version "${CHART_VERSION}" > /tmp/rendered.yaml; then
               echo "FAIL: helm template failed for ${chart}"
               failed=1

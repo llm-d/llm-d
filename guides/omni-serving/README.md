@@ -416,7 +416,7 @@ This section applies to `TASK=omni`. Path-based routing *across pools* is the on
 Exact-path matches take precedence over `PathPrefix` matches per the Gateway API specification, so the modality requests reach the vLLM-Omni pool regardless of the catch-all. To set it up:
 
 1. Deploy the shared `llm-d-inference-gateway` and the text pool with Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router). Its router chart creates the `PathPrefix: /` catch-all `HTTPRoute`.
-2. Install this guide's router with the Gateway chart (`${ROUTER_GATEWAY_CHART}`, `--set provider.name=<your gateway provider>`) instead of the standalone chart, leaving out `--set httpRoute.create=true` so it does not add a second catch-all, and deploy the model server as above.
+2. Install this guide's router with the Gateway chart (`${ROUTER_GATEWAY_CHART}`, `--set router.proxy=null --set provider.name=<your gateway provider>`) instead of the standalone chart, leaving out `--set httpRoute.create=true` so it does not add a second catch-all, and deploy the model server as above. The gateway chart renders no proxy, so `router.proxy=null` clears the proxy settings that `base.values.yaml` carries.
 3. Remove the path matches your model does not serve from [`httproutes.yaml`](httproutes.yaml), then apply it:
 
 ```bash

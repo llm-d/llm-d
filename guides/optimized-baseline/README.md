@@ -317,6 +317,7 @@ helm install ${GUIDE_NAME} \
   ${MONITORING_VALUES} \
   -f ${ROUTER_VALUES} \
   ${ACCELERATOR_VALUES:-} \
+  --set router.proxy=null \
   --set provider.name=${GW_PROVIDER_NAME} \
   --set httpRoute.create=true \
   --set httpRoute.inferenceGatewayName=llm-d-inference-gateway \
