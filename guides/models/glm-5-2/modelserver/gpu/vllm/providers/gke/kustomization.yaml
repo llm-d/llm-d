@@ -1,0 +1,225 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+
+# GKE-specific configuration (A3 Ultra H200, RoCE), following the wide-EP GKE
+# overlay (guides/wide-ep/modelserver/gpu/vllm/gke). GPUs and RDMA NICs are
+# allocated through DRA (GKE managed DRANET): each pod requests eight
+# gke-rdma-template claims, one GPU+NIC pair per rank, matched on PCIe root.
+# The disable-gke-nccl-tuner-patch component only targets Deployment and
+# LeaderWorkerSet, so the equivalent env vars are set in the patch below.
+components:
+  - ../../../../../../../recipes/modelserver/components/gke-rdma
+
+# The patches below match roles, containers, volumes, and env entries by
+# name via the DisaggregatedSet schema the base declares. The common pod
+# spec is written once under the prefill role (&gke-common) and merged into
+# the decode role (<<: *gke-common), which overrides only the affinity block.
+patches:
+  - patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: wide-ep-vllm-glm-5-2
+      spec:
+        roles:
+          - name: prefill
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec: &gke-common
+                    # Prefer the same block and subblock. Subblock affinity
+                    # cannot guarantee all pods in the replica are in the same
+                    # subblock, but is better than random spreading.
+                    affinity:
+                      podAffinity:
+                        preferredDuringSchedulingIgnoredDuringExecution:
+                          - weight: 2
+                            podAffinityTerm:
+                              labelSelector:
+                                matchLabels:
+                                  llm-d.ai/role: prefill
+                                  llm-d.ai/model: GLM-5.2-FP8
+                              matchLabelKeys:
+                                - component
+                              topologyKey: cloud.google.com/gce-topology-block
+                          - weight: 1
+                            podAffinityTerm:
+                              labelSelector:
+                                matchLabels:
+                                  llm-d.ai/role: prefill
+                                  llm-d.ai/model: GLM-5.2-FP8
+                              matchLabelKeys:
+                                - component
+                              topologyKey: cloud.google.com/gce-topology-subblock
+                    # DRA node pools taint GPU nodes; the nvidia.com/gpu extended
+                    # resource no longer grants the implicit toleration once GPUs
+                    # come from claims.
+                    tolerations:
+                      - key: nvidia.com/gpu
+                        operator: Exists
+                        effect: NoSchedule
+                    # One GPU+NIC DRA claim per rank, eight per pod.
+                    resourceClaims:
+                      - name: gke-rdma-claim-0
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-1
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-2
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-3
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-4
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-5
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-6
+                        resourceClaimTemplateName: gke-rdma-template
+                      - name: gke-rdma-claim-7
+                        resourceClaimTemplateName: gke-rdma-template
+                    containers:
+                      - name: vllm
+                        # Privileged is required on GKE for GPU-initiated RDMA. See
+                        # https://github.com/llm-d/llm-d/tree/main/docs/infrastructure/providers/gke#configuring-support-for-rdma-on-gke-workload-pods
+                        securityContext:
+                          privileged: true
+                        resources:
+                          # GPUs are allocated through the claims below.
+                          limits:
+                            nvidia.com/gpu: null
+                          requests:
+                            nvidia.com/gpu: null
+                          claims:
+                            - name: gke-rdma-claim-0
+                            - name: gke-rdma-claim-1
+                            - name: gke-rdma-claim-2
+                            - name: gke-rdma-claim-3
+                            - name: gke-rdma-claim-4
+                            - name: gke-rdma-claim-5
+                            - name: gke-rdma-claim-6
+                            - name: gke-rdma-claim-7
+                        env:
+                          # The NVSHMEM-based DeepEP backends of the base fail on
+                          # GKE COS nodes with the NVSHMEM the vLLM image ships
+                          # ("Unable to create ah.", see the GKE known issues).
+                          # DeepEP v2 runs over NCCL, as in the wide-EP GKE overlay.
+                          - name: ALL2ALL_BACKEND
+                            value: "deepep_v2"
+                          # The base's NVSHMEM IBGDA settings are for those
+                          # backends; the wide-EP GKE env does not set them.
+                          - name: NVSHMEM_REMOTE_TRANSPORT
+                            $patch: delete
+                          - name: NVSHMEM_IB_ENABLE_IBGDA
+                            $patch: delete
+                          # Disable GKE's built-in NCCL tuner plugin
+                          # (same env var as the disable-gke-nccl-tuner-patch
+                          # component sets for Deployment/LWS).
+                          - name: NCCL_TUNER_PLUGIN
+                            value: "none"
+                          # DeepEP v2 uses NCCL for inter-node expert communication. On GKE A3 Ultra
+                          # nodes, force NCCL to use Google's gIB GPUDirect RDMA network backend.
+                          - name: NCCL_NET
+                            value: "gIB"
+                          # Mount GKE's host-provided gIB/NVIDIA libraries and source set_nccl_env.sh so
+                          # NCCL can discover and initialize the A3 Ultra GPUDirect RDMA environment.
+                          - name: LD_LIBRARY_PATH
+                            value: "/usr/local/gib/lib64:/usr/local/nvidia/lib64"
+                          - name: BASH_ENV
+                            value: "/usr/local/gib/scripts/set_nccl_env.sh"
+                          # Map each GPU to the NIC on its PCIe bridge
+                          # (https://cloud.google.com/compute/docs/gpus/gpu-network-bandwidth#h200-gpus)
+                          # instead of NVSHMEM's distance-based NIC selection.
+                          - name: DEEP_EP_DEVICE_TO_HCA_MAPPING
+                            value: "0:mlx5_0:1,1:mlx5_1:1,2:mlx5_2:1,3:mlx5_3:1,4:mlx5_4:1,5:mlx5_5:1,6:mlx5_6:1,7:mlx5_7:1"
+                          # This is recommended on gke.
+                          # https://github.com/llm-d/llm-d/tree/main/docs/infrastructure/providers/gke#configuring-support-for-rdma-on-gke-workload-pods
+                          - name: NVSHMEM_DISABLE_GDRCOPY
+                            value: "true"
+                          # RDMA NICs sit on separate subnets: let UCX (NIXL KV
+                          # transfers) reach RoCE v2 GIDs across them.
+                          - name: UCX_IB_ROCE_REACHABILITY_MODE
+                            value: "all"
+                        volumeMounts:
+                          - name: gib
+                            mountPath: /usr/local/gib
+                    # The model and JIT caches live on the node's local SSD;
+                    # the paths match the other GKE overlays, so weights and
+                    # compiled kernels are shared on the same node.
+                    volumes:
+                      - name: gib
+                        hostPath:
+                          path: /home/kubernetes/bin/gib
+                          type: DirectoryOrCreate
+                      - name: hf-cache
+                        hostPath:
+                          path: /mnt/stateful_partition/kube-ephemeral-ssd/shared_disk/vllm-hf-cache/
+                          type: DirectoryOrCreate
+                      - name: jit-cache
+                        hostPath:
+                          path: /mnt/stateful_partition/kube-ephemeral-ssd/shared_disk/vllm-jit-cache/
+                          type: DirectoryOrCreate
+          - name: decode
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    <<: *gke-common
+                    affinity:
+                      podAffinity:
+                        preferredDuringSchedulingIgnoredDuringExecution:
+                          - weight: 2
+                            podAffinityTerm:
+                              labelSelector:
+                                matchLabels:
+                                  llm-d.ai/role: decode
+                                  llm-d.ai/model: GLM-5.2-FP8
+                              matchLabelKeys:
+                                - component
+                              topologyKey: cloud.google.com/gce-topology-block
+                          - weight: 1
+                            podAffinityTerm:
+                              labelSelector:
+                                matchLabels:
+                                  llm-d.ai/role: decode
+                                  llm-d.ai/model: GLM-5.2-FP8
+                              matchLabelKeys:
+                                - component
+                              topologyKey: cloud.google.com/gce-topology-subblock
+  # The NVMe KV tier (offloading-tiered, prefill only) and its evictor
+  # DaemonSet use the same local SSD. The evictor tolerates the GPU taint so it
+  # runs on the GPU nodes that hold the tier.
+  - patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: wide-ep-vllm-glm-5-2
+      spec:
+        roles:
+          - name: prefill
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    volumes:
+                      - name: nvme-cache
+                        hostPath:
+                          path: /mnt/stateful_partition/kube-ephemeral-ssd/shared_disk/vllm-kv-cache/
+                          type: DirectoryOrCreate
+  - patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: wide-ep-kv-cache-evictor
+      spec:
+        template:
+          spec:
+            tolerations:
+              - key: nvidia.com/gpu
+                operator: Exists
+                effect: NoSchedule
+            volumes:
+              - name: nvme-cache
+                hostPath:
+                  path: /mnt/stateful_partition/kube-ephemeral-ssd/shared_disk/vllm-kv-cache/
+                  type: DirectoryOrCreate
