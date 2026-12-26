@@ -21,6 +21,8 @@ schedulingProfiles:
 - ....
 dataLayer:
   ...
+metrics:
+  ...
 ```
 
 > [!IMPORTANT]
@@ -33,6 +35,7 @@ dataLayer:
 - **Flow Control**: Manages pool defense and multi-tenancy by queuing requests at the gateway to enforce priority and fairness, while evaluating pool saturation to prevent overload (configured via the `flowControl` field, including its nested `saturationDetector`).
 - **Scheduling**: Defines the profiles and plugins used to select the optimal model server candidate for each request (via Filter -> Score -> Pick lifecycle).
 - **Data Layer**: Configures the backend sources and metrics collection used for smart scheduling decisions and observability.
+- **Metrics**: Configures the bucket edges of the EPP's own streaming latency histograms.
 
 ## Configuration Mental Model: Plugins and Wiring
 
@@ -165,6 +168,8 @@ To ensure backward compatibility, a feature gate should usually be removed over 
 This section covers components that process requests and responses before they reach the scheduling phase, or after a backend has been selected.
 
 > For full architectural details and a list of available parsers, admitters, and data producers, see the [Request Handling reference](request-handling.md).
+
+The `requestHandler` section configures the parsers and the data producers that run before screeners, described below. Its other fields control what the EPP changes on a request: priority propagation, fairness-ID composition, stream usage reporting, input-control header forwarding, router-owned body field sanitization and trusted-caller authentication, and the allowed HTTP paths and gRPC methods. See [RequestHandlerConfig](../../api-reference/endpointpickerconfig.md#requesthandlerconfig) for each field and its default.
 
 #### Parsers
 
@@ -481,13 +486,36 @@ dataLayer:
 
 #### Fields
 
+- `injectDefaults`: Whether the EPP injects the default metrics source and extractor. Defaults to `true`; see the note below.
 - `sources`: A list of data sources to be polled or monitored.
   - `pluginRef`: References a plugin instance defined in the global `plugins` section that implements the `DataSource` interface.
   - `extractors`: A list of extractors associated with this data source.
     - `pluginRef`: References a plugin instance defined in the global `plugins` section that implements the `Extractor` interface.
+- `discovery`: The discovery plugins. If omitted, the EPP uses Kubernetes-based endpoint discovery and disables peer discovery.
+  - `endpoints.pluginRef`: References a plugin that implements `EndpointDiscovery`. When set, the EPP bypasses the Kubernetes reconcilers and relies on the plugin to enumerate endpoints, so the EPP can run without a Kubernetes cluster.
+  - `peers.pluginRef`: References a plugin that implements `PeerDiscovery`, used to discover peer EPP replicas.
+- `crossReplica`: Publishes local per-endpoint state to other EPP replicas and reads theirs back. If omitted, no cross-replica syncer is used and plugins that read cross-replica state fall back to local data. Independent of `flowControl.crossReplica`.
+  - `syncerPluginRef`: References the plugin instance used as the cross-replica syncer.
+  - `syncInterval`: How often each replica publishes its local per-endpoint state, independent of the data layer polling interval. A default is used if omitted.
+  - `publishTimeout`: Bound on one endpoint publish, or on one batch chunk per contributor when the syncer supports batching. A default is used if omitted.
 
 > [!NOTE]
 > The `metrics-data-source` and `core-metrics-extractor` are injected **by default**, so standard metrics collection works without configuring `dataLayer` at all. Injection is additive: even when you supply your own `dataLayer`, the default metrics source is appended unless you set `injectDefaults: false` or `dataLayer.sources` already contains a `metrics-data-source` source.
+
+### `metrics`
+
+The `metrics` section configures the EPP's own metric collectors. They are built once at startup, so they are configured here rather than on a plugin. It sets the bucket edges, in seconds, of the two streaming latency histograms:
+
+```yaml
+metrics:
+  requestTPOTBuckets: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1]
+  requestITLBuckets: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1]
+```
+
+- `requestTPOTBuckets`: Bucket edges of `llm_d_epp_request_streaming_tpot_seconds`.
+- `requestITLBuckets`: Bucket edges of `llm_d_epp_request_streaming_itl_seconds`.
+
+A list that is omitted keeps the built-in edges. A list that is set must hold 1 to 64 edges that are finite, positive and strictly increasing; otherwise the EPP fails to load the configuration. Each edge adds one time series per label combination.
 
 ## High Availability
 
