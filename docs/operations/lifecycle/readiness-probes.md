@@ -119,6 +119,36 @@ $ curl http://localhost:8000/v1/models
 - Returns `503` or connection refused during model loading
 - Returns `200 OK` with model metadata once ready
 - Ideal for `startupProbe` and `readinessProbe`
+- Answered by the API server process, so it keeps returning `200 OK` if the engine process hangs after startup
+
+### `/health_generate` Endpoint (vLLM v0.35.0 or Later)
+
+The `/health_generate` endpoint needs an answer from the engine process. An idle engine runs a dummy forward pass, and a busy engine replies between steps without extra GPU work. Use it as the `readinessProbe` to stop routing traffic to a pod whose engine hangs:
+
+```yaml
+readinessProbe:
+  httpGet:
+    path: /health_generate?timeout_s=20
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 30          # Must be longer than timeout_s
+  failureThreshold: 3
+```
+
+Responses from a single vLLM v0.35.0 server, with a 5s client timeout and `timeout_s=3`:
+
+| Server state | `/health` | `/v1/models` | `/health_generate` |
+| ------------ | --------- | ------------ | ------------------ |
+| Healthy, idle or busy | 200 | 200 | 200 |
+| More requests than it can serve | 200 | 200 | 200 |
+| Engine process frozen | 200 | 200 | 503 |
+| All server processes frozen | Timeout | Timeout | Timeout |
+
+**Limitations:**
+
+- Returns `404` on vLLM versions earlier than v0.35.0, so the pod never becomes `Ready`
+- Returns `503` while the engine sleeps, so do not use it for `livenessProbe`
+- Reports a busy engine as ready even if its scheduler makes no progress on waiting requests
 
 ### Probe Lifecycle
 
