@@ -1,0 +1,19 @@
+# Google Managed Prometheus (GMP) managed-collection scrape config for the
+# routing sidecar on decode pods. GMP does not read the prometheus-operator
+# PodMonitors of this component, so on GKE apply this file directly. It only
+# covers the sidecar: GKE automatic application monitoring scrapes the model
+# servers. Pods that do not declare an sc-metrics port produce no target.
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: llm-d-disagg-sidecar
+  labels:
+    app: llm-d-disagg-sidecar
+spec:
+  selector:
+    matchLabels:
+      llm-d.ai/role: decode
+  endpoints:
+    - port: sc-metrics
+      path: /metrics
+      interval: 30s

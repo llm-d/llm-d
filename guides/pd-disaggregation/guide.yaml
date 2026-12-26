@@ -298,8 +298,14 @@ deploy:
             -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
 
   monitoring:
-    - when: {MONITORING: ["true"]}
-      run: kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd
+    standard:
+      - when: {MONITORING: ["true"]}
+        run: kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd
+    # The routing sidecar's metrics; GKE scrapes the model servers itself.
+    gke:
+      - when: {MONITORING: ["true"], INFRA_PROVIDER: [gke, gke/a4x, gke/a4xmax]}
+        skip_in: [ci]
+        run: kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml
 
 verify:
   endpoint:
@@ -360,5 +366,8 @@ cleanup:
   rest:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
     - run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd --ignore-not-found=true
+    - when: {MONITORING: ["true"], INFRA_PROVIDER: [gke, gke/a4x, gke/a4xmax]}
+      skip_in: [ci]
+      run: kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml --ignore-not-found=true
     - skip_in: [ci]
       run: kubectl delete namespace ${NAMESPACE}
