@@ -182,7 +182,7 @@ Re-run the installer against an existing OpenCost deployment to validate the llm
 
 The script checks:
 
-1. kube-state-metrics exposes `llm-d.ai/model` in `kube_pod_labels`
+1. Prometheus has a `kube_pod_labels` series with `llm-d.ai/model`
 2. Shared infrastructure pods carry `llm-d.ai/inference-shared=true`
 3. `vllm:prompt_tokens_total` metrics are present in Prometheus
 4. The `model_name` label in vLLM metrics matches `llm-d.ai/model` pod labels
@@ -219,9 +219,11 @@ OpenCost uses two different labels to track inference costs:
 
 **Important:** Model-serving pods should have the `model` label, NOT the `inference-shared` label. The `inference-shared` label is only for shared infrastructure components.
 
-### kube-state-metrics label allowlist
+### Pod label metrics
 
-The `install-prometheus-grafana.sh` script (when used to install Prometheus for llm-d) automatically configures kube-state-metrics to expose `llm-d.ai/*` pod labels in `kube_pod_labels`. This is required for OpenCost to join allocation costs by model. If you manage Prometheus separately, add the following to your kube-prometheus-stack Helm values:
+The OpenCost installer deploys a label allowlist that includes `llm-d.ai/model`. Prometheus must scrape a `kube_pod_labels` series with this label for the installer check to pass. Either OpenCost or kube-state-metrics can supply the series.
+
+To expose these labels from kube-state-metrics, add the allowlist to your kube-prometheus-stack Helm values:
 
 ```yaml
 kube-state-metrics:
