@@ -1,0 +1,111 @@
+apiVersion: leaderworkerset.x-k8s.io/v1
+kind: LeaderWorkerSet
+metadata:
+  name: iro-qwen
+spec:
+  replicas: 1
+  startupPolicy: LeaderCreated
+  leaderWorkerTemplate:
+    size: 4
+    restartPolicy: None
+    workerTemplate:
+      metadata:
+        annotations:
+          llm-d.ai/active-ports: ""
+        labels:
+          llm-d.ai/guide: inference-resiliency
+          llm-d.ai/model: Qwen3-30B-A3B
+          llm-d.ai/accelerator-variant: gpu
+          llm-d.ai/accelerator-vendor: nvidia
+      spec:
+        automountServiceAccountToken: false
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        volumes:
+          - name: auth
+            secret:
+              secretName: iro-auth
+          - name: launcher
+            configMap:
+              name: iro-launcher
+          - name: cache
+            emptyDir: {}
+          - name: shm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 16Gi
+        containers:
+          - name: vllm
+            image: REPLACE_MODEL_SERVER_IMAGE
+            command: ["/bin/bash", "-ec"]
+            args:
+              - |
+                if [[ -n "${RDMA_INTERFACE:-}" ]]; then
+                  devices=(/sys/class/net/"$RDMA_INTERFACE"/device/infiniband/*)
+                  if [[ ${#devices[@]} != 1 || ! -d "${devices[0]}" ]]; then
+                    echo "Expected one RDMA device on $RDMA_INTERFACE" >&2
+                    exit 1
+                  fi
+                  hca=${devices[0]##*/}
+                  export UCX_NET_DEVICES="$hca:1,cuda0-$hca:1"
+                fi
+                exec python3 /config/launcher.py
+            ports:
+              - name: http
+                containerPort: 8000
+            env:
+              - name: DP_SIZE
+                value: "4"
+              - name: RANKS_PER_POD
+                value: "1"
+              - name: MODEL
+                value: Qwen/Qwen3-30B-A3B
+              - name: POD_UID
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.uid
+              - name: VLLM_KEEP_ALIVE_ON_ENGINE_DEATH
+                value: "1"
+              - name: VLLM_HOST_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              - name: VLLM_ENGINE_READY_TIMEOUT_S
+                value: "1800"
+              - name: GLOO_SOCKET_IFNAME
+                value: eth0
+              - name: NCCL_SOCKET_IFNAME
+                value: eth0
+              - name: OMP_NUM_THREADS
+                value: "1"
+              - name: OPENBLAS_NUM_THREADS
+                value: "1"
+              - name: HOME
+                value: /cache
+              - name: HF_HOME
+                value: /cache/huggingface
+            volumeMounts:
+              - name: auth
+                mountPath: /auth
+                readOnly: true
+              - name: launcher
+                mountPath: /config
+                readOnly: true
+              - name: cache
+                mountPath: /cache
+              - name: shm
+                mountPath: /dev/shm
+            resources:
+              requests:
+                cpu: "2"
+                memory: 48Gi
+                ephemeral-storage: 100Gi
+              limits:
+                nvidia.com/gpu: "1"
+            readinessProbe:
+              tcpSocket:
+                port: 8000
+              periodSeconds: 3
+              failureThreshold: 2
