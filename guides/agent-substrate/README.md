@@ -75,7 +75,7 @@ Agent Substrate resumes an actor when a request arrives for it, but suspends one
    - Callers send `X-Hermes-Session-Id: agent-NNNN-g<gen>` and `x-llm-d-inference-objective: <tier>` to each Hermes Agent sandbox over `atenet-router`.
    - Inside each sandbox, Hermes uses `X-Hermes-Session-Id` to load its SQLite conversation history (`/data/.hermes`), while [`sitecustomize.py`](./hermes/actor/sitecustomize.py) propagates both `X-Hermes-Session-Id` and `x-llm-d-inference-objective` directly onto the outbound `/v1/chat/completions` request to the `llm-d` Router (and short-circuits `agent-warmup` turns in-process during golden-snapshot creation so zero TCP sockets are frozen into the gVisor checkpoint).
 2. **Router Session Awareness (`agent-identity` + `session-affinity-scorer`)**:
-   - `agent-identity` (`additionalSessionHeaders: ["x-hermes-session-id"]`) runs before Flow Control admission and publishes `X-Hermes-Session-Id` as the `"agent-identity"` request attribute, which the EPP Director automatically uses as the request's flow-control `FairnessID`.
+   - `agent-identity` (`additionalSessionHeaders: ["x-hermes-session-id", "x-session-id"]`) runs before Flow Control admission and publishes `X-Hermes-Session-Id` or `X-Session-Id` as the `"agent-identity"` request attribute, which the EPP Director automatically uses as the request's flow-control `FairnessID`.
    - `session-affinity-scorer` (`strategy: session_id`, `evictionTtlSeconds: 900`) records a 15-minute `session_id -> replica` binding. When a paused Hermes sandbox resumes minutes later—after its HBM KV blocks have been evicted into that replica's **Host CPU DRAM**—`session-affinity-scorer` steers the session back to the exact replica holding its offloaded KV blocks instead of cold-prefilling elsewhere.
 3. **Prefix-Cache + Real-Time Token-Load Scoring (`prefix-cache-scorer` + `token-load-scorer`)**:
    - On Turn 1 (unbound session), `session-affinity-scorer` is neutral (`0` on all pods). `prefix-cache-scorer` (`weight: 3`) prefers pods with the shared Hermes system prompt (`AGENTS.md`, ~700 tokens) cached, while `token-load-scorer` (`weight: 2`, fed by `inflight-load-producer`) tracks *real-time in-flight uncached prompt tokens* so a 1,000-agent wake storm spreads evenly across replicas immediately without waiting for Prometheus scrape intervals.
@@ -85,7 +85,7 @@ Agent Substrate resumes an actor when a request arrives for it, but suspends one
      - `premium-traffic` (`priority: 100`): interactive, user-facing Hermes agents (`maxRequests: "1k"`).
      - `standard-traffic` (`priority: 0`): standard multi-turn Hermes agents (`maxRequests: "500"`).
      - `best-effort-traffic` (`priority: -10`): background batch swarms (`maxRequests: "200"`, queued behind `100` and `0` and shed first when saturated).
-   - Within every band, `round-robin-fairness-policy` interleaves per-session queues keyed by `X-Hermes-Session-Id`, preventing a single chatty agent loop from monopolizing its tier.
+   - Within every band, `round-robin-fairness-policy` interleaves per-session queues keyed by the resolved `FairnessID` (`X-Hermes-Session-Id` or `X-Session-Id`), preventing a single chatty agent loop from monopolizing its tier.
 
 ---
 
@@ -207,7 +207,7 @@ kubectl get secret hermes-api-key --namespace "${NAMESPACE}" >/dev/null 2>&1 \
 
 ### 1. Deploy the `llm-d` Router
 
-[`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) layers `agent-identity` (`x-hermes-session-id`), `session-affinity-scorer`, `approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl` onto [`recipes/router/base.values.yaml`](../recipes/router/base.values.yaml).
+[`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) layers `agent-identity` (`x-hermes-session-id`, `x-session-id`), `session-affinity-scorer`, `approx-prefix-cache-producer`, `inflight-load-producer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl` onto [`recipes/router/base.values.yaml`](../recipes/router/base.values.yaml).
 
 Deploy the router in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in front of the router: agents in the same cluster reach it through a `ClusterIP` Service, and no Gateway API infrastructure is needed. To put a Kubernetes Gateway in front instead (a managed L7 front door such as the [GKE Inference Gateway](../../docs/infrastructure/gateway/gke.md), a Gateway shared with other routes, or callers outside the cluster), see Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
 
@@ -620,7 +620,7 @@ done
 
 | Workload Pattern | Recommended Profile | Why It Helps |
 | --- | --- | --- |
-| **Stateful sandboxes with pause/resume + Host-DRAM KV offload (Default)** | [`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) (`prefix-cache-scorer` + `session-affinity-scorer` + `token-load-scorer`) | `session-affinity-scorer` (`X-Hermes-Session-Id`) remembers which pod holds a paused agent's Host-DRAM offloaded KV blocks even after approximate HBM LRU state ages out, while `token-load-scorer` prevents 1,000-agent wake storms from overloading one replica. |
+| **Stateful sandboxes with pause/resume + Host-DRAM KV offload (Default)** | [`router/agent-substrate.values.yaml`](./router/agent-substrate.values.yaml) (`prefix-cache-scorer` + `session-affinity-scorer` + `token-load-scorer`) | `session-affinity-scorer` (`X-Hermes-Session-Id` or `X-Session-Id`) remembers which pod holds a paused agent's Host-DRAM offloaded KV blocks even after approximate HBM LRU state ages out, while `token-load-scorer` prevents 1,000-agent wake storms from overloading one replica. |
 | **High KV-eviction churn with vLLM ZMQ KV events** | Layer [`precise-prefix-cache-producer`](../precise-prefix-cache-routing/README.md) with `session-affinity-scorer` + `token-load-scorer` | Subscribes to vLLM ZMQ KV events (`:5556` / `:5559`) and tokenizes on the model servers (`token-producer`), giving `prefix-cache-scorer` and `inflight-load-producer` exact resident-block visibility when using a KV-events-enabled vLLM overlay. |
 | **Stateless clients without a session ID header** | [Optimized Baseline](../optimized-baseline/README.md) (`prefix-cache-affinity-filter` + `token-load-scorer`) | Uses calibrated `peakPrefillThroughput` gating ("sticky until saturated"). Do **not** combine `prefix-cache-affinity-filter` with weighted `prefix-cache-scorer` or `session-affinity-scorer`, as weighted affinity scorers override the filter's load-break fallback. |
 | **Deep variable-length agent loops competing in one batch tier** | Layer [`program-aware-fairness` (`turn-priority`)](../turn-priority-fairness/README.md) on `priority: -10` | Replaces `round-robin-fairness-policy` in the batch band so deeper multi-turn conversations finish and release KV blocks before newly started sessions enter the pool. |
