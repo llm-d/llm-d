@@ -155,7 +155,7 @@ def test_happy_path_deploys_the_guide_from_guide_yaml(tmp_path: Path) -> None:
     assert router.endswith(f"-n {NS} --version {_env_sh_default('ROUTER_CHART_VERSION')}")
     async_ = _helm(tmp_path, "llm-d-async")
     async_version = yaml.safe_load((GUIDE / "guide.yaml").read_text())["env"]["static"]["ASYNC_VERSION"]["default"]
-    assert f"-f {GUIDE}/values/redis/quota-only.yaml" in async_ and async_.endswith(f"-n {NS} --version {async_version}")
+    assert f"-f {GUIDE}/values/redis/response-feedback.yaml" in async_ and async_.endswith(f"-n {NS} --version {async_version}")
     sequence = [
         f"kubectl apply -n {NS} -k {GUIDE}/manifests/objectives",
         router,
