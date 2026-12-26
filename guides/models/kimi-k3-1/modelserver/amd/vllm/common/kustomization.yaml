@@ -1,0 +1,45 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# 1P1D: one prefill and one decode engine on one 8-GPU node each, both with decode context
+# parallelism DCP=8 (TP=8, DCP=8: the MLA latent KV is stored once per node instead of once
+# per GPU), MoRI-IO in WRITE mode, CPU KV offloading off.
+# ../components/offloading-cpu turns it on (../base and ../amd-ci do).
+resources:
+  - ../../../../../../recipes/modelserver/base/single-host/pd-disaggregatedset/vllm
+
+nameSuffix: -kimi-k3-1
+
+components:
+  - ../../../../../../recipes/modelserver/components/images/amd-vllm/nightly
+  - ../../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
+  - ../../../../../../recipes/modelserver/components/graceful-shutdown
+
+# The image overrides the recipe's ROCm nightly. DCP=8 prefill and decode for Kimi-K3.1-Pro need the AMD
+# DSA/KDA/DCP kernels and the MoRI-IO DCP handover, which the vLLM ROCm nightlies do not carry yet:
+# tag kimi-k31-278c367 of docker.io/vllm/vllm-openai-rocm, an AMD pre-release build of vLLM for
+# Kimi-K3.1 (vLLM commit 278c367a1d20, forked from vLLM main of 2026-10-29), ROCm 10.0 userspace,
+# pinned by its index digest (the tag can move). Replace it with a nightly or release that has these
+# kernels once one exists.
+# The routing sidecar is pinned to the main build that has the --moriio-* flags.
+images:
+  - name: docker.io/vllm/vllm-openai-rocm
+    digest: sha256:b600bb42f82e3ce0102eb10a8deb80d83b7f4f300da19e65271b828e1925b6d2
+  - name: ghcr.io/llm-d/llm-d-router-disagg-sidecar
+    digest: sha256:605d7e01a62ddb7a0c0d529692f0814a424470fafedf47d42b474c903ed9e210
+
+labels:
+  - pairs:
+      llm-d.ai/model: Kimi-K3.1-Pro
+      llm-d.ai/guide: kimi-k3-1
+      llm-d.ai/accelerator-variant: gpu
+      llm-d.ai/accelerator-vendor: amd
+      llm-d.ai/engine-type: vllm
+    fields:
+      - path: spec/roles/spec/leaderWorkerTemplate/workerTemplate/metadata/labels
+        kind: DisaggregatedSet
+        create: true
+
+patches:
+  - path: patch-prefill.yaml
+  - path: patch-decode.yaml
+  - path: patch-sidecar.yaml

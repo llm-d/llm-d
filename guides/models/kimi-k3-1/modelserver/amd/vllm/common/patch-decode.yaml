@@ -1,0 +1,217 @@
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: pd-disagg
+spec:
+  roles:
+    - name: decode
+      spec:
+        # One decode engine per prefill engine. With DCP=8 the KV of a session is stored
+        # once per node instead of once per GPU, so one decode engine holds 30.9M tokens
+        # (about 30 sessions of 1M tokens) and decode KV is no longer what runs out first:
+        # prefill compute is. Raise `replicas` to add decode engines.
+        replicas: 1
+        # A decode pod takes a whole 8-GPU node: replace it in place instead of
+        # surging, which would need a spare node.
+        rolloutStrategy:
+          rollingUpdateConfiguration:
+            maxSurge: 0
+            maxUnavailable: 1
+        leaderWorkerTemplate:
+          workerTemplate:
+            spec:
+              containers:
+                - name: modelserver
+                  command: ["/bin/bash", "-c"]
+                  args:
+                    - |-
+                      # HBM for KV: a share of the GPU (GPU_MEMORY_UTILIZATION), or an explicit
+                      # byte count per GPU when KV_CACHE_MEMORY_BYTES is set (see the env below).
+                      if [ -n "${KV_CACHE_MEMORY_BYTES:-}" ]; then
+                        KV_ARGS="--kv-cache-memory-bytes ${KV_CACHE_MEMORY_BYTES}"
+                      else
+                        KV_ARGS="--gpu-memory-utilization ${GPU_MEMORY_UTILIZATION}"
+                      fi
+
+                      exec vllm serve moonshotai/Kimi-K3.1-Pro \
+                        --revision 80aff651e9b2d2f5b9f70f92a0a7a77054418e16 \
+                        --served-model-name moonshotai/Kimi-K3.1-Pro \
+                        --port 8200 \
+                        --disable-access-log-for-endpoints=/health,/metrics,/v1/models \
+                        --trust-remote-code \
+                        --language-model-only \
+                        --tensor-parallel-size 8 \
+                        --decode-context-parallel-size 8 \
+                        --dcp-comm-backend a2a \
+                        --attention-config.indexer_kv_dtype=mxfp4 \
+                        --kv-cache-dtype fp8 \
+                        --mamba-ssm-cache-dtype float32 \
+                        --additional-config '{"kda_prefill_backend":"fused"}' \
+                        --max-model-len ${MAX_MODEL_LEN} \
+                        --max-num-batched-tokens 16384 \
+                        --max-num-seqs ${MAX_NUM_SEQS} \
+                        ${KV_ARGS} \
+                        --enable-prefix-caching \
+                        --kv-transfer-config '{"kv_connector":"MoRIIOConnector","kv_role":"kv_consumer","kv_connector_extra_config":{"http_port":"8200","handshake_port":"6301","notify_port":"61005"}}' \
+                        --reasoning-parser kimi_k3 \
+                        --tool-call-parser kimi_k3 \
+                        --enable-auto-tool-choice \
+                        --shutdown-timeout=45
+                  env:
+                    # Optional: the checkpoint is public; a token only lifts Hub rate limits.
+                    - name: HF_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: llm-d-hf-token
+                          key: HF_TOKEN
+                          optional: true
+                    - name: MAX_MODEL_LEN
+                      value: "1048576"
+                    # Caps the decode batch (and so the CUDA graph capture sizes).
+                    - name: MAX_NUM_SEQS
+                      value: "128"
+                    # See the prefill role (including the driver requirement and KV_CACHE_MEMORY_BYTES).
+                    # Decode needs no working memory above its idle footprint (its VRAM does not move
+                    # under load), so it can take almost all of the GPU: 0.97 is the build's ceiling
+                    # (budget = free memory - 8 GiB headroom) and gives about 70 GiB of KV per GPU
+                    # (30.9M tokens at DCP=8). On an older driver use 38000000000.
+                    - name: GPU_MEMORY_UTILIZATION
+                      value: "0.97"
+                    # - name: KV_CACHE_MEMORY_BYTES
+                    #   value: "38000000000"
+                    # MoRI-IO needs the KDA conv state in the dim-first layout. VLLM_KV_CACHE_LAYOUT is
+                    # not set: Kimi-K3.1 packs the MLA and indexer pages of a block into one tensor
+                    # and picks its own layout.
+                    - name: VLLM_SSM_CONV_STATE_LAYOUT
+                      value: "DS"
+                    - name: VLLM_ROCM_USE_AITER
+                      value: "1"
+                    - name: VLLM_ROCM_USE_AITER_MOE_SITUV2
+                      value: "1"
+                    # Kimi-K3.1 has no torch.compile submodule. With the DCP=8 kernels of this build
+                    # the whole decode step is captured as one CUDA graph: breakable graphs must be off.
+                    - name: VLLM_USE_BREAKABLE_CUDAGRAPH
+                      value: "0"
+                    # DCP=8 settings of the AMD Kimi-K3.1 build (AITER all-gather / reduce-scatter,
+                    # row-sharded DSA indexer prefill, multi-stream DSA, sequence-parallel prefill).
+                    - name: VLLM_ROCM_AITER_MLA_DCP_VERIFY
+                      value: "asm"
+                    - name: VLLM_ROCM_DCP_AITER_ALLGATHER
+                      value: "1"
+                    - name: VLLM_ROCM_DCP_VUP_RS
+                      value: "1"
+                    - name: VLLM_ROCM_DSA_DCP_GLOBAL_KEY_PREFILL
+                      value: "1"
+                    - name: VLLM_ROCM_DSA_DCP_ROWSHARD_PREFILL
+                      value: "1"
+                    - name: VLLM_ROCM_DSA_MULTISTREAM
+                      value: "1"
+                    - name: VLLM_USE_DIRECT_DCP_A2A
+                      value: "0"
+                    - name: VLLM_USE_DIRECT_DCP_Q_GATHER
+                      value: "0"
+                    - name: VLLM_USE_DIRECT_DCP_KV_GATHER
+                      value: "0"
+                    - name: VLLM_K3_SP_PREFILL
+                      value: "1"
+                    # The build keeps this much HBM free of the torch allocator for what the driver
+                    # and the kernels allocate outside it.
+                    - name: VLLM_ROCM_MEM_HEADROOM_GIB
+                      value: "8"
+                    - name: THP_MEM_ALLOC_ENABLE
+                      value: "1"
+                    - name: VLLM_USE_V2_MODEL_RUNNER
+                      value: "1"
+                    - name: VLLM_ROCM_AITER_MLA_ASM_PADDING
+                      value: "asm"
+                    - name: VLLM_ROCM_USE_AITER_FLYDSL_SPARSE_MLA
+                      value: "1"
+                    - name: AITER_FLYDSL_SPARSE_MLA
+                      value: "1"
+                    # Kimi-K3.1 precision policy: MoE combine and all-reduce stay in BF16.
+                    - name: AITER_FLYDSL_STAGE2_FP8
+                      value: "0"
+                    - name: VLLM_ROCM_QUICK_REDUCE_QUANTIZATION
+                      value: "NONE"
+                    - name: AITER_BF16_FP8_MOE_BOUND
+                      value: "0"
+                    - name: HSA_NO_SCRATCH_RECLAIM
+                      value: "1"
+                    # Loading 1.56 TB of weights and compiling the AITER kernels takes a while.
+                    - name: VLLM_ENGINE_READY_TIMEOUT_S
+                      value: "7200"
+                    - name: VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
+                      value: "1200"
+                    - name: AITER_JIT_DIR
+                      value: "/.aiter"
+                    - name: VLLM_CACHE_ROOT
+                      value: "/.cache"
+                    # The model's remote code is copied here; keep it off the model volume,
+                    # which may be read-only or shared.
+                    - name: HF_MODULES_CACHE
+                      value: "/.cache/hf_modules"
+                    - name: MORI_IO_LOG_LEVEL
+                      value: "WARN"
+                    - name: MORI_APP_LOG_LEVEL
+                      value: "WARN"
+                  securityContext:
+                    capabilities:
+                      add: ["IPC_LOCK"]
+                  ports:
+                    - containerPort: 6301
+                      name: mori-handshake
+                      protocol: TCP
+                    - containerPort: 61005
+                      name: mori-notify
+                      protocol: TCP
+                  # The engine itself needs ~100 GiB of host memory. The rest is page cache:
+                  # on network storage (NFS, Lustre) vLLM prefetches the 1.45 TiB checkpoint
+                  # into the page cache only if it fits in 90% of the memory the pod may use;
+                  # with less, loading falls back to page faults over the network and takes
+                  # about 2 h instead of a few minutes.
+                  resources:
+                    limits:
+                      cpu: "100"
+                      memory: 1700Gi
+                      amd.com/gpu: "8"
+                    requests:
+                      cpu: "100"
+                      memory: 1700Gi
+                      amd.com/gpu: "8"
+                  volumeMounts:
+                    - mountPath: /dev/shm
+                      name: shm
+                    - mountPath: /.cache
+                      name: torch-compile-cache
+                    - mountPath: /.config
+                      name: vllm-config
+                    - mountPath: /.triton
+                      name: triton-cache
+                    - mountPath: /.aiter
+                      name: aiter-cache
+                  startupProbe:
+                    initialDelaySeconds: 60
+                    periodSeconds: 30
+                    timeoutSeconds: 5
+                    failureThreshold: 240
+                  livenessProbe:
+                    periodSeconds: 10
+                    timeoutSeconds: 5
+                    failureThreshold: 3
+                  readinessProbe:
+                    periodSeconds: 10
+                    timeoutSeconds: 5
+                    failureThreshold: 12
+              volumes:
+                - name: shm
+                  emptyDir:
+                    medium: Memory
+                    sizeLimit: 64Gi
+                - name: torch-compile-cache
+                  emptyDir: {}
+                - name: vllm-config
+                  emptyDir: {}
+                - name: triton-cache
+                  emptyDir: {}
+                - name: aiter-cache
+                  emptyDir: {}
