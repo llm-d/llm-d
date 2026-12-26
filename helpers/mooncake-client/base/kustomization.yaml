@@ -14,6 +14,7 @@ labels:
     includeSelectors: true
 
 images:
+  # Must match the Mooncake version in the vLLM image and in helpers/mooncake-master-store.
   - name: mooncake-client
-    newName: ghcr.io/llm-d/mooncake-master-store
-    newTag: v0.8.0
+    newName: docker.io/kvcacheai/mooncake
+    newTag: 0.3.14-cuda13
