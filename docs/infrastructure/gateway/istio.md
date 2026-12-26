@@ -21,7 +21,7 @@ Install the required CRDs by following the [CRD installation guide](./install-cr
 Install Istio with inference extension support enabled:
 
 ```bash
-ISTIO_VERSION=1.29.2
+ISTIO_VERSION=1.32.2
 curl -L https://istio.io/downloadIstio | ISTIO_VERSION=${ISTIO_VERSION} sh -
 export PATH="$PWD/istio-${ISTIO_VERSION}/bin:$PATH"
 istioctl install -y \
