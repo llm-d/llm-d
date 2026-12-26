@@ -239,20 +239,20 @@ Total GPU count (TP × replicas) and replica counts on each side are unaffected 
 ### Stale NIXL Agent Cache After a Prefill Pod Restart
 
 > [!WARNING]
-> **Decode-side stale NIXL agent cache after a prefill pod restart** can segfault decode ([vllm-project/vllm#49238](https://github.com/vllm-project/vllm/issues/49238), open), or leave it silently serving against a dead engine for up to an hour. Until the fixes below ship in an official image, proactively restart any decode replica that was connected to a restarted prefill pod, rather than relying on TTL expiry.
+> After a prefill pod restarts, a decode replica that was connected to it can fail every request to the new prefill until decode is restarted ([vllm-project/vllm#49238](https://github.com/vllm-project/vllm/issues/49238), open). Until a vLLM release with NIXL 1.6.0 or later is in use and re-tested, restart any decode replica that was connected to a restarted prefill pod.
 
-If a prefill pod restarts while decode holds a cached NIXL agent handle for it, decode can segfault, or (after the NIXL-side fix below) silently keep serving against the dead engine's stale cached agent/rkey entries. With a pinned/stable engine ID, decode does not detect the prefill engine is gone until `engine_ttl` expires (default up to one hour), and every request routed to that decode replica fails until then or until the decode pod is restarted.
+There are two ways this can happen. In both, vLLM applies `kv_load_failure_policy` to the affected requests, as described in [Prefill Instance Failure](#prefill-instance-failure): with `fail` (default) the client gets a 500 response; with `recompute` decode runs the prefill itself, so the problem shows up only as lower throughput and higher latency on that replica.
 
-When decode does *not* segfault, it instead attempts the NIXL RDMA read against the stale agent, which fails with `NIXL_ERR_BACKEND` — the same error path described in [Prefill Instance Failure](#prefill-instance-failure). vLLM then applies `kv_load_failure_policy` ([source](https://github.com/vllm-project/vllm/pull/50047)):
-
-- **`recompute`**: decode silently falls back to running the prefill itself, logging only an error line for the failed transfer. The client never sees a failed request, so this shows up purely as a throughput/latency regression on that decode replica, not as an error — harder to notice than an outright failure.
-- **`fail` (default)**: the request fails with a 500 response, which at least surfaces the problem to the caller.
-
-Until `engine_ttl` expires, every request that lands on that decode replica repeats this failed-read-then-recompute cycle, so the performance hit persists rather than clearing up after the first failure.
+- **The handshake with the new prefill fails partway.** If the connection drops while decode loads the new prefill's NIXL metadata, NIXL 1.5.2 forgets the agent but keeps its UCX connection. Every later handshake with that prefill then fails with `NIXL_ERR_INVALID_PARAM`, and the decode log shows `handshake_setup_failed`. `engine_ttl` (a `kv_connector_extra_config` key, default 3600 seconds, that evicts idle remote engines) does not clear this state; restarting decode does.
+- **Decode keeps using a lost connection (vLLM v0.34.0 and earlier).** If the prefill is configured with a fixed engine ID and comes back with the same one, decode can keep the old connection, and every read over it fails.
 
 **Fix status:**
 
-- NIXL-level segfault fixed upstream: [ai-dynamo/nixl#1986](https://github.com/ai-dynamo/nixl/pull/1986) (merged ~2026-07-29), returns a clean disconnect error instead of crashing.
-- vLLM-side fix, [vllm-project/vllm#50047](https://github.com/vllm-project/vllm/pull/50047), invalidates decode's cached engine state as soon as the prefill peer is detected gone, instead of waiting out the TTL.
+| Problem | Fix | First vLLM release |
+| --- | --- | --- |
+| Decode segfaults while loading the new prefill's metadata | [ai-dynamo/nixl#1987](https://github.com/ai-dynamo/nixl/pull/1987) | v0.32.0 (NIXL 1.5.0) |
+| Decode keeps the state of a replaced prefill until `engine_ttl` expires | [vllm-project/vllm#50047](https://github.com/vllm-project/vllm/pull/50047) | v0.31.0 |
+| Decode keeps using a lost connection | [vllm-project/vllm#68047](https://github.com/vllm-project/vllm/pull/68047) | v0.35.0 |
+| A failed handshake blocks all later ones | [ai-dynamo/nixl#2560](https://github.com/ai-dynamo/nixl/pull/2560), in NIXL 1.6.0 | None yet; v0.36.0 pins NIXL 1.5.2 |
 
-Neither fix is in any published vLLM image yet, including nightly, since vLLM pins an exact NIXL version and the NIXL fix landed after the latest published NIXL release (v1.3.2, 2026-07-24).
+The two vLLM fixes cover the default pull mode of `NixlConnector` (`transfer_mode: pull`, where decode reads the blocks from prefill), not push mode.
