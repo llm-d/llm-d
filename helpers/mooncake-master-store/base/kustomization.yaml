@@ -4,9 +4,12 @@ namespace: mooncake
 resources:
   - namespace.yaml
   - configmap.yaml
-  - pvc.yaml
-  - deployment.yaml
-  - service.yaml
+  - ../common
+
+images:
+  - name: mooncake-master-store
+    newName: ghcr.io/llm-d/mooncake-master-store
+    newTag: v0.8.0
 
 labels:
   - pairs:

@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mooncake-store-config
+data:
+  # MOONCAKE_LOCAL_HOSTNAME supplies the pod IP. An empty device_name
+  # enables RDMA device discovery. TP ranks share global_segment_size.
+  mooncake_config.json: |
+    {
+      "metadata_server": "P2PHANDSHAKE",
+      "master_server_address": "mooncake-master-store:50051",
+      "global_segment_size": "360GB",
+      "local_buffer_size": "4GB",
+      "protocol": "rdma",
+      "device_name": "",
+      "enable_ssd_offload": false
+    }
