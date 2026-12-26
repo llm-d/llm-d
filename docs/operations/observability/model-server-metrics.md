@@ -14,6 +14,7 @@ Reference for the Prometheus metrics the model servers export: vLLM, including i
 | `vllm:prefix_cache_hits_total` | Number of prefix cache hits | Compare with `prefix_cache_queries_total` to get hit rate. Low hit rate suggests the EPP is not routing effectively |
 | `vllm:prefix_cache_queries_total` | Total prefix cache lookups | Divide `prefix_cache_hits_total` by this to get hit rate. A dropping ratio indicates routing or prompt pattern changes |
 | `vllm:prompt_tokens_total` | Total input tokens processed | Use `rate()` to get tokens/sec per pod. Compare across pods to spot uneven load distribution |
+| `vllm:prompt_tokens_by_source_total` | Prompt tokens by `source`: `local_compute` (prefilled), `local_cache_hit` (GPU prefix cache) and `external_kv_transfer` (loaded through a KV connector) | Shows how much prefill the GPU prefix cache and the KV connector save |
 | `vllm:generation_tokens_total` | Total output tokens generated | Use `rate()` alongside prompt tokens to get total throughput. A drop signals degraded model performance |
 
 ### vLLM NIXL KV Transfer Metrics

@@ -581,6 +581,24 @@ recovery](#index-recovery). If both are low, the workload simply shares little p
 
 The `llm-d-kv-cache-index` Grafana dashboard charts these metrics, split by router replica where replicas keep separate state, and includes this hit-rate comparison; see [Use Grafana Dashboards](../../docs/operations/observability/dashboards.md).
 
+#### With a host KV tier
+
+When the model servers also offload KV blocks with vLLM's `OffloadingConnector` (see the [tiered prefix cache guide](../tiered-prefix-cache/README.md)), the connector's events add the blocks it stores in its CPU and storage tiers to the index under their tier. Set `self_describing_kv_events: true` in the connector's `kv_connector_extra_config` so those events carry their tokens and parent hash (see the [P2P KV cache sharing guide](../p2p-kv-cache-sharing/README.md#best-practices)).
+The router's predicted share then counts prefixes the chosen pod holds in any tier, while `vllm:prefix_cache_hits_total` counts GPU hits only. Compare the router's share with the share of prompt tokens the model servers took from either cache instead: `vllm:prompt_tokens_by_source_total` for the `local_cache_hit` and `external_kv_transfer` sources, divided by its sum over all three sources.
+
+One offloaded prefix moves through these metrics, defined in [Model Server Metrics](../../docs/operations/observability/model-server-metrics.md#vllm-kv-offloading-metrics) and [Router Metrics](../../docs/operations/observability/router-metrics.md#prefix--multimodal-cache):
+
+| Step | Metrics |
+| --- | --- |
+| A pod stores a block in its offload tier. The connector's event adds a lower-tier entry for the block to the index. | `vllm:kv_offload_store_bytes_total`, `vllm:kv_offload_store_time_total` |
+| The router picks a pod that holds the block in a lower tier, while no pod holds it in GPU memory. | `llm_d_epp_prefix_gpu_miss_tokens_total{reason="lower_tier"}` |
+| The pod loads the block back to GPU memory. | `vllm:kv_offload_load_bytes_total`, `vllm:kv_offload_load_time_total` |
+| The pod prefills the rest of the prompt. The loaded tokens count as external. | `vllm:prompt_tokens_by_source_total{source="external_kv_transfer"}` |
+| A benchmark run ends. The llm-d-benchmark report holds each model server pod's offload counters under `time_series`. The last value minus the first gives the change between those scrapes, provided the counter didn't reset. | `kv_offload_store_bytes`, `kv_offload_store_time`, `kv_offload_load_bytes`, `kv_offload_load_time` |
+
+The router counts tokens under `filtered` or `not_picked` when another pod holds them in GPU memory, even if the chosen pod also holds them in a lower tier, so the model servers' `external_kv_transfer` rate normally runs at or above the router's `lower_tier` rate.
+A `lower_tier` rate above it means requests reached pods that did not load all the lower-tier tokens the router credited them with; if the gap persists, check `llm_d_epp_kv_cache_events_active_subscribers`, `llm_d_epp_kv_cache_events_zmq_errors_total` and `llm_d_epp_kv_cache_events_pool_queue_depth` (see [Metrics](#metrics)).
+
 ### Tracing
 
 To trace the router, deploy an OpenTelemetry collector and layer [`tracing.values.yaml`](../recipes/router/features/tracing.values.yaml) onto the router install, as described in [Trace Requests](../../docs/operations/observability/tracing.md). Router tracing covers the `tokenize` call to the render
