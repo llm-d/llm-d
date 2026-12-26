@@ -90,7 +90,7 @@ spec:
                 value: spawn
               - name: VLLM_ENABLE_V1_MULTIPROCESSING
                 value: "1"
-              - name: VLLM_MULTIPROC_EXECUTE_MODEL_TIMEOUT_S
+              - name: VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS
                 value: "1200"
               - name: CCL_ATL_TRANSPORT
                 value: ofi
