@@ -40,6 +40,15 @@ const PR_STATUS_QUERY = `
             name
           }
         }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                state
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -244,6 +253,23 @@ function getBlockingLabels(pr) {
   return names.filter((name) => BLOCKING_LABELS.includes(name));
 }
 
+function getStatusCheckRollupState(pr) {
+  return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state || null;
+}
+
+function isMergeStateReady(pr) {
+  if (pr.mergeStateStatus === 'CLEAN') {
+    return true;
+  }
+  // GitHub gates `pull_request_review` check suites on first-time contributor
+  // forks as ACTION_REQUIRED, turning mergeStateStatus into UNSTABLE even when
+  // all required and non-required checks passed (statusCheckRollup=SUCCESS).
+  return (
+    pr.mergeStateStatus === 'UNSTABLE' &&
+    getStatusCheckRollupState(pr) === 'SUCCESS'
+  );
+}
+
 async function evaluateAndEnqueue({
   github,
   owner,
@@ -276,7 +302,7 @@ async function evaluateAndEnqueue({
     if (
       !potentiallyReady ||
       (pr.mergeable !== 'UNKNOWN' &&
-        (!retryBlocked || pr.mergeStateStatus === 'CLEAN'))
+        (!retryBlocked || isMergeStateReady(pr)))
     ) {
       break;
     }
@@ -321,9 +347,10 @@ async function evaluateAndEnqueue({
     return { enqueued: false, reason: 'not_mergeable' };
   }
 
-  if (pr.mergeStateStatus !== 'CLEAN') {
+  if (!isMergeStateReady(pr)) {
+    const rollupState = getStatusCheckRollupState(pr);
     console.log(
-      `PR #${pull_number} mergeStateStatus is ${pr.mergeStateStatus}; waiting for all required checks.`
+      `PR #${pull_number} mergeStateStatus is ${pr.mergeStateStatus} (statusCheckRollup=${rollupState || 'NONE'}); waiting for all checks.`
     );
     return { enqueued: false, reason: 'checks_incomplete' };
   }
