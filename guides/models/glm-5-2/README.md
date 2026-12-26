@@ -115,7 +115,7 @@ This guide includes configurations for the following accelerator and model serve
 <!-- guide:support start -->
 | Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | SGLang | Notes |
 | --- | --- | --- | --- | --- | --- |
-| NVIDIA H200 | `gpu` | `zai-org/GLM-5.2-FP8` | 🟡 community | 🟡 community | P/D disaggregated wide-EP on 8-GPU nodes; needs an all-to-all RDMA fabric · vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT` · SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT` |
+| NVIDIA H200 | `gpu` | `zai-org/GLM-5.2-FP8` | 🟡 community | 🟡 community | P/D disaggregated wide-EP on 8-GPU nodes; needs an all-to-all RDMA fabric · vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT` · SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT`; SGLang precise routing (`p2w1d1w1-precise`) runs on CoreWeave like the vLLM one |
 | Google TPU v7x | `tpu` | `zai-org/GLM-5.2-FP8` | 🟡 community | — | GKE only · Torch TPU vLLM · `DEPLOYMENT=tpu7x-2x2x2-dp16`: one aggregated LeaderWorkerSet on a `2x2x2` tpu7x slice (2 hosts × 4 chips, DP=16 × TP=1, EP, fp8 KV cache) · no P/D disaggregation |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
@@ -268,7 +268,11 @@ export ROUTER_OVERRIDES_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/
 <details>
 <summary><b>Precise Prefix-Cache Routing</b></summary>
 
-Layers [`precise-routing.values.yaml`](router/precise-routing.values.yaml) on top of [`glm-5-2.values.yaml`](router/glm-5-2.values.yaml), replacing the approximate prefix index with exact KV-event-backed routing (`precise-prefix-cache-producer` + `prefix-cache-affinity-filter` + `token-load-scorer`). It also sets `DEPLOYMENT=p2w1d1w1-precise`, the only overlay that publishes per-rank KV events and deploys the `wide-ep-render` Service. vLLM only; the SGLang recipe has no KV-event routing yet.
+Layers [`precise-routing.values.yaml`](router/precise-routing.values.yaml) on top of [`glm-5-2.values.yaml`](router/glm-5-2.values.yaml), replacing the approximate prefix index with exact KV-event-backed routing (`precise-prefix-cache-producer` + `prefix-cache-affinity-filter` + `token-load-scorer`). It also sets `DEPLOYMENT=p2w1d1w1-precise`, the only overlay that publishes per-rank KV events and deploys the `wide-ep-render` Service.
+
+With `MODEL_SERVER=sglang`, [`precise-sglang.values.yaml`](router/precise-sglang.values.yaml) is layered instead (it replaces `sglang.values.yaml` wholesale, keeping its parsers and `modelServers.type`), and `DEPLOYMENT=p2w1d1w1-precise` selects the SGLang precise overlay — the same 2×DEP8 prefill + 1×DEP8 decode topology on the same CoreWeave hardware as the vLLM one.
+
+Two engine differences: SGLang publishes KV events on ZMQ ports it offsets per attention-DP rank itself (no vLLM-style port compensation), and it serves no `/v1/*/render` endpoints, so the overlay deploys a dedicated GPU-less `vllm launch render` pool (`wide-ep-sglang-render`) for the token-producer instead of fronting the prefill pods. The kv-events component also enables the decode-side radix cache so decode ranks publish events.
 
 <!-- guide:deploy.router_values.precise start -->
 <!-- llm-d-cicd:skip start -->
@@ -279,6 +283,16 @@ Layers [`precise-routing.values.yaml`](router/precise-routing.values.yaml) on to
 export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
 export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
 export ROUTER_OVERRIDES_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/precise-routing.values.yaml"
+# Precise routing needs the kv-events + render overlay
+export DEPLOYMENT=p2w1d1w1-precise
+
+# only when ROUTING=precise and MODEL_SERVER=sglang and ACCELERATOR_TYPE=gpu:
+# Paths to values files: the wide-EP router values, then the SGLang
+# precise KV-event-backed overrides on top (this file fully replaces
+# sglang.values.yaml, including modelServers.type and the parsers)
+export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
+export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
+export ROUTER_OVERRIDES_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/precise-sglang.values.yaml"
 # Precise routing needs the kv-events + render overlay
 export DEPLOYMENT=p2w1d1w1-precise
 ```
@@ -343,7 +357,7 @@ helm install ${GUIDE_NAME} \
 
 ### 2. Deploy the Model Server
 
-**Apply the Kustomize overlay** for your deployment (`DEPLOYMENT=default` deploys `p3w2d1w2` + tiered offloading for approximate routing; `ROUTING=precise` set `DEPLOYMENT=p2w1d1w1-precise` in the router step, which includes per-rank KV-event publishing and the `wide-ep-render` Service). With `MODEL_SERVER=sglang`, `DEPLOYMENT=default` deploys `p1w1d1w1`:
+**Apply the Kustomize overlay** for your deployment (`DEPLOYMENT=default` deploys `p3w2d1w2` + tiered offloading for approximate routing; `ROUTING=precise` sets `DEPLOYMENT=p2w1d1w1-precise` in the router step, which includes per-rank KV-event publishing and a render Service — `wide-ep-render` fronting the prefill pods for vLLM, the dedicated `wide-ep-sglang-render` pool for SGLang). With `MODEL_SERVER=sglang`, `DEPLOYMENT=default` deploys `p1w1d1w1`:
 
 <!-- guide:deploy.modelserver start -->
 ```bash
@@ -433,7 +447,7 @@ With `MODEL_SERVER=sglang`, the same OpenAI requests work, and so do native `/ge
 
 ### 3. Verify Precise Prefix-Cache Routing (`ROUTING=precise`)
 
-When running `ROUTING=precise` with `DEPLOYMENT=p2w1d1w1-precise`, verify that the `wide-ep-render` Service returns token IDs and that each engine pod maintains eight active ZMQ subscriptions (`5557`–`5564`) to the EPP. A 403 or 404 from the render Service means the prefill pods run without `--enable-scale-out`, so precise routing is inert while requests still return 200 from the remaining scorers:
+When running `ROUTING=precise` with `DEPLOYMENT=p2w1d1w1-precise`, verify that the render Service returns token IDs and that each engine pod maintains eight active ZMQ subscriptions (`5557`–`5564`) to the EPP. The render Service is `wide-ep-render` with vLLM (it fronts the prefill pods, which need `--enable-scale-out` — a 403 or 404 means precise routing is inert while requests still return 200 from the remaining scorers) and `wide-ep-sglang-render` with SGLang (the dedicated GPU-less render pool):
 
 <!-- guide:verify.tests.precise_routing start -->
 <!-- llm-d-cicd:skip start -->
@@ -467,6 +481,36 @@ print(sum(1 for line in open('/proc/net/tcp')
   else echo "FAIL: ${POD} ${N:-0} subscriptions (want 8)"; ZMQ_FAILED=1; fi
 done
 [ "${ZMQ_FAILED}" = 0 ]
+
+# only when ROUTING=precise and MODEL_SERVER=sglang:
+# The render Service must return token IDs for MODEL
+kubectl run render-check-sglang --rm -i --restart=Never \
+  --image=${CURL_TEST_IMAGE} \
+  --namespace="${NAMESPACE}" \
+  --env="MODEL=${MODEL}" \
+  -- /bin/sh -c 'R=$(curl -sS -X POST "http://wide-ep-sglang-render:8000/v1/completions/render" -H "Content-Type: application/json" -d "{\"model\": \"${MODEL}\", \"prompt\": \"render check\", \"max_tokens\": 1}")
+    echo "${R}" | grep -q "\"token_ids\"" \
+      && echo "OK: render returns token IDs" \
+      || { echo "FAIL: ${R}"; exit 1; }'
+
+# only when ROUTING=precise and MODEL_SERVER=sglang:
+# Each engine pod must hold 8 established ZMQ subscriptions (ports 5557-5564) from the EPP
+EPP_IP=$(kubectl -n ${NAMESPACE} get endpointslices \
+  -l kubernetes.io/service-name=${GUIDE_NAME}-epp \
+  -o jsonpath='{.items[0].endpoints[0].addresses[0]}')
+ZMQ_FAILED=0
+for POD in $(kubectl -n ${NAMESPACE} get pods \
+  -l llm-d.ai/inference-serving=true -o name); do
+  N=$(kubectl -n ${NAMESPACE} exec "${POD}" -c sglang -- python3 -c "
+hx=''.join(f'{int(o):02X}' for o in reversed('${EPP_IP}'.split('.')))
+print(sum(1 for line in open('/proc/net/tcp')
+          if len(line.split()) > 3 and line.split()[3] == '01'
+          and line.split()[2].split(':')[0] == hx
+          and 5000 <= int(line.split()[1].split(':')[1], 16) < 6000))")
+  if [ "${N:-0}" -ge 8 ]; then echo "OK: ${POD} ${N} subscriptions"
+  else echo "FAIL: ${POD} ${N:-0} subscriptions (want 8)"; ZMQ_FAILED=1; fi
+done
+[ "${ZMQ_FAILED}" = 0 ]
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:verify.tests.precise_routing end -->
@@ -485,7 +529,7 @@ vLLM ships every topology; SGLang ships the ones marked in the SGLang column.
 | `p1w1d1w2`         | 1 replica, 1 node, DEP8                           | 1 replica, 2 nodes, DEP16             | 3 / 24       | ✓      |
 | `p1w2d1w2`         | 1 replica, 2 nodes, DEP16                         | 1 replica, 2 nodes, DEP16             | 4 / 32       | ✓      |
 | `p2w1d1w1`         | 2 replicas, 1 node, DEP8                          | 1 replica, 1 node, DEP8               | 3 / 24       |        |
-| `p2w1d1w1-precise` | 2 replicas, 1 node, DEP8 (`kv-events` + `render`) | 1 replica, 1 node, DEP8 (`kv-events`) | 3 / 24       |        |
+| `p2w1d1w1-precise` | 2 replicas, 1 node, DEP8 (`kv-events` + `render`) | 1 replica, 1 node, DEP8 (`kv-events`) | 3 / 24       | ✓      |
 | `p2w1d1w2`         | 2 replicas, 1 node, DEP8                          | 1 replica, 2 nodes, DEP16             | 4 / 32       | ✓      |
 | `p2w2d1w2`         | 2 replicas, 2 nodes, DEP16                        | 1 replica, 2 nodes, DEP16             | 6 / 48       |        |
 | `p2w2d2w2`         | 2 replicas, 2 nodes, DEP16                        | 2 replicas, 2 nodes, DEP16            | 8 / 64       | ✓      |
@@ -495,9 +539,12 @@ vLLM ships every topology; SGLang ships the ones marked in the SGLang column.
 > [!NOTE]
 > The alternatives are to be hardened until the coming llm-d release.
 
-The SGLang overlays all build on the GKE provider overlay (`modelserver/gpu/sglang/providers/gke`),
-the only one so far; other providers need their own `providers/<name>` overlay (RDMA device
-requests, HCA selection, cache volumes). Every SGLang topology includes `hicache`, which enables
+The SGLang overlays build on a provider overlay under `modelserver/gpu/sglang/providers/` —
+GKE A3 Ultra (`gke`) for most topologies, CoreWeave InfiniBand (`coreweave`) for
+`p2w1d1w1`/`p2w1d1w1-precise` (the SGLang parity of the vLLM precise rig, which also runs on
+CoreWeave); other providers need their own `providers/<name>` overlay (RDMA device
+requests, HCA selection, cache volumes). Every SGLang topology except `p2w1d1w1(-precise)`
+includes `hicache`, which enables
 the HiCache host-memory tier on prefill with `HICACHE_SIZE_GB_PER_RANK=100` (`direct` +
 `page_first_direct`). The SGLang components are:
 
@@ -506,6 +553,7 @@ the HiCache host-memory tier on prefill with `HICACHE_SIZE_GB_PER_RANK=100` (`di
 | `hicache` | prefill only | HiCache host-memory tier, 100 GB per rank (`HICACHE_SIZE_GB_PER_RANK=100`, `direct` PCIe DMA), with the pod memory (`1200Gi` / `1600Gi`) to hold it |
 | `hicache-fs` | prefill only | Shared-storage tier behind the host tier: SGLang's file storage backend on the `llm-d-kv-cache-storage` claim (`HICACHE_STORAGE_BACKEND=file`); requires `hicache` |
 | `no-mtp` | prefill + decode | Disables MTP speculative decoding (`ENABLE_MTP=0`) |
+| `kv-events` | prefill + decode | Per-rank KV-event publishing for the [precise prefix-cache routing mode](#1-deploy-the-llm-d-router) (`ENABLE_KV_EVENTS=1`; also enables the decode radix cache so decode ranks publish) |
 
 `modelserver/gpu/sglang/deployments/benchmark/` holds overlays for comparing KV cache tiers and
 MTP on `p1w1d1w1`: `baseline/p1w1d1w1` (no HiCache), `hicache-fs/p1w1d1w1` (host and

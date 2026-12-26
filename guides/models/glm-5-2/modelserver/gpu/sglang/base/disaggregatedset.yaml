@@ -127,6 +127,24 @@ spec:
                       # directory, so /v1/chat/completions needs it passed in.
                       CHAT_TEMPLATE=$(python3 -c "from huggingface_hub import hf_hub_download; print(hf_hub_download('zai-org/GLM-5.2-FP8', 'chat_template.jinja'))")
 
+                      # Per-rank KV-event publishing for precise prefix-cache
+                      # routing (enabled by components/kv-events). SGLang
+                      # offsets the ZMQ port by the GLOBAL attention-DP rank,
+                      # while the EPP dials 5557 + the endpoint's rank index
+                      # within the pod (0..DP_SIZE_LOCAL-1, derived from the
+                      # listener port). On multi-worker groups a worker's
+                      # global ranks start at LWS_WORKER_INDEX * DP_SIZE_LOCAL,
+                      # so shift the base port back by that offset to keep
+                      # every pod's sockets on 5557..5557+DP_SIZE_LOCAL-1.
+                      KV_EVENTS_ARGS=""
+                      KV_EVENTS_ZMQ_PORT=$(( ${KV_EVENTS_PORT:-5557} - ${LWS_WORKER_INDEX:-0} * DP_SIZE_LOCAL ))
+                      if [ "${ENABLE_KV_EVENTS:-0}" = "1" ]; then
+                        # The topic names the model alone: the EPP subscribes
+                        # per pod (discoverPods) and attributes events by the
+                        # endpoint it dialed, not by the topic (llm-d-router#4250).
+                        KV_EVENTS_ARGS="--kv-events-config {\"publisher\":\"zmq\",\"endpoint\":\"tcp://*:${KV_EVENTS_ZMQ_PORT}\",\"topic\":\"kv@zai-org/GLM-5.2-FP8\"}"
+                      fi
+
                       # The rank-0 Rust listener (port 8000) serves the P/D
                       # bootstrap registry; the decode sidecar uses the same port.
                       #
@@ -165,7 +183,8 @@ spec:
                         --watchdog-timeout 3600 \
                         --dist-timeout 3600 \
                         $HICACHE_ARGS \
-                        $MTP_ARGS
+                        $MTP_ARGS \
+                        $KV_EVENTS_ARGS
                   env:
                     - name: POD_IP
                       valueFrom:
@@ -178,6 +197,14 @@ spec:
                           key: HF_TOKEN
                     - name: HF_HOME
                       value: /mnt/hf-cache
+                    # Per-rank KV-event publishing for precise routing; off by
+                    # default, enabled by components/kv-events.
+                    - name: ENABLE_KV_EVENTS
+                      value: "0"
+                    # Base ZMQ port for KV events; shifted per worker so every
+                    # pod binds 5557..5557+DP_SIZE_LOCAL-1 (see the exec args).
+                    - name: KV_EVENTS_PORT
+                      value: "5557"
                     # Serve from the embedded Rust frontend: one HTTP listener
                     # per attention-DP rank instead of the single Python frontend.
                     - name: SGLANG_RUST_SERVER
@@ -451,6 +478,33 @@ spec:
                       MAX_RUNNING_REQUESTS=$(( ${DECODE_MAX_RUNNING_REQUESTS_PER_RANK:-48} * DP_SIZE ))
                       # See the prefill role: pass GLM-5.2's chat template.
                       CHAT_TEMPLATE=$(python3 -c "from huggingface_hub import hf_hub_download; print(hf_hub_download('zai-org/GLM-5.2-FP8', 'chat_template.jinja'))")
+
+                      # Same per-rank KV-event publishing as the prefill role
+                      # (see there for the worker-offset port math).
+                      KV_EVENTS_ARGS=""
+                      KV_EVENTS_ZMQ_PORT=$(( ${KV_EVENTS_PORT:-5557} - ${LWS_WORKER_INDEX:-0} * DP_SIZE_LOCAL ))
+                      if [ "${ENABLE_KV_EVENTS:-0}" = "1" ]; then
+                        # Model-only topic, same as the prefill role.
+                        KV_EVENTS_ARGS="--kv-events-config {\"publisher\":\"zmq\",\"endpoint\":\"tcp://*:${KV_EVENTS_ZMQ_PORT}\",\"topic\":\"kv@zai-org/GLM-5.2-FP8\"}"
+                      fi
+
+                      # Decode-side radix cache (off by default): SGLang
+                      # disables the radix cache on the disaggregated decode
+                      # server, so decode ranks publish no kv-events and every
+                      # request re-receives its full prefix over the transfer
+                      # backend. Enabling it caches transferred prefixes
+                      # (skipping redundant transfers on repeats) and makes
+                      # decode ranks emit BlockStored events on the same ZMQ
+                      # sockets. EAGLE MTP is on the flag's allow-list and
+                      # mooncake is not excluded; validated on v1.0.0-cu130 /
+                      # H200 (accepted with an EXPERIMENTAL warning for DP
+                      # attention). Set ENABLE_DECODE_RADIX_CACHE=0 to keep
+                      # prefill-only events (vLLM parity) if the decode
+                      # KV-pool capacity cost is not wanted.
+                      DECODE_RADIX_CACHE_ARGS=""
+                      if [ "${ENABLE_DECODE_RADIX_CACHE:-0}" = "1" ]; then
+                        DECODE_RADIX_CACHE_ARGS="--disaggregation-decode-enable-radix-cache"
+                      fi
                       # The KV cache dtype, DSA backends and DeepEP v2 mode match
                       # the prefill role; hybrid mode is required across nodes.
                       exec python3 -m sglang.launch_server \
@@ -482,7 +536,9 @@ spec:
                         --tool-call-parser glm47 \
                         --watchdog-timeout 3600 \
                         --dist-timeout 3600 \
-                        $MTP_ARGS
+                        $MTP_ARGS \
+                        $KV_EVENTS_ARGS \
+                        $DECODE_RADIX_CACHE_ARGS
                   env:
                     - name: POD_IP
                       valueFrom:
@@ -495,6 +551,17 @@ spec:
                           key: HF_TOKEN
                     - name: HF_HOME
                       value: /mnt/hf-cache
+                    # Per-rank KV-event publishing for precise routing; off by
+                    # default, enabled by components/kv-events.
+                    - name: ENABLE_KV_EVENTS
+                      value: "0"
+                    - name: KV_EVENTS_PORT
+                      value: "5557"
+                    # Decode-side radix cache for decode kv-events; off by
+                    # default, enabled by components/kv-events (see the exec
+                    # args for the caveats).
+                    - name: ENABLE_DECODE_RADIX_CACHE
+                      value: "0"
                     - name: SGLANG_RUST_SERVER
                       value: "1"
                     - name: SGLANG_RUST_BUILD_MODE
