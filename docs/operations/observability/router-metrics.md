@@ -114,26 +114,41 @@ When flow control is enabled (`flowControl` feature gate), these additional metr
 
 ## KV-Cache Index & Events (Precise Prefix Cache)
 
-These metrics belong to the precise-prefix-cache pipeline. The `precise-prefix-cache-producer` registers all of them: the unlabeled series are present whenever it is configured, while the per-pod and per-reason counters appear on their first event, so an absent `zmq_errors_total` on a healthy stream is expected. The `llm_d_epp_kv_cache_events_*` metrics are always recorded; the `llm_d_epp_kv_cache_index_*` metrics stay at zero unless `indexerConfig.kvBlockIndexConfig.enableMetrics` is `true`:
+These metrics belong to the precise-prefix-cache pipeline. The `precise-prefix-cache-producer` registers all of them: the unlabeled series are present whenever it is configured, while the per-pod and per-reason counters appear on their first event, so an absent `zmq_errors_total` on a healthy stream is expected.
+
+The `llm_d_epp_kv_cache_events_*` metrics are always recorded. The index admission, eviction and lookup metrics stay at zero unless `indexerConfig.kvBlockIndexConfig.enableMetrics` is `true`; the in-memory backend (the default) records its eviction-cause, truncation, clear and residency metrics regardless:
 
 | Metric | What it measures | Why it matters |
 | -------- | ----------------- | ---------------- |
 | `llm_d_epp_kv_cache_index_admissions_total` | Blocks admitted to the KV-cache index | Tracks index ingestion volume of new KV blocks |
 | `llm_d_epp_kv_cache_index_evictions_total` | Blocks evicted from the KV-cache index | Monitors index turnover and capacity pressure |
+| `llm_d_epp_kv_cache_index_evictions_by_cause_total` | Request keys removed by the in-memory backend's own eviction paths, by `reason`: `capacity` (LRU bound), `clear` (keys a cleared pod left empty), `empty` (delete-on-empty after an eviction) | Shows whether keys leave the index through its own LRU bound rather than through engine evictions or pod clears |
 | `llm_d_epp_kv_cache_index_lookup_requests_total` | Total KV-cache index lookups performed | Tracks query throughput into the precise prefix cache index |
 | `llm_d_epp_kv_cache_index_lookup_hits_total` | Contiguous prefix blocks matched by the best pod per lookup | Quantifies cache block reuse across routing decisions |
 | `llm_d_epp_kv_cache_index_max_pod_hit_count_total` | Longest contiguous per-pod prefix chain observed per lookup | Identifies maximum prefix match depth available in the cluster |
 | `llm_d_epp_kv_cache_index_lookup_latency_seconds` | KV-cache index lookup and walk latency distribution | Measures latency overhead of prefix tree lookups during request scheduling |
+| `llm_d_epp_kv_cache_index_truncated_entries_total` | Pods dropped by the per-key pod cap (`podCacheSize`) | A rising count means some blocks are held by more pods than the index keeps per key |
+| `llm_d_epp_kv_cache_index_clear_duration_seconds` | Duration of index `Clear` calls, each dropping one pod's entries | Measures the cost of removing a pod or resetting its entries |
+| `llm_d_epp_kv_cache_index_resident_keys` | Request keys resident in the index, refreshed at the end of each mutating call | Tracks index growth for capacity sizing |
+| `llm_d_epp_kv_cache_index_resident_bytes` | Estimated bytes held by the index's structures, from its key, entry-slot and engine-mapping counts | Sizes router memory for the index; an estimate, not measured heap |
 | `llm_d_epp_kv_cache_events_dedup_removed_hashes_suppressed_total` | Block removal hashes suppressed by deduplication | Verifies dedup filter efficiency in suppressing redundant eviction events |
 | `llm_d_epp_kv_cache_events_dedup_removed_hashes_forwarded_total` | Block removal hashes forwarded for eviction | Tracks actual eviction event volume processed by the index |
+| `llm_d_epp_kv_cache_events_dedup_filter_entries` | Block hash reference counts held by the dedup filters, one per hash and pod scope, summed across filters | The filters have no size bound, so this shows whether their memory needs one |
 | `llm_d_epp_kv_cache_events_stores_skipped_total` | KV-cache store events skipped before prefix indexing by cache kind and reason | Surfaces skipped store events by cache kind and reason |
 | `llm_d_epp_kv_cache_events_removals_skipped_total` | KV-cache removal events skipped before prefix indexing by cache kind and reason | Surfaces skipped removal events for untracked cache groups |
+| `llm_d_epp_kv_cache_events_unknown_tags_skipped_total` | KV events skipped because the engine adapter does not know their tag, by `tag` | Flags a model server release that publishes event types the router does not parse |
 | `llm_d_epp_kv_cache_events_active_subscribers` | Number of ZeroMQ subscribers currently managed | Confirms EPP connection health to model-server KV event streams |
 | `llm_d_epp_kv_cache_events_subscriber_reconnections_total` | ZeroMQ subscriber reconnection attempts per pod | High count indicates network instability or crashing model-server pods |
 | `llm_d_epp_kv_cache_events_messages_received_total` | Messages received from ZeroMQ subscribers per pod | Measures KV event message volume streamed from each model server |
 | `llm_d_epp_kv_cache_events_zmq_errors_total` | ZeroMQ subscriber errors by pod and operation | Alerts on communication failures with model-server event publishers |
+| `llm_d_epp_kv_cache_events_sequence_gaps_total` | Sequence gaps detected on each pod's event stream (`seq > lastSeq + 1`) | Each gap means messages were lost between the model server and the router |
+| `llm_d_epp_kv_cache_events_missed_total` | Missed sequence numbers inferred from those gaps, per pod | Sizes the loss behind `sequence_gaps_total` |
+| `llm_d_epp_kv_cache_events_dropped_total` | Messages dropped before indexing, by pod and `reason` (`malformed_frame`, `replay_cooldown`, `decode_error`, `topic_pod_mismatch`) | Separates malformed or undecodable messages from those dropped after a gap while snapshot replay is in cooldown, and from messages whose topic names another pod |
+| `llm_d_epp_kv_cache_events_live_only_subscribers` | Subscribers indexing from live events only after a failed snapshot load, until they follow a complete event sequence again or are removed | Non-zero means the index can miss blocks those pods stored before the subscription |
+| `llm_d_epp_kv_cache_events_snapshot_load_duration_seconds` | Successful snapshot loads, from the request until the batches are queued for indexing | Measures index recovery for pods that already hold cache; failed loads count in `zmq_errors_total` with `operation="snapshot"` |
 | `llm_d_epp_kv_cache_events_pool_queue_depth` | Total messages queued across all event worker shards | High queue depth indicates event processing backlog in the EPP |
 | `llm_d_epp_kv_cache_events_pool_capacity` | Number of worker shards in the event processing pool | Confirms event worker pool sizing and concurrency |
+| `llm_d_epp_kv_cache_events_processing_lag_seconds` | Time from the engine's batch timestamp to the indexer applying the batch, by engine type and pod. Replayed batches and timestamps ahead of the router's clock are left out | Shows how far the index trails each model server |
 
 ## ThunderAgent Session Affinity
 
