@@ -17,7 +17,7 @@ by `kubectl exec`-ing into the Prometheus pod.
 ## Environment
 
 | | |
-|---|---|
+| --- | --- |
 | Cluster | GKE, NVIDIA H100 80 GB nodes |
 | Model | Qwen/Qwen3-32B, vLLM, TP=2 (2 GPUs per replica) |
 | Gateway | llm-d EPP per the [optimized-baseline guide](https://github.com/llm-d/llm-d/tree/main/guides/optimized-baseline) + `predicted-latency-producer` (streaming mode) |
@@ -35,7 +35,7 @@ period); without it, every scale-up pays an extra ~75 s of violations.
 a Prefill-Heavy profile: ~4000 input / ~1000 output tokens per request,
 random data, streaming completions, staged constant-rate ramp:
 
-```
+```text
 2 rps (330 s) → 4 (360) → 6 (360) → 8 (360) → 10 (360) → 4 (360) → 1 (300)
 ```
 
@@ -142,7 +142,7 @@ time from the `--model` / `--endpoint-url` flags — no `envsubst` step needed.
 This KEDA loop, averaged over repeated scored episodes:
 
 | Configuration | Combined SLO attainment | Avg replicas (full episode) |
-|---|---|---|
+| --- | --- | --- |
 | Static pool sized for peak (8) | 100 % | 8 |
 | **KEDA loop (this guide)** | **95.8 %** | **5.93** |
 

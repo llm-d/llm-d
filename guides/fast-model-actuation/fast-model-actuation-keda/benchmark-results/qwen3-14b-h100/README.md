@@ -8,7 +8,7 @@ the model-server lifecycle**:
 [inference-perf]: https://github.com/kubernetes-sigs/inference-perf
 
 | Pass | Model load |
-|---|---|
+| --- | --- |
 | **Baseline** | Cold — a new decode pod loads the model on every scale-up |
 | **Warm** | FMA launcher already running; scale-up creates a new vLLM instance |
 | **Hot** | All replicas pre-loaded during standup, then scaled to 1 (vLLM sleeps); scale-up wakes a sleeping instance |
@@ -45,7 +45,7 @@ to 6. Thresholds, polling interval, trigger queries, metric source, and plugin
 set are the guide's defaults.
 
 | Component | Parameter | Value |
-|---|---|---|
+| --- | --- | --- |
 | Model | Name | `Qwen/Qwen3-14B` |
 | Model | Tensor parallelism | 1 (1 GPU per replica) |
 | Workload | Load generator | `inference-perf` |
@@ -60,26 +60,26 @@ set are the guide's defaults.
 ### Results
 
 | Metric | Baseline | Warm | Hot | Δ% Hot vs Baseline |
-| :------------------------------------- | -------: | -------: | -------: | -----: |
-| Duration (s)                           | 1,065.7  | 1,059.0  | 1,055.7  | −0.9%  |
-| Total requests                         | 11,040   | 11,040   | 11,040   | —      |
-| Mean latency (ms)                      | 67,942.6 | 27,350.4 | 27,149.6 | −60.0% |
-| P95 latency (ms)                       | 129,175.0 | 46,107.6 | 43,109.7 | −66.6% |
-| Mean TTFT (ms)                         | 16,594.1 | 335.5    | 289.0    | −98.3% |
-| P95 TTFT (ms)                          | 51,858.0 | 1,562.5  | 1,501.1  | −97.1% |
-| Mean ITL (ms/tok)                      | 49.4     | 26.0     | 25.9     | −47.7% |
-| P95 ITL (ms/tok)                       | 77.9     | 44.5     | 41.6     | −46.7% |
-| Avg replicas                           | 4.95     | 5.14     | 5.22     | +5.3%  |
-| Max replicas                           | 6.0      | 6.0      | 6.0      | 0.0%   |
-| Avg KV cache utilization               | 38.8%    | 32.6%    | 28.8%    | −25.8% |
-| Avg queue depth (EPP)                  | 7.6      | 0.1      | 0.1      | −99.1% |
-| Avg flow-control pool saturation (EPP) | 1.69     | 0.42     | 0.38     | −77.5% |
-| Avg flow-control queue (EPP)           | 126.0    | 1.1      | 0.7      | −99.4% |
-| Avg running requests (EPP)             | 333.1    | 190.3    | 188.7    | −43.4% |
-| Avg pod startup (s)                    | 124.7    | 71.0     | 3.3      | −97.3% |
-| Hot hit rate                           | _n/a_    | 0.0%     | 100.0%   | —      |
-| Warm hit rate                          | _n/a_    | 100.0%   | 0.0%     | —      |
-| Failures                               | 752.0    | 0.0      | 0.0      | −100.0% |
+| :--- | ---: | ---: | ---: | ---: |
+| Duration (s) | 1,065.7 | 1,059.0 | 1,055.7 | −0.9% |
+| Total requests | 11,040 | 11,040 | 11,040 | — |
+| Mean latency (ms) | 67,942.6 | 27,350.4 | 27,149.6 | −60.0% |
+| P95 latency (ms) | 129,175.0 | 46,107.6 | 43,109.7 | −66.6% |
+| Mean TTFT (ms) | 16,594.1 | 335.5 | 289.0 | −98.3% |
+| P95 TTFT (ms) | 51,858.0 | 1,562.5 | 1,501.1 | −97.1% |
+| Mean ITL (ms/tok) | 49.4 | 26.0 | 25.9 | −47.7% |
+| P95 ITL (ms/tok) | 77.9 | 44.5 | 41.6 | −46.7% |
+| Avg replicas | 4.95 | 5.14 | 5.22 | +5.3% |
+| Max replicas | 6.0 | 6.0 | 6.0 | 0.0% |
+| Avg KV cache utilization | 38.8% | 32.6% | 28.8% | −25.8% |
+| Avg queue depth (EPP) | 7.6 | 0.1 | 0.1 | −99.1% |
+| Avg flow-control pool saturation (EPP) | 1.69 | 0.42 | 0.38 | −77.5% |
+| Avg flow-control queue (EPP) | 126.0 | 1.1 | 0.7 | −99.4% |
+| Avg running requests (EPP) | 333.1 | 190.3 | 188.7 | −43.4% |
+| Avg pod startup (s) | 124.7 | 71.0 | 3.3 | −97.3% |
+| Hot hit rate | _n/a_ | 0.0% | 100.0% | — |
+| Warm hit rate | _n/a_ | 100.0% | 0.0% | — |
+| Failures | 752.0 | 0.0 | 0.0 | −100.0% |
 
 Pod startup 124.7 s → 71.0 s → 3.3 s: with FMA hot-start, autoscaling relief
 arrives ~37× faster. **P95 TTFT falls 97%** (51.9 s → 1.5 s) and mean latency
@@ -102,7 +102,7 @@ for the whole window, not merely starting late.
 reported for comparison with the saturation-based results.
 
 | Metric | Definition |
-|---|---|
+| --- | --- |
 | Duration | Wall-clock length of the benchmark window (s) |
 | Total requests | Requests issued by the harness over the run |
 | Mean / P95 latency | End-to-end request latency, request sent to last token (ms) — mean and 95th percentile; lower is better |
