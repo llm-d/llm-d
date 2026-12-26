@@ -594,7 +594,7 @@ One offloaded prefix moves through these metrics, defined in [Model Server Metri
 | The router picks a pod that holds the block in a lower tier, while no pod holds it in GPU memory. | `llm_d_epp_prefix_gpu_miss_tokens_total{reason="lower_tier"}` |
 | The pod loads the block back to GPU memory. | `vllm:kv_offload_load_bytes_total`, `vllm:kv_offload_load_time_total` |
 | The pod prefills the rest of the prompt. The loaded tokens count as external. | `vllm:prompt_tokens_by_source_total{source="external_kv_transfer"}` |
-| A benchmark run ends. The llm-d-benchmark report holds each model server pod's offload counters under `time_series`; the last point minus the first is what the pod stored or loaded during the run. | `kv_offload_store_bytes`, `kv_offload_store_time`, `kv_offload_load_bytes`, `kv_offload_load_time` |
+| A benchmark run ends. The llm-d-benchmark report holds each model server pod's offload counters under `time_series`. The last value minus the first gives the change between those scrapes, provided the counter didn't reset. | `kv_offload_store_bytes`, `kv_offload_store_time`, `kv_offload_load_bytes`, `kv_offload_load_time` |
 
 The router counts tokens under `filtered` or `not_picked` when another pod holds them in GPU memory, even if the chosen pod also holds them in a lower tier, so the model servers' `external_kv_transfer` rate normally runs at or above the router's `lower_tier` rate.
 A `lower_tier` rate above it means requests reached pods that did not load all the lower-tier tokens the router credited them with; if the gap persists, check `llm_d_epp_kv_cache_events_active_subscribers`, `llm_d_epp_kv_cache_events_zmq_errors_total` and `llm_d_epp_kv_cache_events_pool_queue_depth` (see [Metrics](#metrics)).
