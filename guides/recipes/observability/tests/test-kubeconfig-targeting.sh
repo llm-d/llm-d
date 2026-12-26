@@ -6,6 +6,7 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPOSITORY="$(cd "${TEST_DIR}/../../../.." && pwd)"
 INSTALLER="${REPOSITORY}/guides/recipes/observability/install-prometheus-grafana.sh"
 TLS_HELPER="${REPOSITORY}/guides/recipes/observability/generate-prometheus-tls-certs.sh"
+OPENCOST_INSTALLER="${REPOSITORY}/guides/recipes/observability/inferencecost/install-opencost.sh"
 STUB_DIR="${TEST_DIR}/bin"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/llm-d-kubeconfig-test.XXXXXX")"
 WORK_DIR="$(cd "$WORK_DIR" && pwd)"
@@ -179,5 +180,28 @@ assert_all_selected "$relative_log"
 assert_contains "$relative_log" "args=[create][secret][generic][prometheus-web-tls]"
 assert_contains "$relative_log" "args=[create][configmap][prometheus-web-tls-ca]"
 printf '%s\n' 'PASS relative kubeconfig remains usable after changing directory.'
+
+# The OpenCost installer and the Prometheus install it delegates to must both
+# use the selected file. A curl stub answers the Prometheus readiness queries,
+# and an lsof stub keeps the stale port-forward cleanup off real host ports.
+opencost_bin="${WORK_DIR}/opencost-bin"
+opencost_log="${WORK_DIR}/opencost.log"
+opencost_mutations="${WORK_DIR}/opencost.mutations"
+mkdir -p "$opencost_bin"
+printf '%s\n' '#!/usr/bin/env bash' "echo '{\"data\":{\"result\":[{\"value\":[0,\"1\"]}]}}'" > "${opencost_bin}/curl"
+printf '%s\n' '#!/usr/bin/env bash' > "${opencost_bin}/lsof"
+chmod +x "${opencost_bin}/curl" "${opencost_bin}/lsof"
+: > "$opencost_log"
+: > "$opencost_mutations"
+env \
+  PATH="${opencost_bin}:${STUB_DIR}:/usr/bin:/bin" \
+  STUB_LOG="$opencost_log" \
+  STUB_MUTATIONS="$opencost_mutations" \
+  KUBECONFIG="$AMBIENT_KUBECONFIG" \
+  bash "$OPENCOST_INSTALLER" -g "$SELECTED_KUBECONFIG" --install-prometheus -y >/dev/null 2>&1
+assert_all_selected "$opencost_log"
+assert_contains "$opencost_mutations" "command=helm kubeconfig=[${SELECTED_KUBECONFIG}] args=[install][llmd]"
+assert_contains "$opencost_mutations" "command=helm kubeconfig=[${SELECTED_KUBECONFIG}] args=[install][opencost-llm-d-monitoring]"
+printf '%s\n' 'PASS OpenCost installer installs Prometheus on the selected target.'
 
 printf '%s\n' 'All kubeconfig-targeting tests passed.'
