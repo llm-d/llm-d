@@ -1,0 +1,145 @@
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: pd-disagg
+spec:
+  roles:
+    - name: prefill
+      spec:
+        # Replace the singleton without an extra NPU or a second Prefill address.
+        rolloutStrategy:
+          rollingUpdateConfiguration:
+            maxSurge: 0
+            maxUnavailable: 1
+        leaderWorkerTemplate:
+          workerTemplate:
+            spec:
+              nodeSelector:
+                kubernetes.io/arch: arm64
+                kubernetes.io/os: linux
+              terminationGracePeriodSeconds: 60
+              containers:
+                - name: modelserver
+                  imagePullPolicy: IfNotPresent
+                  command:
+                    - bash
+                    - -ec
+                    - |
+                      source /usr/local/Ascend/ascend-toolkit/set_env.sh || exit 1
+                      source /usr/local/Ascend/nnal/atb/set_env.sh || exit 1
+                      exec "$@"
+                    - --
+                    - python3
+                    - -m
+                    - sglang.launch_server
+                  args:
+                    - --model-path
+                    - Qwen/Qwen3-32B
+                    - --served-model-name
+                    - Qwen3-32B
+                    - --mem-fraction-static
+                    - '0.8'
+                    - --context-length
+                    - '4096'
+                    - --disable-radix-cache
+                    - --tp-size
+                    - '2'
+                    - --disaggregation-mode
+                    - prefill
+                    - --disaggregation-transfer-backend
+                    - ascend
+                    - --port
+                    - '8000'
+                    - --disaggregation-bootstrap-port
+                    - '34000'
+                    - --host
+                    - 0.0.0.0
+                    - --enable-metrics
+                  env:
+                    - $patch: replace
+                    - name: PYTORCH_NPU_ALLOC_CONF
+                      value: expandable_segments:True
+                    - name: HCCL_SOCKET_IFNAME
+                      value: lo
+                    - name: GLOO_SOCKET_IFNAME
+                      value: lo
+                    - name: ASCEND_MF_STORE_PORT
+                      value: '22222'
+                    - name: POD_IP
+                      valueFrom:
+                        fieldRef:
+                          fieldPath: status.podIP
+                    - name: ASCEND_MF_STORE_URL
+                      value: 'tcp://$(POD_IP):$(ASCEND_MF_STORE_PORT)'
+                    - name: HF_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: llm-d-hf-token
+                          key: HF_TOKEN
+                          optional: true
+                  ports:
+                    - $patch: replace
+                    - containerPort: 8000
+                      name: modelserver
+                      protocol: TCP
+                    - containerPort: 34000
+                      name: bootstrap
+                      protocol: TCP
+                    - containerPort: 22222
+                      name: mf-store
+                      protocol: TCP
+                  securityContext:
+                    $patch: replace
+                    privileged: false
+                    runAsUser: 0
+                    allowPrivilegeEscalation: false
+                  resources:
+                    limits:
+                      cpu: '16'
+                      huawei.com/Ascend910B3: '2'
+                      memory: 128Gi
+                    requests:
+                      cpu: '16'
+                      huawei.com/Ascend910B3: '2'
+                      memory: 128Gi
+                  volumeMounts:
+                    - mountPath: /dev/shm
+                      name: shm
+                    - mountPath: /.config
+                      name: metrics-volume
+                    - mountPath: /usr/local/Ascend/driver
+                      name: ascend-driver
+                      readOnly: true
+                    - mountPath: /usr/local/Ascend/firmware
+                      name: ascend-firmware
+                      readOnly: true
+                  startupProbe:
+                    failureThreshold: 120
+                    initialDelaySeconds: 15
+                    periodSeconds: 30
+                    timeoutSeconds: 5
+                  livenessProbe:
+                    failureThreshold: 10
+                    periodSeconds: 30
+                    timeoutSeconds: 30
+                  readinessProbe:
+                    failureThreshold: 3
+                    httpGet:
+                      path: /health
+                    periodSeconds: 30
+                    timeoutSeconds: 30
+              volumes:
+                - emptyDir:
+                    medium: Memory
+                    sizeLimit: 16Gi
+                  name: shm
+                - emptyDir: {}
+                  name: metrics-volume
+                - hostPath:
+                    path: /usr/local/Ascend/driver
+                    type: Directory
+                  name: ascend-driver
+                - hostPath:
+                    path: /usr/local/Ascend/firmware
+                    type: Directory
+                  name: ascend-firmware

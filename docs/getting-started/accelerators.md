@@ -199,3 +199,9 @@ CPU-only inference is supported for deployments without GPU accelerators. This e
 **Set `MODEL` when running the guide's steps.** The CPU overlay serves
 `Qwen/Qwen3-1.7B`, while the guide defaults `MODEL` to `Qwen/Qwen3-32B`. Export
 `MODEL=Qwen/Qwen3-1.7B` so the validation and benchmark steps address the served model.
+
+## Huawei Ascend
+
+The Ascend community profiles load `Qwen/Qwen3-32B` on a single Linux ARM64 910B3 node. Set `MODEL=Qwen3-32B` for requests to vLLM or SGLang.
+[Optimized Baseline](../../guides/optimized-baseline/README.md#2-deploy-the-model-server) uses two NPUs for one vLLM TP=2 replica.
+[P/D Disaggregation](../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) uses four NPUs for one Prefill and one Decode at TP=2 per role.

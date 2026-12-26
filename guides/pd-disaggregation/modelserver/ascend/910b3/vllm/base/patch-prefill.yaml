@@ -1,0 +1,154 @@
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: pd-disagg
+spec:
+  roles:
+    - name: prefill
+      spec:
+        rolloutStrategy:
+          rollingUpdateConfiguration:
+            maxSurge: 0
+            maxUnavailable: 1
+        leaderWorkerTemplate:
+          workerTemplate:
+            metadata:
+              annotations:
+                llm-d.ai/active-ports: "8002"
+            spec:
+              hostNetwork: true
+              dnsPolicy: ClusterFirstWithHostNet
+              nodeSelector:
+                kubernetes.io/arch: arm64
+                kubernetes.io/os: linux
+              terminationGracePeriodSeconds: 60
+              containers:
+                - name: modelserver
+                  imagePullPolicy: IfNotPresent
+                  command:
+                    - bash
+                    - -ec
+                    - |
+                      source /usr/local/Ascend/ascend-toolkit/set_env.sh || exit 1
+                      if [ -f /usr/local/Ascend/nnal/atb/set_env.sh ]; then
+                        source /usr/local/Ascend/nnal/atb/set_env.sh || exit 1
+                      fi
+                      exec "$@"
+                    - --
+                    - python
+                    - -m
+                    - vllm.entrypoints.openai.api_server
+                  args:
+                    - --model
+                    - Qwen/Qwen3-32B
+                    - --served-model-name
+                    - Qwen3-32B
+                    - --host
+                    - 0.0.0.0
+                    - --port
+                    - '8002'
+                    - --tensor-parallel-size
+                    - '2'
+                    - --max-model-len
+                    - '4096'
+                    - --max-num-batched-tokens
+                    - '4096'
+                    - --max-num-seqs
+                    - '8'
+                    - --gpu-memory-utilization
+                    - '0.85'
+                    - --enforce-eager
+                    - --no-enable-prefix-caching
+                    - --kv-transfer-config
+                    - '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_producer","kv_port":30000,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":2},"decode":{"dp_size":1,"tp_size":2}}}'
+                  env:
+                    - name: HF_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: llm-d-hf-token
+                          key: HF_TOKEN
+                          optional: true
+                    - name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE
+                      value: '120'
+                    - name: PYTORCH_NPU_ALLOC_CONF
+                      value: expandable_segments:True
+                    - name: POD_IP
+                      valueFrom:
+                        fieldRef:
+                          fieldPath: status.podIP
+                    - name: VLLM_HOST_IP
+                      valueFrom:
+                        fieldRef:
+                          fieldPath: status.podIP
+                    - name: HCCL_IF_IP
+                      valueFrom:
+                        fieldRef:
+                          fieldPath: status.podIP
+                    # Adjust bond0 to the host interface carrying the node IP.
+                    - name: HCCL_SOCKET_IFNAME
+                      value: bond0
+                    - name: GLOO_SOCKET_IFNAME
+                      value: bond0
+                    - name: TP_SOCKET_IFNAME
+                      value: bond0
+                  ports:
+                    - $patch: replace
+                    - name: modelserver
+                      containerPort: 8002
+                      protocol: TCP
+                    - name: kv-handshake
+                      containerPort: 30000
+                      protocol: TCP
+                    - name: kv-handshake-r1
+                      containerPort: 30001
+                      protocol: TCP
+                  resources:
+                    limits:
+                      cpu: '16'
+                      memory: 128Gi
+                      huawei.com/Ascend910B3: '2'
+                    requests:
+                      cpu: '16'
+                      memory: 128Gi
+                      huawei.com/Ascend910B3: '2'
+                  volumeMounts:
+                    - mountPath: /dev/shm
+                      name: shm
+                    - mountPath: /usr/local/Ascend/driver
+                      name: ascend-driver
+                      readOnly: true
+                    - mountPath: /usr/local/Ascend/firmware
+                      name: ascend-firmware
+                      readOnly: true
+                  startupProbe:
+                    failureThreshold: 120
+                    initialDelaySeconds: 15
+                    periodSeconds: 30
+                    timeoutSeconds: 5
+                  livenessProbe:
+                    timeoutSeconds: 30
+                    periodSeconds: 30
+                    failureThreshold: 10
+                  readinessProbe:
+                    httpGet:
+                      path: /health
+                    timeoutSeconds: 30
+                    periodSeconds: 30
+                    failureThreshold: 3
+                  securityContext:
+                    privileged: false
+                    runAsUser: 0
+                    allowPrivilegeEscalation: false
+              volumes:
+                - emptyDir:
+                    medium: Memory
+                    sizeLimit: 16Gi
+                  name: shm
+                - hostPath:
+                    path: /usr/local/Ascend/driver
+                    type: Directory
+                  name: ascend-driver
+                - hostPath:
+                    path: /usr/local/Ascend/firmware
+                    type: Directory
+                  name: ascend-firmware
