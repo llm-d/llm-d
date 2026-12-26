@@ -395,7 +395,7 @@ spec:
                     - --moriio-decode-hosts=$(MORIIO_DECODE_HOSTS)
                     - --metrics-port=9095
                     - --zap-log-level=1
-                    - --secure-proxy=false
+                    - --secure-serving=false
                   env:
                     - *pod_ip
                     - *pod_namespace
