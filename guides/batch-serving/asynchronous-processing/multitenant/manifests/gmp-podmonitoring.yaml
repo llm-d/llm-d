@@ -15,6 +15,10 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: llm-d-async
+  targetLabels:
+    fromPod:
+      - from: app.kubernetes.io/instance
+        to: llm_d_async_instance
   endpoints:
     - port: metrics
       path: /metrics
