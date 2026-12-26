@@ -365,7 +365,7 @@ kubectl wait --for=condition=Available leaderworkerset/kimi-k3-1-${ACCELERATOR_T
 <!-- guide:deploy.monitoring start -->
 ```bash
 # only when MONITORING=true:
-kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring
+kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring
 ```
 <!-- guide:deploy.monitoring end -->
 
@@ -461,7 +461,7 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/model
 helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
 
 # only when MONITORING=true:
-kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring --ignore-not-found=true
 ```
 <!-- llm-d-cicd:skip start -->
 ```bash
