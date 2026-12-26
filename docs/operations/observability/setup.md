@@ -234,6 +234,28 @@ If `--managed-otel-scope` is not enabled on your cluster, you can deploy a stand
 
 For full tracing configuration across vLLM, the routing proxy, and the EPP, see [Trace Requests](./tracing.md).
 
+> [!NOTE]
+> **Exemplars on OpenShift:** User Workload Monitoring (OpenShift 4.15 and later) stores exemplars only when a `remoteWrite`
+> entry in the `user-workload-monitoring-config` ConfigMap sets `sendExemplars: true`. The Cluster Monitoring Operator then
+> enables Prometheus's `exemplar-storage` feature, which keeps up to 100,000 exemplars in memory; it has no other setting
+> for it. Grafana can read the exemplars from the remote write target, or in the cluster from the Thanos Querier endpoint
+> on port `9091` (Step 1). The namespace-scoped port `9092` does not forward `/api/v1/query_exemplars`, so a data source
+> on that port shows no exemplars.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: user-workload-monitoring-config
+  namespace: openshift-user-workload-monitoring
+data:
+  config.yaml: |
+    prometheus:
+      remoteWrite:
+        - url: https://<remote-write-endpoint>/api/v1/write
+          sendExemplars: true
+```
+
 ## Cleanup
 
 ```bash
