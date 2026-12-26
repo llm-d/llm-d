@@ -74,4 +74,4 @@ When HiCache is enabled (the SGLang path in the [tiered prefix cache guide](../.
 | `sglang:evicted_tokens_total` | Tokens evicted from GPU to host | Eviction traffic into the host tier |
 | `sglang:load_back_tokens_total` | Tokens loaded from host back to GPU | Confirms host tier blocks are being reused |
 | `sglang:load_back_duration_seconds` (histogram) | Time to load KV cache from host back to GPU | Slow load-back cuts into the TTFT gain from offloading |
-| `sglang:cached_tokens_total` | Cached prompt tokens by `cache_source` (`device`, `host`, `storage_<backend>`, or `total` when unsplit) | Attributes prefix cache hits to each tier |
+| `sglang:cached_tokens_total` | Cached prompt tokens by `cache_source` (`device`, `host`, `storage`, or `total` when unsplit) | Attributes prefix cache hits to each tier |
