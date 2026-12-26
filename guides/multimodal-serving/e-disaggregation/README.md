@@ -58,6 +58,8 @@ Choose between topologies:
   * [Prefill TP > Decode TP is not supported for most model architectures](../../../docs/operations/disaggregation/vllm.md#prefill-tp--decode-tp-is-not-supported)
   * [Decode-side stale NIXL agent cache after a prefill pod restart](../../../docs/operations/disaggregation/vllm.md#stale-nixl-agent-cache-after-a-prefill-pod-restart)
 
+In the NVIDIA GPU vLLM E/P/D profile, the decode worker [recomputes missing KV blocks locally](../../../docs/operations/disaggregation/vllm.md#prefill-instance-failure) if the transfer from prefill fails.
+
 ### Deployment Profiles
 
 | Engine | Topology | Accelerators | Model server | Router values | Details |
@@ -343,7 +345,7 @@ Once the Encode Worker processes a multimodal item, the EC Connector handles the
 This guide uses ECCPU connector. The ECCPU Connector is a distributed transfer mechanism that allows a consumer vLLM instance to efficiently fetch pre-computed encoder outputs from a remote producer instance
 using a high-performance NIXL data plane and ZMQ control plane. By sharing these cached outputs across CPU memory-mapped regions, it enables consumer instances to bypass redundant encoding tasks and speed up inference.
 
-The vLLM E/PD and E/P/D profiles use the upstream vLLM `v0.30.0` image (`docker.io/vllm/vllm-openai:v0.30.0`), set `VLLM_USE_V2_MODEL_RUNNER=1` on each vLLM instance that uses the ECCPU Connector (all instances in E/PD, encode and prefill in E/P/D) because the [ECCPU Connector](https://docs.vllm.ai/en/v0.30.0/features/ec_cpu_connector/) requires the V2 model runner, and configure it in P2P NIXL mode (`"ec_enable_nixl": true` and `ec_cpu_bytes`, the size of the shared CPU region).
+The NVIDIA GPU E/PD and E/P/D profiles use the [shared vLLM release](../../recipes/modelserver/components/images/gpu-vllm/release/kustomization.yaml). The [ECCPU Connector](https://docs.vllm.ai/en/v0.30.0/features/ec_cpu_connector/) requires the V2 model runner, so these profiles set `VLLM_USE_V2_MODEL_RUNNER=1` on all E/PD instances and on encode and prefill instances in E/P/D. They enable P2P NIXL mode with `"ec_enable_nixl": true` and set the size of the shared CPU region with `ec_cpu_bytes`.
 
 > [!IMPORTANT]
 > The P2P NIXL mode requires vLLM `v0.30.0` or later ([vllm-project/vllm#47941](https://github.com/vllm-project/vllm/pull/47941)). Earlier releases silently ignore `"ec_enable_nixl": true`: requests succeed, but the consumer encodes the media again. See [Confirm the EC Transfer](#3-confirm-the-ec-transfer-vllm-profiles).

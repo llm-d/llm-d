@@ -209,7 +209,7 @@ spec:
                     - "--tool-call-parser=openai"
                     - "--reasoning-parser=openai_gptoss"
                     - "--kv-transfer-config"
-                    - '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_buffer_device":"cuda","kv_connector_extra_config":{"backends":["UCX"]}}'
+                    - '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_load_failure_policy":"recompute","kv_buffer_device":"cuda","kv_connector_extra_config":{"backends":["UCX"]}}'
                     - "--no-disable-hybrid-kv-cache-manager"
                     - "--port=8200"
                     - "--shutdown-timeout=45"
