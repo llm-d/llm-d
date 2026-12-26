@@ -1,0 +1,39 @@
+# Replaces the model-pvc cache with the read-only shared HF cache at /mnt/hf_cache.
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: wide-ep-amd-vllm-dsv3
+spec:
+  roles:
+    - name: prefill
+      spec: &shared-hfc
+        leaderWorkerTemplate:
+          workerTemplate:
+            spec:
+              containers:
+                - name: vllm
+                  env:
+                    - name: HF_HOME
+                      $patch: delete
+                    - name: HF_HUB_CACHE
+                      value: /mnt/hf_cache
+                    - name: HF_HUB_OFFLINE
+                      value: "1"
+                  # volumeMounts is replaced as a whole list; restate the other mounts.
+                  volumeMounts:
+                    - name: dshm
+                      mountPath: /dev/shm
+                    - name: jit-cache
+                      mountPath: /var/cache/vllm
+                    - mountPath: /mnt/hf_cache
+                      name: shared-hfc
+                      readOnly: true
+              volumes:
+                - name: model-cache
+                  $patch: delete
+                - name: shared-hfc
+                  hostPath:
+                    path: /mnt/hf_cache
+                    type: Directory
+    - name: decode
+      spec: *shared-hfc
