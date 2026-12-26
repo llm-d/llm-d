@@ -54,11 +54,7 @@ Common shell/system variables don't need to be declared:
 The linter runs automatically via pre-commit hooks. You can also run it manually:
 
 ```bash
-# single script
-./scripts/lint-envvars.py docker/scripts/common/build-uccl.sh
-
-# multiple scripts
-./scripts/lint-envvars.py docker/scripts/**/*.sh
+./scripts/lint-envvars.py docker/scripts/<dir>/<script>.sh
 ```
 
 ## Dockerfile Validation
