@@ -543,7 +543,10 @@ The SGLang overlays build on a provider overlay under `modelserver/gpu/sglang/pr
 GKE A3 Ultra (`gke`) for most topologies, CoreWeave InfiniBand (`coreweave`) for
 `p2w1d1w1`/`p2w1d1w1-precise` (the SGLang parity of the vLLM precise rig, which also runs on
 CoreWeave); other providers need their own `providers/<name>` overlay (RDMA device
-requests, HCA selection, cache volumes). Every SGLang topology except `p2w1d1w1(-precise)`
+requests, HCA selection, cache volumes). The SGLang image is pinned to v1.0.0-cu130,
+validated on CoreWeave H200 (InfiniBand) with `p2w1d1w1-precise` and no HiCache; the
+GKE A3 Ultra (RoCE) topologies, which enable HiCache, have not been re-validated on this
+image. Every SGLang topology except `p2w1d1w1(-precise)`
 includes `hicache`, which enables
 the HiCache host-memory tier on prefill with `HICACHE_SIZE_GB_PER_RANK=100` (`direct` +
 `page_first_direct`). The SGLang components are:
