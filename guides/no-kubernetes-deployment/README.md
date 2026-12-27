@@ -67,7 +67,7 @@ or pulled from `ghcr.io/llm-d/llm-d-router-endpoint-picker`.
 export REPO_ROOT=$(realpath $(git rev-parse --show-toplevel))
 source ${REPO_ROOT}/guides/env.sh
 cd "${REPO_ROOT}/guides/no-kubernetes-deployment"
-export ENVOY_IMAGE=docker.io/envoyproxy/envoy:distroless-v1.33.2
+export ENVOY_IMAGE=docker.io/envoyproxy/envoy:distroless-v1.40.2
 export VLLM_IMAGE=vllm/vllm-openai:v0.31.0
 export MODEL=Qwen/Qwen3-32B
 ```
