@@ -223,15 +223,17 @@ Set both roles' scaling mode to `External` and the set to a single slice; the Sc
 ```bash
 # only when TOPOLOGY=pd-disaggregation:
 kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
-  | jq '.spec.slices = 1 | .spec.roles |= map(.scaling = {"mode": "External"})' \
-  | kubectl replace -f -
+  | jq '{spec: {slices: 1, roles: (.spec.roles | map(.scaling = {"mode": "External"}))}}' \
+  | kubectl patch disaggregatedset pd-disagg-vllm -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
 
 # only when TOPOLOGY=coord-disaggregation:
 kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
-  | jq '.spec.slices = 1 | .spec.roles |= map(if .name == "encode" then .spec.replicas = 0 else .scaling = {"mode": "External"} end)' \
-  | kubectl replace -f -
+  | jq '{spec: {slices: 1, roles: (.spec.roles | map(if .name == "encode" then .spec.replicas = 0 else .scaling = {"mode": "External"} end))}}' \
+  | kubectl patch disaggregatedset pd-disagg-coord -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
 ```
 <!-- guide:deploy.external_scaling end -->
+
+Applying the model server overlay again sets the roles back to `Static` and to the replica counts in the overlay. To keep autoscaling across updates, add the same change (`slices: 1`, the roles' `scaling` and, for coord-disaggregation, encode's `replicas: 0`) to your overlay before the next `kubectl apply -k`.
 
 ### 2. Create the TriggerAuthentication Secret (generic Kubernetes only)
 
@@ -367,8 +369,8 @@ kubectl delete secret prometheus-token -n ${NAMESPACE} --ignore-not-found=true
 
 # only when TOPOLOGY=pd-disaggregation:
 kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
-  | jq '.spec.roles |= map(del(.scaling))' \
-  | kubectl replace -f -
+  | jq '{spec: {roles: (.spec.roles | map(del(.scaling)))}}' \
+  | kubectl patch disaggregatedset pd-disagg-vllm -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
 ```
 <!-- guide:cleanup end -->
 
@@ -379,8 +381,8 @@ To return the coord set to its EPD shape, set encode's replicas back (2 in the g
 
 ```bash
 kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
-  | jq '.spec.roles |= map(if .name == "encode" then .spec.replicas = 2 else del(.scaling) end)' \
-  | kubectl replace -f -
+  | jq '{spec: {roles: (.spec.roles | map(if .name == "encode" then .spec.replicas = 2 else del(.scaling) end))}}' \
+  | kubectl patch disaggregatedset pd-disagg-coord -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
 ```
 
 ## Troubleshooting

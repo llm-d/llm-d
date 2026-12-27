@@ -78,11 +78,11 @@ Before proceeding, ensure you have:
 
    ```bash
    kubectl get disaggregatedset pd-disagg-vllm -n llm-d-pd-disaggregation -o json \
-     | jq '.spec.slices = 1 | .spec.roles |= map(.scaling = {"mode": "External"})' \
-     | kubectl replace -f -
+     | jq '{spec: {slices: 1, roles: (.spec.roles | map(.scaling = {"mode": "External"}))}}' \
+     | kubectl patch disaggregatedset pd-disagg-vllm -n llm-d-pd-disaggregation --type=merge --patch-file=/dev/stdin
    ```
 
-   The ScaledObjects then target the `pd-disagg-vllm-prefill` and `pd-disagg-vllm-decode` `DisaggregatedSetRoleScaler`s.
+   The ScaledObjects then target the `pd-disagg-vllm-prefill` and `pd-disagg-vllm-decode` `DisaggregatedSetRoleScaler`s. Applying the model server overlay again sets the roles back to `Static` and to the replica counts in the overlay. To keep autoscaling across updates, add `slices: 1` and each role's `scaling` to your overlay before the next `kubectl apply -k`.
 
 3. **The EPP plugins that emit the prefill signal** — `inflight-load-producer` (publishes `llm_d_epp_inflight_tokens`) and `prefix-cache-affinity-filter` (carries `peakPrefillThroughput`). **Both base guides already register these in their shipped router values**, so no EPP change is required beyond calibrating `peakPrefillThroughput` below. If you built your own router config, add them.
 

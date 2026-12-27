@@ -38,16 +38,16 @@ deploy:
     - when: {TOPOLOGY: [pd-disaggregation]}
       run: |
         kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
-          | jq '.spec.slices = 1 | .spec.roles |= map(.scaling = {"mode": "External"})' \
-          | kubectl replace -f -
+          | jq '{spec: {slices: 1, roles: (.spec.roles | map(.scaling = {"mode": "External"}))}}' \
+          | kubectl patch disaggregatedset pd-disagg-vllm -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
     # PD-only Coordinator: also set encode to 0, in the same change. LWS requires
     # the Static roles of a set to be all zero or all non-zero and exempts External
     # roles, so encode 0 is accepted only together with External prefill and decode.
     - when: {TOPOLOGY: [coord-disaggregation]}
       run: |
         kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
-          | jq '.spec.slices = 1 | .spec.roles |= map(if .name == "encode" then .spec.replicas = 0 else .scaling = {"mode": "External"} end)' \
-          | kubectl replace -f -
+          | jq '{spec: {slices: 1, roles: (.spec.roles | map(if .name == "encode" then .spec.replicas = 0 else .scaling = {"mode": "External"} end))}}' \
+          | kubectl patch disaggregatedset pd-disagg-coord -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
 
   # Generic Kubernetes only: KEDA needs a bearer token + CA to reach the bundled
   # kube-prometheus-stack over HTTPS. Extract them from the Prometheus
@@ -112,5 +112,5 @@ cleanup:
   - when: {TOPOLOGY: [pd-disaggregation]}
     run: |
       kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
-        | jq '.spec.roles |= map(del(.scaling))' \
-        | kubectl replace -f -
+        | jq '{spec: {roles: (.spec.roles | map(del(.scaling)))}}' \
+        | kubectl patch disaggregatedset pd-disagg-vllm -n ${NAMESPACE} --type=merge --patch-file=/dev/stdin
