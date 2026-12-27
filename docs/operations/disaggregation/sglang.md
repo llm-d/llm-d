@@ -117,11 +117,10 @@ Given the compute intensity and duration of inference requests, model servers su
 In a disaggregation setup this is more complicated, because the resources associated with a request are spread across the prefill and decode instances. With SGLang, the Routing Proxy Sidecar holds the decode request open for the client while the prefill request runs asynchronously in the background. When the client disconnects:
 
 - The decode instance aborts the in-flight request and releases its tree cache.
-- The prefill instance frees the room's tree cache once its KV transfer reaches a terminal state. On the NIXL transfer backend used by this guide, a prefill whose decode disconnected *before* initiating the transfer has no timeout that reclaims it (see the note below). The periodic `SGLANG_DISAGGREGATION_BOOTSTRAP_ENTRY_CLEANUP_INTERVAL` (default `120s`) only evicts stale bookkeeping entries from the bootstrap server, not GPU KV cache.
+- The decode instance also sends an abort message to the prefill. The prefill marks the room as failed, aborts the request, and releases the tree cache it holds for it. The message is best-effort; if it is lost before the decode has sent its KV indices, `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` ends the room instead (see [Decode Instance Failure](#decode-instance-failure)). The periodic `SGLANG_DISAGGREGATION_BOOTSTRAP_ENTRY_CLEANUP_INTERVAL` (default `120s`) only evicts stale bookkeeping entries from the bootstrap server, not GPU KV cache.
 
 > [!NOTE]
-> This differs from vLLM, which sends an explicit `NIXL.send_notif` to free the prefill-side KV cache on abort. With the NIXL transfer backend, SGLang has no equivalent prefill-side abort signal: if a request is cancelled after the decode has been paired but before it initiates the transfer, the prefill can hold that room's KV cache until the prefill pod is restarted.
-> This is analogous to vLLM's `VLLM_NIXL_ABORT_REQUEST_TIMEOUT` stranding window, except that vLLM bounds it with a timeout (default `480s`) whereas NIXL-backed SGLang does not. The `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` that bounds prefill-side reclaim is implemented for the Mooncake and Mori transfer backends, not NIXL.
+> On the NIXL transfer backend used by this guide, the prefill handles the abort message since SGLang v0.5.16 ([sgl-project/sglang#30352](https://github.com/sgl-project/sglang/pull/30352)) and applies the bootstrap timeout since v0.5.18 ([sgl-project/sglang#34692](https://github.com/sgl-project/sglang/pull/34692)). vLLM bounds the same window with a lease, see [vLLM: Decode Instance Failure](vllm.md#decode-instance-failure).
 
 ## Fault Tolerance
 
@@ -157,9 +156,11 @@ sequenceDiagram
 
 ### Decode Instance Failure
 
-While a decode failure is unlikely to crash a prefill instance, there is a risk of KV cache memory being stranded on the prefill, since the prefill holds the tree cache for a room until it has written the KVs to the decode and the transfer completes.
+While a decode failure is unlikely to crash a prefill instance, there is a risk of KV cache memory being stranded on the prefill, since the prefill holds the tree cache for a room from the start of its prefill until it has written the KVs to the decode and the transfer completes.
 
-A decode that is still alive but waiting on a failed or slow transfer protects itself with `SGLANG_DISAGGREGATION_WAITING_TIMEOUT` (default `300s`): if it never receives the KV-transfer-done signal after bootstrapping, it aborts the request and releases its own tree cache. The prefill side frees a room once its transfer reaches a terminal state - a failed NIXL transfer marks the room `KVPoll.Failed`, and the prefill aborts and releases the tree cache. If the decode dies *before* it initiates the transfer, however, the prefill room never reaches a terminal state on the NIXL backend.
+A decode that is still alive but waiting on a failed or slow transfer protects itself with `SGLANG_DISAGGREGATION_WAITING_TIMEOUT` (default `300s`): if it never receives the KV-transfer-done signal after bootstrapping, it aborts the request and releases its own tree cache. The prefill side frees a room once its transfer reaches a terminal state - a failed NIXL transfer marks the room `KVPoll.Failed`, and the prefill aborts and releases the tree cache.
+
+If the decode dies *before* it sends its KV indices, the prefill room stays in the bootstrap state until `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` (default `300s`) expires. The prefill then fails the request. By default the prefill does not run a request in this state, so the room holds no tree cache; only with `--optimistic-prefill-attempts` above `0` can the prefill run first.
 
 ```mermaid
 sequenceDiagram
@@ -169,14 +170,14 @@ sequenceDiagram
 
     R->>P: Prefill request (async)
     R->>D: Decode request (sync)
-    P-->>P: Run prefill (holds tree cache for room)
+    P-->>P: Room waits for KV indices
     note over D: D crashes before sending KV indices
-    note over P: NIXL backend has no reclaim timeout
-    P-->>P: Tree cache held until pod restart
+    note over P: BOOTSTRAP_TIMEOUT expires
+    P-->>P: Fail the request and close the room
 ```
 
-> [!WARNING]
-> On the NIXL transfer backend used by this guide, a prefill room whose decode died before initiating the transfer is not reclaimed automatically; it holds its tree cache until the prefill pod is restarted. The `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` (default `300s`) that bounds this stranding is implemented for the Mooncake and Mori transfer backends, not NIXL. This is comparable to the decode-failure stranding documented for vLLM, which bounds it with `VLLM_NIXL_ABORT_REQUEST_TIMEOUT` (default `480s`).
+> [!NOTE]
+> The same timeout also fails healthy requests when the decode workers are overloaded: a decode sends its KV indices only after it has reserved KV cache for the request. If the prefill log shows `timed out after ... in KVPoll.Bootstrapping` while the decode is running, add decode capacity or raise `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` on the prefill. SGLang v0.5.17 and earlier do not apply this timeout on the NIXL backend, and a room whose decode died stays open until the prefill pod is restarted.
 
 ## Rollouts
 
@@ -202,5 +203,5 @@ The values below are set as environment variables on the model server pods (the 
 | `SGLANG_DISAGGREGATION_HEARTBEAT_INTERVAL` | `5s` | decode | How often decode workers health-check prefill bootstrap servers (minimum `2s`). Lower it to detect dead prefills faster. |
 | `SGLANG_DISAGGREGATION_HEARTBEAT_MAX_FAILURE` | `2` | decode | Consecutive heartbeat failures before a prefill is marked offline (minimum `1`). |
 | `SGLANG_DISAGGREGATION_WAITING_TIMEOUT` | `300s` | decode | How long a decode waits for the KV-transfer-done signal before aborting and releasing its tree cache. Enforced on the NIXL backend. |
-| `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` | `300s` | prefill | How long a prefill waits for the decode's KV indices before aborting and releasing its tree cache. Implemented for the Mooncake and Mori backends only - **not** NIXL. |
+| `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT` | `300s` | prefill | How long a prefill waits for the decode's KV indices before it fails the request and releases any tree cache held for it. Enforced on the NIXL backend since SGLang v0.5.18. |
 | `SGLANG_DISAGGREGATION_BOOTSTRAP_ENTRY_CLEANUP_INTERVAL` | `120s` | prefill | How often the bootstrap server evicts stale routing bookkeeping entries. Does not free GPU KV cache. |
