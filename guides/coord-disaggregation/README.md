@@ -351,6 +351,7 @@ helm install ${GUIDE_NAME} \
     -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
     -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml \
     -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/caller-auth.values.yaml \
+    --set router.proxy=null \
     --set provider.name=${PROVIDER_NAME} \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```
@@ -447,6 +448,7 @@ for ROLE in encode prefill decode; do
       -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
       -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/${GUIDE_NAME}-${ROLE}.values.yaml \
       -f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/caller-auth.values.yaml \
+      --set router.proxy=null \
       --set provider.name=${PROVIDER_NAME} \
       -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 done

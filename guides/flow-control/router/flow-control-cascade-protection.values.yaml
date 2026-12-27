@@ -59,7 +59,7 @@ router:
           - type: utilization-detector
             parameters:
               queueDepthThreshold: 8
-              kvCacheUtilThreshold: 0.85
+              kvCacheUtilThreshold: 1.0
               metricsStalenessThreshold: "2s"
               headroom: 0.0
 

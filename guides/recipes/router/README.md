@@ -68,10 +68,14 @@ helm install <release-name> \
   ${ROUTER_GATEWAY_CHART} \
   -f ${REPO_ROOT}/guides/recipes/router/base.values.yaml \
   -f ${REPO_ROOT}/guides/<your-guide>/router/<your-guide>.values.yaml \
+  --set router.proxy=null \
   --set provider.name=<none|gke|agentgateway|istio> \
   -n ${NAMESPACE} \
   --version ${ROUTER_CHART_VERSION}
 ```
+
+`router.proxy=null` clears the proxy settings that `base.values.yaml` carries for the standalone
+chart. The gateway chart renders no proxy and rejects those keys, naming the first one it finds.
 
 `provider.name` selects gateway-provider-specific resources in the chart: `gke` renders a
 `HealthCheckPolicy` (required on GKE; without it the load balancer health check fails against
