@@ -60,7 +60,7 @@ Fleet operations that layer onto any deployment above. See [Operations](../docs/
 
 ### Roll Out Updates Safely
 
-* [Rollouts](./rollouts/README.md) - Blue-Green updates with HTTPRoute traffic splitting and LoRA adapter rollouts with `InferenceModelRewrite`.
+* [Rollouts](./rollouts/README.md) - Blue-Green updates with HTTPRoute traffic splitting and LoRA adapter rollouts with `InferenceModelRewrite`, and P/D rollouts with DisaggregatedSet.
 
 ### Manage Traffic and Tenants
 

@@ -30,7 +30,7 @@ Three building blocks handle this:
 | Extra capacity | At most each role's `maxSurge` | The new version's canary shape, for as long as you hold it |
 | Router scope | The set's name label | A label shared by both sets |
 
-Use the automatic rolling update for routine changes. Use the manual canary when you want to bake a new version on a slice of traffic before committing to it, for example a new vLLM version, KV connector or driver.
+Use the automatic rolling update for routine changes. Use the manual canary when you want to bake a new version on a slice of traffic before committing to it, for example a new vLLM version, KV connector or driver. To give the candidate a fixed share of traffic whatever its size, or to send chosen tenants to it, add a traffic split to the manual canary ([Strategy C](#strategy-c-traffic-canary-with-trafficsplit)).
 
 ## Prerequisites
 
@@ -73,6 +73,7 @@ Settings to decide:
 * **`revisionGating.mode`** sets how traffic is shared between revisions while both serve:
   * `max-role` weights each revision by its Ready pods of the globally most numerous role. Use it for a stable, asymmetric ratio such as 2P:10D.
   * `sum` weights each revision by all of its Ready pods. Use it when role ratios change during the rollout.
+* **`revisionGating.affinity.mode`**: `prefix` keeps the turns of one session on one revision, so a session does not lose its KV cache when traffic shifts between revisions. Leave it unset when a few session keys carry most traffic. See [Revision Affinity](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/requesthandling/screener/disaggregatedsetrollout/README.md#revision-affinity).
 * **`revisionGating.disableCoordination`**: leave it unset unless you run one EPP, or separate prefill and decode EPPs with sequential P/D. Multi-replica EPPs with parallel E/P/D requests need coordination through a shared syncer. See the [screener README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/requesthandling/screener/disaggregatedsetrollout/README.md#request-lifecycle).
 
 > [!IMPORTANT]
@@ -254,6 +255,51 @@ kubectl delete disaggregatedset ${SET}-v1 -n ${NAMESPACE}
 
 > [!WARNING]
 > Do not re-apply an overlay in the middle of a rollout. The overlay's `replicas` are only the admission shape; applying it again resets that set to them.
+
+## Strategy C: Traffic Canary with `trafficSplit`
+
+In [Strategy B](#strategy-b-manual-canary-with-two-disaggregatedsets) each version's share of traffic follows its Ready pod count: a 1P+1D canary next to 2P+2D serves about 33%. `revisionGating.trafficSplit` sets the canary's share directly, whatever its size, and can route chosen tenants to it. LeaderWorkerSet `rolloutStrategy.canary.percent` sets the share of groups on the new revision, not a share of traffic.
+
+Strategy C uses the two sets of Strategy B. Each set is a traffic class, named by its `disaggregatedset.x-k8s.io/name` pod label. It requires an llm-d-router chart and EPP image later than `v1.1.0`.
+
+**Enable live reload.** Set `router.epp.watchConfigFile: true` and move the EPP config from `pluginsCustomConfig` to the structured `pluginsConfig`; the chart reloads only `pluginsConfig`. Start the candidate at 0%:
+
+```yaml
+router:
+  epp:
+    watchConfigFile: true
+    pluginsConfigFile: pd-config.yaml
+    pluginsConfig:                # the content of pd-config.yaml, as YAML
+      apiVersion: llm-d.ai/v1
+      kind: EndpointPickerConfig
+      plugins:
+      - type: disaggregatedset-rollout-screener
+        parameters:
+          scope:
+            labelSelector: "llm-d.ai/guide=pd-disaggregation"
+          revisionGating:
+            mode: max-role
+            requiredRoles: [prefill, decode]
+            trafficSplit:
+              percent:              # share of all other traffic; start at 0
+                pd-disagg-vllm-v1: 0
+              routes:               # optional: these tenants always go to v1
+              - to: pd-disagg-vllm-v1
+                values: [team-a]    # matched against x-llm-d-inference-fairness-id
+      # ...the existing plugins, unchanged
+```
+
+Enabling the watcher rolls the EPP once. After that, a `helm upgrade` that changes only `trafficSplit` reloads the running EPP in place, within one to two minutes (the kubelet's ConfigMap sync). Any other change to the EPP config rolls the EPP.
+
+1. **Admit `v1`** as in Strategy B step 2. At 0% it takes traffic only from the routed tenants.
+2. **Test with the routed tenants** (optional). Set or strip `x-llm-d-inference-fairness-id` at the gateway, or any client can choose the canary.
+3. **Raise the percent** (for example 5, 25, 50) with one `helm upgrade` per step, and verify each step (see [Verify a Rollout](#verify-a-rollout)). The percent holds whatever the size of `v1`, so keep it within what the `v1` groups can serve.
+4. **Grow `v1`** (`scale v1 2`), then set its percent to `100`.
+5. **Retire `v0`** as in Strategy B step 6, then remove `trafficSplit`.
+
+**To abort**, set the percent of `v1` to `0` and remove its routes, wait until every EPP replica has reloaded, then scale `v1` to zero and delete it. Scaling `v1` down while it takes traffic can fail in-flight requests.
+
+**Check a reload.** `llm_d_epp_config_reload_total{result="success"}` increases on each EPP replica, or its log shows `config reload completed` with `"result":"success"`. The EPP refuses an invalid edit (`result="invalid"`) and keeps serving the last valid split.
 
 ## Verify a Rollout
 
