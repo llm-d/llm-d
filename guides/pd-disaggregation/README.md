@@ -44,6 +44,7 @@ This guide includes configurations for the following accelerator and model serve
 | Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | Hygon HCU · SGLang 1P (TP=4) + 1D (TP=4) · Mooncake over RoCE |
 | Biren GPU | `biren` | `Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8` | 🟡 community | — | 166M · 1P+1D, each TP=4 · NixlConnector over RDMA (UCX_TLS=rc_v) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | MTT S5000 · vLLM 1P TP=4 + 1D TP=4, Mooncake TCP; SGLang 1P+1D TP=8, Mooncake RDMA |
+| Huawei Ascend | `ascend/910b3` | `Qwen3-32B` | 🟡 community | 🟡 community | 910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric |
 | Rebellions NPU | `npu` | `MiniMaxAI/MiniMax-M2.7` | 🟡 community | — | 4 NPUs + 1 RoCE VF per pod via DRA · 1P (PP=4) + 1D (DP=4, EP) · RblnNixlConnector |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
@@ -66,6 +67,8 @@ P/D disaggregation requires a KV transfer connector to move KV cache blocks from
 | NixlConnector | `biren/vllm/base` | RDMA (`UCX_TLS=rc_v`) | Biren 166M, `kv_buffer_device=cpu`. See the [Biren tab](#2-deploy-the-model-server). |
 | MooncakeConnector | `mthreads/vllm/base` | TCP via Mooncake MUSA transport | MTT S5000 compatibility path; requires the same TP on prefill and decode. The `mthreads/vllm/rdma-sriov` overlay switches the same topology to RDMA over an SR-IOV VF. See the [Moore Threads tab](#2-deploy-the-model-server). |
 | SGLang mooncake | `mthreads/sglang/base`, `hygon/sglang/base` | RDMA via Mooncake Transfer Engine | SGLang `--disaggregation-transfer-backend mooncake` (not vLLM `MooncakeConnector`). Same TP on prefill and decode. |
+| MooncakeConnectorV1 | `ascend/910b3/vllm/base` | Host networking on the same node | Two whole NPUs per role. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
+| SGLang ascend | `ascend/910b3/sglang/base` | Ascend MemFabric | Headless Service for the MemFabric store. See the [Huawei Ascend tab](#2-deploy-the-model-server). |
 | SGLang raiden | `tpu/v7/sglang` | TCP over DCN via tpu-sync | SGLang `--disaggregation-transfer-backend raiden` on Torch TPU; the decode pulls each chunk's pages as the prefill commits them. See the [Google TPU tab](#2-deploy-the-model-server). |
 
 NIXL works over TCP, but RDMA networking (InfiniBand, RoCE, EFA) is **highly recommended** for production.
@@ -130,7 +133,7 @@ git clone https://github.com/llm-d/llm-d.git && cd llm-d && git checkout ${BRANC
 | `amd` | `nixl/base`, `nixl/oci`, `nixl/tensorwave`, `moriio/base` |
 | `xpu` | `base`, `rdma` |
 | `tpu/v5p`, `tpu/v6`, `tpu/v7`, `tpu/v7-dynamic-slice` | `gke` |
-| `iluvatar`, `metax`, `hygon`, `biren`, `npu` | `base` |
+| `iluvatar`, `metax`, `hygon`, `biren`, `ascend/910b3`, `npu` | `base` |
 | `mthreads` | `base`, `rdma-sriov` |
 
 - `base`: generic Kubernetes cluster.
@@ -152,7 +155,7 @@ export NAMESPACE=llm-d-pd-disaggregation
 export MONITORING=false # options: false, true
 export MONITORING_VALUES=
 export ACCELERATOR_VALUES=
-export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, iluvatar, metax, hygon, biren, mthreads, npu
+export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, iluvatar, metax, hygon, biren, mthreads, ascend/910b3, npu
 export MODEL_SERVER=vllm # options: vllm, sglang
 export INFRA_PROVIDER=base # options: base, gke, gke/a4x, gke/a4xmax, coreweave, aws, cks-mooncake, nixl/base, nixl/amd-ci, nixl/oci, nixl/tensorwave, moriio/base, moriio/amd-ci, moriio/amd-ci-1p1d-tp8, rdma, rdma-sriov; valid values per accelerator: table above
 export MODEL=openai/gpt-oss-120b # set to the model your accelerator serves (Supported Accelerators and Model Servers table); the AMD MoRIIO overlays (INFRA_PROVIDER=moriio/*) serve Qwen/Qwen3-32B
@@ -286,6 +289,16 @@ export ACCELERATOR_VALUES="-f ${REPO_ROOT}/guides/${GUIDE_NAME}/router/tpu-v7.va
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.accelerator_values[1] end -->
+
+**(Huawei Ascend 910B3 vLLM only) Set the router target ports** for the Decode sidecar and Prefill API on the shared node IP:
+
+<!-- guide:deploy.accelerator_values[2] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+export ACCELERATOR_VALUES="--set router.modelServers.targetPorts[0].number=8001 --set router.modelServers.targetPorts[1].number=8002"
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.accelerator_values[2] end -->
 
 **Deploy the router** in [Standalone Mode](../../docs/architecture/router/proxy.md), with an Envoy sidecar in front of the router. The release name `${GUIDE_NAME}` is mandatory: the `InferencePool` selector matches a guide label that pairs with this release. To front the router with a Kubernetes Gateway instead, see Gateway Mode in the [Optimized Baseline](../optimized-baseline/README.md#1-deploy-the-llm-d-router).
 
@@ -636,6 +649,37 @@ The routing sidecar sets `bootstrap_host` to the InferencePool **Pod IP**. Moonc
 Edit the overlay's example values before applying: the VF PCI addresses and IPAM in its `network-attachment-definitions.yaml`, the per-role `device_name` (`mlx5_10`/`mlx5_11`) in its role patches, and pin both roles to the same node. Use it only when the cluster provides RDMA; the TCP base needs none of these. On the RDMA path the vLLM log shows `The Mooncake Transfer Engine is using rdma as its protocol.`
 
 Treat the vLLM path as a compatibility smoke test until a clean multi-hour soak and hardware-specific calibration have been completed.
+
+</details>
+<details data-when="ACCELERATOR_TYPE=ascend/910b3">
+<summary><b>Huawei Ascend</b></summary>
+
+<!-- guide:deploy.modelserver.ascend[0] start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+kubectl apply -n ${NAMESPACE} \
+  -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.modelserver.ascend[0] end -->
+
+Set `ACCELERATOR_TYPE=ascend/910b3`, `MODEL_SERVER=vllm` or `sglang`, `INFRA_PROVIDER=base`, and `MODEL=Qwen3-32B`.
+
+**Requirements:**
+
+- One Linux ARM64 Ascend 910B3 node with four whole NPUs (two per role). Decode requires a Prefill Pod from the same deployment on its node. If capacity varies across nodes, constrain Prefill to a node with four free NPUs.
+- A device plugin that exposes whole NPUs as `huawei.com/Ascend910B3`.
+
+**Configuration notes:**
+
+- vLLM uses host networking. Set the socket interfaces on both roles to the interface carrying the node IP (default `bond0`). Reserve `8002` for Prefill, `8001` for the Decode sidecar, `8200` for the Decode engine, and `30000–30001` and `30100–30101` for KV handshakes. The sidecar forwards request metadata and the engine transfers KV via `MooncakeConnectorV1`.
+- SGLang uses separate Pod IPs and port `8000` for both Router endpoints. Decode discovers the single Prefill's MemFabric store through a headless Service on `22222`. The bootstrap port is `34000`.
+- Replacing a role briefly interrupts serving on a four-NPU node.
+
+**Verification notes:**
+
+- For vLLM, Prefill serves metrics on port `8002` (instead of `8000`) and Decode serves on `8200`. Confirm the Router selects both roles on the shared node IP by port (`8002`/`8001`) and Decode logs show successful `MooncakeConnectorV1` KV reads on both Decode ranks.
+- For SGLang, check positive deltas on Prefill `sglang:kv_transfer_total_mb_sum` and Decode `sglang:per_stage_req_latency_seconds_count{stage="decode_transferred"}` with no transfer failures.
 
 </details>
 <!-- tabs:end -->

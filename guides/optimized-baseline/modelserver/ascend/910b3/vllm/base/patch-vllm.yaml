@@ -1,0 +1,124 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 4200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          imagePullPolicy: IfNotPresent
+          command:
+            - bash
+            - -ec
+            - |
+              source /usr/local/Ascend/ascend-toolkit/set_env.sh
+              if [ -f /usr/local/Ascend/nnal/atb/set_env.sh ]; then
+                source /usr/local/Ascend/nnal/atb/set_env.sh
+              fi
+              exec "$@"
+            - --
+            - python
+            - -m
+            - vllm.entrypoints.openai.api_server
+          args:
+            - --model
+            - Qwen/Qwen3-32B
+            - --served-model-name
+            - Qwen3-32B
+            - --host
+            - 0.0.0.0
+            - --port
+            - '8000'
+            - --tensor-parallel-size
+            - '2'
+            - --max-model-len
+            - '4096'
+            - --gpu-memory-utilization
+            - '0.85'
+            - --enforce-eager
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+                  optional: true
+            - name: PYTORCH_NPU_ALLOC_CONF
+              value: expandable_segments:True
+            - name: HCCL_SOCKET_IFNAME
+              value: eth0
+            - name: GLOO_SOCKET_IFNAME
+              value: eth0
+          ports:
+            - containerPort: 8000
+              name: modelserver
+              protocol: TCP
+          securityContext:
+            privileged: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+          resources:
+            limits:
+              cpu: '16'
+              huawei.com/Ascend910B3: '2'
+              memory: 128Gi
+            requests:
+              cpu: '16'
+              huawei.com/Ascend910B3: '2'
+              memory: 128Gi
+          volumeMounts:
+            - mountPath: /dev/shm
+              name: shm
+            - mountPath: /.config
+              name: metrics-volume
+            - mountPath: /usr/local/Ascend/driver
+              name: ascend-driver
+              readOnly: true
+            - mountPath: /usr/local/Ascend/firmware
+              name: ascend-firmware
+              readOnly: true
+          startupProbe:
+            failureThreshold: 120
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 30
+            httpGet:
+              path: /health
+              port: modelserver
+          livenessProbe:
+            failureThreshold: 10
+            periodSeconds: 30
+            timeoutSeconds: 30
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+            periodSeconds: 30
+            timeoutSeconds: 30
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        kubernetes.io/os: linux
+      terminationGracePeriodSeconds: 60
+      volumes:
+        - emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
+          name: shm
+        - emptyDir: {}
+          name: metrics-volume
+        - hostPath:
+            path: /usr/local/Ascend/driver
+            type: Directory
+          name: ascend-driver
+        - hostPath:
+            path: /usr/local/Ascend/firmware
+            type: Directory
+          name: ascend-firmware
