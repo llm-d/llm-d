@@ -17,11 +17,13 @@ This directory contains Kustomize Components that define the **default container
 ├── amd-vllm-omni
 │   └── release
 ├── ascend-sglang
-│   └── a3
-│       └── release
+│   ├── a3
+│   │   └── release
+│   └── release
 ├── ascend-vllm
-│   └── a3
-│       └── release
+│   ├── a3
+│   │   └── release
+│   └── release
 ├── coordinator
 │   ├── nightly
 │   └── release

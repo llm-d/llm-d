@@ -202,8 +202,11 @@ CPU-only inference is supported for deployments without GPU accelerators. This e
 
 ## Huawei Ascend
 
-### Ascend 910C
+The Ascend community profiles load `Qwen/Qwen3-32B` on one Linux ARM64 node. Set `MODEL=Qwen3-32B` for requests.
+[Optimized Baseline](../../guides/optimized-baseline/README.md#2-deploy-the-model-server) uses one vLLM replica at TP=2.
+[P/D Disaggregation](../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) uses one Prefill and one Decode at TP=2 per role with Mooncake for vLLM or MemFabric for SGLang.
 
-The `ascend/910c` community overlays serve `Qwen/Qwen3-32B` as `Qwen3-32B` on Linux ARM64.
-[Optimized Baseline](../../guides/optimized-baseline/README.md#2-deploy-the-model-server) uses one dual-die Atlas A3 card for a vLLM TP=2 replica.
-[P/D Disaggregation](../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) uses two cards on one node, one per TP=2 role, with Mooncake for vLLM or MemFabric for SGLang.
+| `ACCELERATOR_TYPE` | Optimized Baseline | P/D Disaggregation |
+| --- | --- | --- |
+| `ascend/910b3` | Two whole NPUs | Four whole NPUs (two per role) |
+| `ascend/910c` | One dual-die Atlas A3 card | Two dual-die Atlas A3 cards (one per role) |
