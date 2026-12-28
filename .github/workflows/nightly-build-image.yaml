@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: 'Platforms to build (comma-separated: xpu,xpu-omni,sglang-xpu,all)'
+        description: 'Platforms to build (comma-separated: rdma-tools,all)'
         required: false
-        default: 'xpu'
+        default: 'rdma-tools'
         type: string
       pr_number:
         description: 'PR number (set automatically by /test-nightly)'

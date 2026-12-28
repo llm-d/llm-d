@@ -54,7 +54,7 @@ spec:
             - '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":94489280512,"offload_prompt_only":false,"self_describing_kv_events":true,"secondary_tiers":[{"type":"p2p","host":"$(POD_IP)","port":7777}]}}'
             # KV events feed the router's precise prefix index (per-pod ZMQ PUB).
             - --kv-events-config
-            - '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@openai/gpt-oss-120b"}'
+            - '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@openai/gpt-oss-120b"}'
             - --shutdown-timeout=45
           env:
             - name: HF_TOKEN
@@ -83,10 +83,6 @@ spec:
               value: "0"
             - name: KV_EVENTS_ENDPOINT
               value: "tcp://*:5556"
-            # Used in the kv-events topic so pods are identified by their
-            # inference endpoint; matches the sidecar proxy port.
-            - name: POD_PORT
-              value: "8000"
             - name: DO_NOT_TRACK
               value: "1"
           resources:

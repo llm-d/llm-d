@@ -8,6 +8,9 @@
 # co-located `vllm launch render` process on :8089 for EPP's token-producer.
 # KV blocks are shared across Prefill and Decode replicas via MultiConnector (NixlConnector
 # kv_producer + MooncakeStoreConnector kv_both over RDMA).
+# The vLLM arguments pass JSON objects as single values, so the lines carrying
+# them cannot be wrapped without changing the command.
+# yamllint disable rule:line-length
 apiVersion: leaderworkerset.x-k8s.io/v1
 kind: LeaderWorkerSet
 metadata:
@@ -102,7 +105,7 @@ spec:
                   --max-num-seqs 32 \
                   --speculative-config '{"model":"Inferact/Kimi-K3.1-Pro-DSpark-preview","num_speculative_tokens":5,"method":"dspark","draft_sample_method":"probabilistic"}' \
                   --kv-transfer-config '{"kv_connector":"MultiConnector","kv_role":"kv_both","kv_load_failure_policy":"recompute","kv_connector_extra_config":{"connectors":[{"kv_connector":"NixlConnector","kv_role":"kv_producer","kv_load_failure_policy":"fail","kv_buffer_device":"cuda","kv_connector_extra_config":{"enforce_handshake_compat":false,"enable_cross_layers_blocks":false}},{"kv_connector":"MooncakeStoreConnector","kv_role":"kv_both","kv_load_failure_policy":"recompute","kv_connector_extra_config":{"load_async":true,"lookup_async":true,"enable_cross_layers_blocks":false,"enable_offload":false}}]}}' \
-                  --kv-events-config "{\"enable_kv_cache_events\":true,\"publisher\":\"zmq\",\"endpoint\":\"tcp://*:5557\",\"topic\":\"kv@${POD_IP}:8000@moonshotai/Kimi-K3.1-Pro\",\"buffer_steps\":10000}" \
+                  --kv-events-config "{\"enable_kv_cache_events\":true,\"publisher\":\"zmq\",\"endpoint\":\"tcp://*:5557\",\"topic\":\"kv@moonshotai/Kimi-K3.1-Pro\",\"buffer_steps\":10000}" \
                   --shutdown-timeout 45
             env: &env
               - name: POD_IP

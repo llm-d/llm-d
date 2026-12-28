@@ -270,6 +270,7 @@ helm install ${GUIDE_NAME} \
   ${ROUTER_GATEWAY_CHART} \
   ${ROUTER_BASE_VALUES} \
   ${ROUTER_VALUES} \
+  --set router.proxy=null \
   --set provider.name=gke \
   --set httpRoute.create=true \
   --set httpRoute.inferenceGatewayName=llm-d-inference-gateway \

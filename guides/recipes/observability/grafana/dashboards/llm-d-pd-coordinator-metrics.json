@@ -1182,7 +1182,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(vllm:nixl_num_failed_transfers) or vector(0)",
+          "expr": "sum(vllm:nixl_num_failed_transfers_total) or vector(0)",
           "refId": "A",
           "legendFormat": "Failed Transfers",
           "instant": false

@@ -30,14 +30,14 @@ Because the system works collaboratively with the application, we use distinct, 
 By enabling multiple discrete RL jobs to safely time-share the same physical hardware footprint, we convert "ghost capacity" into active throughput. Early-stage production proofs have demonstrated dramatic efficiency gains.
 
 | Metric | Value |
-| :--- | :--- |
+| --- | --- |
 | **Relative Duty Cycle Increase** | +30% |
 | **Warm Context Swap Time** | < 1.0s |
 | **Impact to Step Throughput** | None |
 
 In benchmark testing, interleaving two independent sampler workloads on a single node elevated the actual hardware duty cycle from a baseline of 41% to 71%, with a theoretical peak of ~95% under idealized phase alignments. Critically, because the active job has exclusive access to the GPU during its compute window, there is zero degradation to token generation or training step throughput.
 
-**Value Delivered**
+### Value Delivered
 
 * **Preserve Developer Velocity:** Researchers retain their predictable, on-policy pipelines, ensuring high experiment success rates and straightforward debugging.
 * **Reclaim Quota and Capital:** Reclaim the stranded capacity of traditional RL loops. A static cluster footprint can support drastically more concurrent jobs.
@@ -48,7 +48,7 @@ In benchmark testing, interleaving two independent sampler workloads on a single
 Setup:
 
 | Parameter | Specification |
-| :--- | :--- |
+| --- | --- |
 | **Framework & Algo** | veRL / GRPO |
 | **Trainer / Sampler** | PyTorch FSDP / vLLM |
 | **Model & Dataset** | Qwen2.5-0.5B-Instruct / GSM8K |
@@ -61,7 +61,7 @@ Results summary:
 * 33% decrease in total execution time for 2 independent RL jobs
 * 3-6% increase in phase duration (inline with noise observed in phase duration within the baseline runs)
 
-|     Baseline          |  Timeslice   |
-:-------------------------:|:-------------------------:
-|![Duty cycles baseline](https://github.com/aishukamal/rl-time-slicing/blob/main/time-slicing-proposal/image3.png?raw=true) | ![Duty cycles timeslice](https://github.com/aishukamal/rl-time-slicing/blob/main/time-slicing-proposal/image2.png?raw=true) |
+| Baseline | Timeslice |
+| --- | --- |
+| ![Duty cycles baseline](https://github.com/aishukamal/rl-time-slicing/blob/main/time-slicing-proposal/image3.png?raw=true) | ![Duty cycles timeslice](https://github.com/aishukamal/rl-time-slicing/blob/main/time-slicing-proposal/image2.png?raw=true) |
 | ![Total execution time](https://github.com/aishukamal/rl-time-slicing/blob/main/time-slicing-proposal/image4.png?raw=true) | ![Phase execution time](https://github.com/aishukamal/rl-time-slicing/blob/main/time-slicing-proposal/image1.png?raw=true) |

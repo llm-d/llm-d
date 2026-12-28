@@ -155,6 +155,10 @@ spec:
                     - --kv-connector=sglang
                     - --zap-log-level=1
                     - --secure-serving=false
+                    - --enable-ssrf-protection=true
+                    # The allowlist watches the InferencePool named after the router
+                    # Helm release, which the guide installs as pd-disaggregation.
+                    - --inference-pool=$(POD_NAMESPACE)/pd-disaggregation
                   ports:
                     - containerPort: 8000
                       name: sidecar

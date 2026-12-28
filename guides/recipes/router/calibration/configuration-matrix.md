@@ -62,6 +62,7 @@ rows because the serving engine changes prefill throughput.
 - **10891** — measured for optimized-baseline `hygon/sglang` (Qwen3-32B on Hygon
   BW1000 64 GiB, SGLang 0.5.12 / DTK 26.04, two colocated replicas at TP=4,
   `CHUNK_SIZE=8192`, median TTFT 0.7521s) through the optimized-baseline router.
+  Z100, K100, and the other BW-series cards use the same overlay but were not measured.
   The shared router values stay at the H100 reference 15928.
 - **`npu/vllm`** — gpt-oss-120B on one Rebellions NPU at dp1 and `--max-num-seqs=1`,
   `--max-num-batched-tokens=512`, so calibrate this path with `CHUNK_SIZE=512`. This path

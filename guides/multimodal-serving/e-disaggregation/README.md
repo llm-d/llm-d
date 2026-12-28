@@ -181,6 +181,7 @@ helm install ${RELEASE_NAME} \
     -f ${REPO_ROOT}/guides/recipes/router/features/httproute-flags.yaml \
     -f ${ROUTER_VALUES} \
     -f ${REPO_ROOT}/guides/${GUIDE_PATH}/router/vllm/${ACCELERATOR}.${TOPOLOGY}-disaggregation.values.yaml \
+    --set router.proxy=null \
     --set provider.name=${PROVIDER_NAME} \
     -n ${NAMESPACE} --version ${ROUTER_CHART_VERSION}
 ```

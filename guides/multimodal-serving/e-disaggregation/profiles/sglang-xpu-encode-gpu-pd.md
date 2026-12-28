@@ -26,7 +26,7 @@ Text-only requests skip the Encode workers.
 | Encode attention backend | `xpu_attn` |
 | PD replicas | 1 |
 | PD accelerator | 1 NVIDIA GPU |
-| Validated hardware | 4 Intel B60 XPUs + 1 NVIDIA H200 GPU |
+| Reference hardware | 4 Intel B60 XPUs + 1 NVIDIA H200 GPU |
 | Encoder discovery | Static StatefulSet DNS names in `--encoder-urls` |
 | Embedding transfer | SGLang `zmq_to_scheduler` |
 | llm-d Router ownership | PD selection only |
@@ -144,13 +144,10 @@ The profile pins both images by digest:
 
 | Role | Image |
 | --- | --- |
-| GPU PD | `docker.io/lmsysorg/sglang:v0.5.15.post1-cu130@sha256:00c53fe4c31bf22d7b37537f28bbdfd924c02de13cdfb4bff7378c9c34d75ab2` |
-| Intel XPU Encode | `ghcr.io/llm-d/llm-d-xpu-sglang:sha-e119543@sha256:53254b75d39a87b00bb6e9309acbe125dc0453d00860aea539d10fe55621a276` |
+| GPU PD | `docker.io/lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` |
+| Intel XPU Encode | `docker.io/lmsysorg/sglang:v1.0.0-xpu@sha256:73f90b4562492532081176993f9870f905ea86ee4bd9d4d415723a329acc18f9` |
 
-The GPU image identifies SGLang source revision `0b3bb0cbe31873994c9f989fddfe2f87ca839fdd`. The [llm-d XPU image](https://github.com/llm-d/llm-d/pkgs/container/llm-d-xpu-sglang/1126772494?tag=sha-e119543) is built from SGLang source revision `1af01674938f68266d5f8a0e5635ea1434af7801`, and `sgl-kernel-xpu` revision `8c328fee250fcef4169c912cb7bbd13c1f637d5c`.
-
-> [!IMPORTANT]
-> The SGLang E/PD runtime path was validated end to end with four Intel B60 Encode workers and one NVIDIA H200 PD worker. The site-local overlay supplied placement, device-allocation, model-cache, and registry-access settings; the SGLang E/PD arguments and pinned images matched the portable profile.
+Both are SGLang `v1.0.0` release images built from SGLang source revision `168f85b3a1d85935da845cef2dd7fdd777329db1`; the XPU image ships `sglang-kernel-xpu` 0.6.0. The PD worker loads the objects that the Encode workers pickle (`EmbeddingData`, `Modality`), so keep both pins on the same SGLang release.
 
 ## Profile Verification
 
@@ -270,7 +267,7 @@ Performance gains are model- and workload-dependent. Compare this deployment wit
 * This is a fixed 4E1PD example for `moonshotai/Kimi-VL-A3B-Instruct`; it does not establish support or a performance benefit for other models or workloads.
 * Encoder membership is static. Changing the StatefulSet replica count also requires updating the PD worker's `--encoder-urls`.
 * The PD worker waits for all Encode workers at startup, but the llm-d Router does not track Encode health or load.
-* Remote media URLs are fetched by Encode workers. In the validated SGLang revision, an Encode-side download failure caused the PD process to restart; use reachable URLs or data URLs and inspect `kubectl logs deployment/decode -n "${NAMESPACE}" -c modelserver --previous` after media-fetch failures.
+* Remote media URLs are fetched by Encode workers, so they must be reachable from the Encode pods; data URLs avoid the fetch.
 * The E-to-PD path uses TCP-based HTTP and ZMQ communication. It does not configure RDMA or NIXL.
 * The Encode workers expose metrics, but this profile does not include an Encode-specific PodMonitor.
 * Hardware sizing, network policy, persistent model caching, autoscaling, and production availability policy remain deployment-specific.
@@ -278,5 +275,5 @@ Performance gains are model- and workload-dependent. Compare this deployment wit
 ## References
 
 * [llm-d Router architecture](https://github.com/llm-d/llm-d-router/blob/main/docs/architecture.md)
-* [SGLang EPD disaggregation](https://github.com/sgl-project/sglang/blob/main/docs/advanced_features/epd_disaggregation.md)
+* [SGLang EPD disaggregation](https://github.com/sgl-project/sglang/blob/v1.0.0/docs/docs/advanced_features/epd_disaggregation.mdx)
 * [Intel Resource Drivers for Kubernetes](https://github.com/intel/intel-resource-drivers-for-kubernetes)

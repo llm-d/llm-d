@@ -5,8 +5,12 @@ env:
     BRANCH: main
     REPO_ROOT: $(realpath $(git rev-parse --show-toplevel))
 
-    # Namespace of the pd-disaggregation deployment this guide autoscales.
-    NAMESPACE: llm-d-pd-disaggregation
+    # Namespace of the deployment this guide autoscales. Switch it with TOPOLOGY:
+    # llm-d-pd-disaggregation for the pd-disaggregation guide,
+    # llm-d-coord-disaggregation for the coord-disaggregation guide.
+    NAMESPACE:
+      default: llm-d-pd-disaggregation
+      values: [llm-d-pd-disaggregation, llm-d-coord-disaggregation]
     MONITORING_NAMESPACE: llm-d-monitoring
 
     # Target platform. `existing` = generic Kubernetes with the bundled
@@ -15,18 +19,34 @@ env:
     # Rendered as an annotation only — it does not gate execution.
     ENV: {default: existing, values: [existing, ocp]}
 
-    OVERLAY_ROOT: ${REPO_ROOT}/guides/workload-autoscaling/keda-epp-uncached-concurrency/pd-disaggregation
+    # Deployment being autoscaled. `pd-disaggregation` = the pd-disaggregation
+    # guide's DisaggregatedSet. `coord-disaggregation` = the coord-disaggregation
+    # guide's PD-only DisaggregatedSet behind the Coordinator (experimental, with
+    # its own constants and behavior blocks; see the README).
+    TOPOLOGY: {default: pd-disaggregation, values: [pd-disaggregation, coord-disaggregation]}
+
+    # Autoscaling overlays for this guide (<strategy>/<topology>).
+    OVERLAY_ROOT: ${REPO_ROOT}/guides/workload-autoscaling/keda-epp-uncached-concurrency/${TOPOLOGY}
 
   source: ["${REPO_ROOT}/guides/env.sh"]
 
 deploy:
   # Hand both DisaggregatedSet roles' replica counts to KEDA. External scaling
   # requires a single slice; the ScaledObjects then target the auto-created
-  # pd-disagg-vllm-prefill and pd-disagg-vllm-decode DisaggregatedSetRoleScalers.
+  # <set>-prefill and <set>-decode DisaggregatedSetRoleScalers.
   external_scaling:
-    - run: |
+    - when: {TOPOLOGY: [pd-disaggregation]}
+      run: |
         kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
           | jq '.spec.slices = 1 | .spec.roles |= map(.scaling = {"mode": "External"})' \
+          | kubectl replace -f -
+    # PD-only Coordinator: also set encode to 0, in the same change. LWS requires
+    # the Static roles of a set to be all zero or all non-zero and exempts External
+    # roles, so encode 0 is accepted only together with External prefill and decode.
+    - when: {TOPOLOGY: [coord-disaggregation]}
+      run: |
+        kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
+          | jq '.spec.slices = 1 | .spec.roles |= map(if .name == "encode" then .spec.replicas = 0 else .scaling = {"mode": "External"} end)' \
           | kubectl replace -f -
 
   # Generic Kubernetes only: KEDA needs a bearer token + CA to reach the bundled
@@ -86,8 +106,11 @@ cleanup:
     run: kubectl delete -k ${OVERLAY_ROOT}/ocp -n ${NAMESPACE} --ignore-not-found=true
   - when: {ENV: [existing]}
     run: kubectl delete secret prometheus-token -n ${NAMESPACE} --ignore-not-found=true
-  # Return both roles to the default Static scaling mode.
-  - run: |
+  # Return both roles to the default Static scaling mode. Not for the PD-only
+  # Coordinator: with encode at 0, LWS rejects Static prefill and decode with
+  # replicas above 0, so its roles stay External (see the README's Cleanup).
+  - when: {TOPOLOGY: [pd-disaggregation]}
+    run: |
       kubectl get disaggregatedset pd-disagg-vllm -n ${NAMESPACE} -o json \
         | jq '.spec.roles |= map(del(.scaling))' \
         | kubectl replace -f -

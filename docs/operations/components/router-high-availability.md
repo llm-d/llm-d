@@ -2,7 +2,7 @@
 
 Every request to an llm-d endpoint passes through the llm-d Router. This page covers running more than one Endpoint Picker (EPP) replica: which replicas serve, how they share state, how they enter and leave rotation, and what happens when none answers. For container sizing, see [Router Operations](router.md).
 
-The values on this page are for the `llm-d-router-standalone` chart unless a section says otherwise. The `p2p-syncer`, `redis-syncer` and `k8s-peer-discovery` plugins are **Alpha** and need `router.epp.flags.allow-experimental-plugins: true`.
+The values on this page are for the `llm-d-router-standalone` chart unless a section says otherwise. The `p2p-syncer`, `redis-syncer` and `k8s-peer-discovery` plugins are **Alpha**; `router.epp.crossReplica.enabled: true` sets `--allow-experimental-plugins=true` automatically, while manual plugin configurations require `router.epp.flags.allow-experimental-plugins: true`.
 
 ## Overview
 
@@ -41,17 +41,18 @@ A standby builds its own endpoint list, metrics and precise prefix index, and it
 
 ```yaml
 router:
+  epp:
+    haMode: priority-routing
   proxy:
     mode: service
     priorityRouting:
-      enabled: true
       primaryReplicas: 1
       standbyReplicas: 1
 ```
 
 **GKE preferred backends** does the same in gateway mode on GKE; see [Preferred Backends](../../infrastructure/gateway/gke.md#option-b-high-availability-with-preferred-backends).
 
-**Leader election** is what the chart selects when `router.epp.replicas` is above 1 and no other mode is set. The replicas contend for a `coordination.k8s.io/Lease`, and only the holder passes readiness. A failover waits for the lease to expire (`--ha-lease-duration`, 15 s by default), for the standby to become Ready, and for the Service to pick it up, so use priority routing or GKE preferred backends where one is available.
+**Leader election** requires `router.epp.haMode: leader-elected` with `router.epp.replicas` above 1. The replicas contend for a `coordination.k8s.io/Lease`, and only the holder passes readiness. A failover waits for the lease to expire (`--ha-lease-duration`, 15 s by default), for the standby to become Ready, and for the Service to pick it up, so use priority routing or GKE preferred backends where one is available.
 
 ## Check What the Scheduling Profile Holds
 
@@ -79,7 +80,7 @@ The router has two syncers:
 | --- | --- | --- |
 | Transport | One gRPC stream from each replica to each peer | A Redis 7.4+ server that you provision |
 | Needs | Peer discovery, and a peer port that only EPP pods can reach | A Redis address, and optionally a password Secret |
-| `syncInterval` | 200 ms by default, which is longer than `refreshInterval` (100 ms by default), so set a short one such as 20 ms. Changed values go out every tick, unchanged ones at least every `refreshInterval` | 200 ms by default |
+| `syncInterval` | `20ms` by default in `router.epp.crossReplica` (`200ms` in raw EPP config, longer than the `100ms` `refreshInterval`). Changed values go out every tick, unchanged ones at least every `refreshInterval` | `200ms` by default |
 | A replica stops | Its values count for `stateTTL` (2 s by default) after its last message | Its values expire `stateTTL` (2 s by default) after its last write |
 | The transport is down | Each side drops the values of peers it cannot reach after `stateTTL` | Each replica keeps the last peer values it read |
 | Request-level coordination | No | Yes |
@@ -90,14 +91,16 @@ Both syncers are eventually consistent. Two replicas can place requests on the s
 
 ### Redis syncer
 
-`crossReplica.enabled` in the chart selects all-active mode and adds the `redis-syncer` to the plugin config:
+`router.epp.crossReplica.enabled: true` needs an explicit `router.epp.haMode` other than `none`, and `type` defaults to `redis` for backwards compatibility:
 
 ```yaml
 router:
   epp:
     replicas: 2
+    haMode: all-active
     crossReplica:
       enabled: true
+      type: redis
       redis:
         address: redis.example:6379
 ```
@@ -106,52 +109,25 @@ The chart does not deploy Redis. See the [`redis-syncer` README](https://github.
 
 ### Peer-to-peer syncer
 
-The `p2p-syncer` needs no external store. Set it in the EPP plugin config together with a peer discovery plugin, and add the peer port to the EPP pods:
+The `p2p-syncer` needs no external store. Enable `router.epp.crossReplica` with `type: p2p`:
 
 ```yaml
 router:
   epp:
     replicas: 2
     haMode: all-active
-    flags:
-      allow-experimental-plugins: true
-    podLabels:
-      llm-d.ai/router-peers: my-router
-    env:
-      - name: POD_IP
-        valueFrom:
-          fieldRef:
-            fieldPath: status.podIP
-    extraContainerPorts:
-      - name: peer
-        containerPort: 9005
-        protocol: TCP
+    crossReplica:
+      enabled: true
+      type: p2p
 ```
 
-```yaml
-plugins:
-  - type: k8s-peer-discovery
-    name: router-peers
-    parameters:
-      selector: "llm-d.ai/router-peers=my-router"
-      port: "9005"
-      namespace: my-namespace
-  - type: p2p-syncer
-    parameters:
-      port: "9005"
-      stateTTL: 2s
-dataLayer:
-  discovery:
-    peers:
-      pluginRef: router-peers
-  crossReplica:
-    syncerPluginRef: p2p-syncer
-    syncInterval: 20ms
-```
+The chart exposes TCP container port `p2p` (`router.epp.crossReplica.p2p.port`, default `9005`), injects `POD_IP`, sets `--allow-experimental-plugins=true`, defaults `syncInterval` to `20ms`, and appends `k8s-peer-discovery` and `p2p-syncer` to the `llm-d.ai/v1` EPP config.
 
-[`k8s-peer-discovery`](https://github.com/llm-d/llm-d-router/blob/main/docs/peer-discovery.md) lists the Ready Pods in the router's namespace that match `selector`, leaving out its own pod (by `POD_IP`). `namespace` must be the namespace the router runs in, or the EPP fails at startup. A new replica joins its peers once it is Ready. A draining replica is unready, so its peers stop sending to it, and it keeps sending its own values until it exits.
+`crossReplica.enabled: true` renders under every mode but `none`, so `router.epp.haMode` picks one. Combining an active-passive mode (`priority-routing`, `gke-preferred-backends` or `leader-elected`) with `crossReplica.enabled: true` and `type: p2p` keeps standby prefix-cache state warm before failover. In `leader-elected` mode, the chart sets `includeNotReady: true` on `k8s-peer-discovery` automatically so the active leader streams state to `NotReady` standbys.
 
-Restrict the peer port to the EPP pods with a NetworkPolicy. See the [`p2p-syncer` README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/datalayer/cross_plugin/p2p/README.md) for connection limits and network partitions.
+[`k8s-peer-discovery`](https://github.com/llm-d/llm-d-router/blob/main/docs/peer-discovery.md) lists Pods in the router's namespace matching the release selector labels, leaving out its own pod (by `POD_IP`). By default, a new replica joins its peers once it is Ready; a draining replica is unready, so its peers stop sending to it while it keeps sending its own values until it exits. Set `includeNotReady: true` in custom plugin configurations to include `Running`, non-terminating pods with a `PodIP` before readiness probes pass.
+
+Restrict the peer port to the EPP pods with a NetworkPolicy. See the [`p2p-syncer` README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/framework/plugins/datalayer/cross_plugin/p2p/README.md) for connection limits and network partitions, and the CI-validated [HA reference recipes](https://github.com/llm-d/llm-d-router/tree/main/config/charts/examples/ha) and [chart documentation](https://github.com/llm-d/llm-d-router/blob/main/config/charts/README.md) for complete Helm values.
 
 ### Request-level coordination
 
@@ -166,8 +142,8 @@ A replica that starts serving has the state it built itself and the state a sync
 | State | On a replica that starts serving |
 | --- | --- |
 | Model server endpoints and metrics | Complete. Every replica watches and scrapes on its own, and reports Ready only with the endpoint list loaded. |
-| Precise prefix index | A standby that has been running has its own copy. A new replica starts with what the model servers' replay buffers hold, so hit rates dip after a rollout or a scale-up. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery). |
-| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With a syncer, the replica also reads its peers' recent prefix hashes. |
+| Precise prefix index | A standby that has been running has its own copy. On vLLM, a new replica starts with what the model servers' replay buffers hold, so hit rates dip after a rollout or a scale-up; SGLang has no replay buffer, so a new replica indexes from live events only. See [Index recovery](../../../guides/precise-prefix-cache-routing/README.md#index-recovery). |
+| Approximate prefix index | Holds the prefixes of the requests the replica routed, so it starts empty and hit rates drop until it refills. With either `redis-syncer` or `p2p-syncer`, the background importer reads peer snapshots (`CrossReplicaPeerReader`) off the request path to populate idle standbys and newly started replicas, and retains imported prefix entries past `stateTTL` as long as a peer overlaps during startup or rollout. With `redis-syncer`, setting `crossReplicaStateTTL` on `approx-prefix-cache-producer` also keeps published prefixes in Redis past `stateTTL` so an in-place container restart can recover the replaced process's window. |
 | In-flight load per endpoint | Counts the replica's own requests, plus its peers' with a syncer. The requests a stopped replica placed leave its peers' view `stateTTL` after its last publish, even when they still run on the model servers. |
 | Session bindings (`session_id`) | Not shared. A session that moves to another replica is bound again and can land on a different model server. |
 | Flow-control queues and fairness | Not shared. A draining replica answers its queued requests with a retryable `503`, a crashed replica's queued requests fail, and fairness accounting starts over on the replica that takes over. |
@@ -176,31 +152,33 @@ What that means for each mode:
 
 - **All-active.** The remaining replicas keep their own state. What only the stopped replica held goes with it: its session bindings, its queued requests and, `stateTTL` after its last publish, the values it shared through a syncer.
 - **Priority routing and GKE preferred backends.** A standby takes over with the state in the table. Without a syncer, a failover resets in-flight load, the approximate prefix index and session bindings.
-- **Leader election.** The new lease holder takes over the same way as a standby, after the lease expires.
-- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With a syncer, each new replica reads its peers' values as soon as it starts, provided an old replica is still publishing; replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
+- **Leader election.** The new lease holder takes over the same way as a standby, after the lease expires. With `router.epp.crossReplica` (`type: p2p`) and `haMode: leader-elected`, the chart sets `includeNotReady: true` on `k8s-peer-discovery` automatically so unready standbys discover the active leader and import peer state before promotion (set `includeNotReady: true` manually in custom plugin configs).
+- **Rollouts.** A rollout replaces every replica, so state that lives only in EPP memory and that no syncer carries is rebuilt from nothing. With `redis-syncer` or `p2p-syncer`, each new replica imports peer state off the request path while an old replica is still publishing (in custom `p2p-syncer` plugin configs, set `includeNotReady: true` on `k8s-peer-discovery` to begin importing before readiness probes pass). Replace one replica at a time (see [Survive Disruptions and Rollouts](#survive-disruptions-and-rollouts)).
 
 When the syncer's transport fails, the replicas keep serving on local state. The table in [Share State Between Replicas](#share-state-between-replicas) says what each keeps of its peers' values.
 
 ## Keep Unready Replicas Out of Rotation
 
-The EPP serves gRPC health on `router.epp.grpcHealthPort` (9003), and the Kubernetes readiness probe reads the same port. A new replica reports serving once it has loaded the InferencePool's endpoints and the initial state of its other watches, so it takes requests only with a complete endpoint list. It reports `NOT_SERVING` as soon as it starts draining.
+The EPP serves gRPC health on `router.epp.grpcHealthPort` (9003), and the Kubernetes readiness probe reads the same port. A new replica reports serving once it has loaded the InferencePool's endpoints and the initial state of its other watches, and its `ext_proc` server is bound and serving. It reports `NOT_SERVING` as soon as it starts draining.
 
-In all-active service mode the proxies resolve the headless `<release>-epp-discovery` Service, which lists the Ready EPP pods, and spread `ext_proc` streams across them. Each proxy also health-checks each EPP pod:
+In all-active service mode the proxies resolve the headless `<release>-epp-discovery` Service, which lists the Ready EPP pods, and spread `ext_proc` streams across them. Envoy sets `dns_refresh_rate: 1s` and `ignore_health_on_host_removal: true` on that cluster, so a pod that leaves the headless Service exits rotation at the next DNS refresh without waiting for health checks to fail. Each proxy also health-checks each EPP pod:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `router.proxy.healthCheckInterval` | `10s` | Time between checks of one EPP pod. |
+| `router.proxy.healthCheckInterval` | `5s` | Time between checks of one EPP pod. |
 | `router.proxy.healthCheckTimeout` | `2s` | Time one check may take. |
-| `router.proxy.healthCheckUnhealthyThreshold` | `3` | Failed checks before a proxy stops using the pod. |
+| `router.proxy.healthCheckUnhealthyThreshold` | `2` | Failed checks before a proxy stops using the pod. |
 | `router.proxy.healthCheckHealthyThreshold` | `1` | Passing checks before a proxy uses it again. |
 
 **A deleted replica** sleeps 5 s (`preStop`), then starts draining on `SIGTERM`: its readiness fails, and it keeps answering `ext_proc` for `--drain-timeout`. Requests the replica had queued in flow control get a retryable `503`. See [Graceful Shutdown & Draining](../lifecycle/graceful-shutdown.md).
 
-Where the proxies health-check port 9003 (sidecar mode, all-active service mode and priority routing), they stop using a draining replica within 30 s, and the chart sets `--drain-timeout=45s` so the drain outlasts the checks; raise both together. In service mode with a single EPP or leader election, the proxies reach the EPP through its ClusterIP Service and check the `ext_proc` port (9002), which does not report the drain. There `--drain-timeout` keeps the EPP default of 30 s, and a proxy's open connection stays on the replica until it exits.
+Where the proxies health-check port 9003 (sidecar mode, all-active service mode and priority routing), they stop using a draining replica within 10 s (and in all-active service mode at the next 1 s DNS refresh after the pod leaves the headless Service). The chart sets `--drain-timeout=45s` so the drain outlasts the checks; raise both together.
+
+In service mode with a single EPP or leader election, the proxies reach the EPP through its ClusterIP Service and check the `ext_proc` port (9002), which does not report the drain. There `--drain-timeout` keeps the EPP default of 30 s, and a proxy's open connection stays on the replica until it exits.
 
 Keep `router.epp.terminationGracePeriodSeconds` (130 s by default) above the `preStop` sleep plus `--drain-timeout`. Otherwise the kubelet kills the EPP before its drain ends.
 
-**A crashed replica** stays in rotation until its health checks fail, up to 30 s with the defaults, and requests sent to it meanwhile can fail. Lower `healthCheckInterval` or `healthCheckUnhealthyThreshold` to shorten that window.
+**A crashed replica** stays in rotation until its health checks fail, up to 10 s with the defaults (or until the next DNS refresh in all-active service mode once Kubernetes removes the pod from the headless Service), and requests sent to it meanwhile can fail. Lower `healthCheckInterval` or `healthCheckUnhealthyThreshold` to shorten that window.
 
 ## Fail Open When No Replica Answers
 
@@ -220,7 +198,9 @@ How much the replicas dispatch together depends on the saturation detector:
 - `concurrency-detector` reads an `inflight-load-producer`. With a syncer, that load includes the other replicas' requests, about two `syncInterval`s late. Without one, each replica dispatches up to the full pool capacity.
 - To keep total dispatch within pool capacity whatever the syncer does, give each replica a fixed share: point `concurrency-detector` at a producer with `syncCrossReplicaState: false` and divide `maxConcurrency` by the number of replicas.
 
-`flowControl.crossReplica` publishes each replica's queued requests and bytes per priority band to its peers. Dispatch does not read those values. When priority and fairness must hold across all traffic, run one serving replica with priority routing. The router's [flow control README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/flowcontrol/README.md#multiple-active-replicas) has the configuration.
+`flowControl.crossReplica` publishes each replica's queued requests, bytes, and dispatched count per priority band to its peers. When configured, `peer-demand-holdback-policy` reads peer band demand to hold lower priority bands while a peer queues higher-priority work, `concurrency-detector` counts peer dispatched requests against concurrency capacity, and `llm_d_epp_flow_control_replicas_*` exports pool-wide summed gauges.
+
+Queues, per-replica queue caps, and intra-band fairness accounting remain per replica; when strict priority and fairness must hold across all traffic, run one serving replica with priority routing. The router's [flow control README](https://github.com/llm-d/llm-d-router/blob/main/pkg/epp/flowcontrol/README.md#multiple-active-replicas) has the configuration.
 
 ## Survive Disruptions and Rollouts
 
@@ -230,6 +210,7 @@ Run the proxies in their own Deployment (`router.proxy.mode: service`) so that p
 router:
   epp:
     replicas: 2
+    haMode: all-active
     podDisruptionBudget:
       enabled: true
       minAvailable: 1
@@ -276,3 +257,4 @@ While a syncer is configured, each EPP replica reports what it publishes to its 
 - [Readiness Probes](../lifecycle/readiness-probes.md)
 - [Proxy](../../architecture/router/proxy.md) and [Endpoint Picker (EPP)](../../architecture/router/epp.md)
 - [`llm-d-router` operations guide](https://github.com/llm-d/llm-d-router/blob/main/docs/operations.md)
+- [`llm-d-router` Helm chart documentation](https://github.com/llm-d/llm-d-router/blob/main/config/charts/README.md) and [HA reference recipes](https://github.com/llm-d/llm-d-router/tree/main/config/charts/examples/ha)

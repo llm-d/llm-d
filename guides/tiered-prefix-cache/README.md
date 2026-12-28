@@ -283,7 +283,7 @@ Both overlays use the [LMCache llm-d MP integration](https://docs.lmcache.ai/pro
 
 Match the model and cache node selectors to your Intel nodes, and ensure a ready cache server on each model node. The DaemonSet reserves its CPU pool even on selected nodes without model pods.
 
-In MP mode, the vLLM container still needs LMCache's client connector and XPU transfer extension. These dependencies are installed by [docker/Dockerfile.xpu](../../docker/Dockerfile.xpu).
+In MP mode, the vLLM container still needs LMCache's client connector and XPU transfer extension. The overlay uses the `ghcr.io/llm-d/llm-d-xpu` image, which adds them to the upstream vLLM XPU image.
 
 After changing cache-server arguments or images, or switching tiers, wait for `daemonset/xpu-vllm-lmcache` to finish its rollout, then restart `deployment/xpu-vllm-decode` to reconnect clients. Cache-server restarts clear the CPU pool.
 

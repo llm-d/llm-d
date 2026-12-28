@@ -22,7 +22,17 @@ patches:
       kind: Deployment
       name: precise-prefix-cache-routing-tokenizer
     patch: |-
-      # The context length of ../base/patch-vllm.yaml.
+      # The context length and rendering flags of ../base/patch-vllm.yaml. A pool
+      # without the tool flags answers 400 to every request that carries tools.
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: "--max-model-len=4096"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-auto-tool-choice"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--tool-call-parser=hermes"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--reasoning-parser=qwen3"

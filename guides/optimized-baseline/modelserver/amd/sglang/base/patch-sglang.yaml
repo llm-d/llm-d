@@ -17,6 +17,8 @@ spec:
             - "--enable-metrics"
             - "--tensor-parallel-size=2"
             - "--watchdog-timeout=1800"
+            - "--tool-call-parser=qwen"
+            - "--reasoning-parser=qwen3"
             - "--uvicorn-access-log-exclude-prefixes=/metrics"
             # Uncomment for distributed tracing
             # - "--enable-trace"

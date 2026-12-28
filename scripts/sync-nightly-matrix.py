@@ -7,6 +7,13 @@ Usage:
 
 The workflow discovery and guide/provider configuration are shared with the
 release matrix; see scripts/matrix_common.py.
+
+To show a provider's cells as "maintenance", add it to MAINTENANCE in
+scripts/matrix_common.py and run --fix; see
+.github/workflows/README.md#cluster-maintenance.
+
+Runs only when a .release-team file exists at the repo root (it is gitignored);
+without it the script exits 0 and changes nothing.
 """
 
 import argparse
@@ -22,14 +29,26 @@ MATRIX_START = "<!-- NIGHTLY-MATRIX-START -->"
 MATRIX_END = "<!-- NIGHTLY-MATRIX-END -->"
 
 
-def badge(accelerator: str, filename: str, badge_name: str, engine: str, connector: str) -> str:
+def badge(accelerator: str, filename: str, badge_name: str, engine: str, connector: str, provider: str) -> str:
     label = mc.accel_engine_label(engine, accelerator, connector)
-    badge_img = mc.badge_endpoint(badge_name)
+    if provider in mc.MAINTENANCE:
+        # Reuse the lane's badge_label so the badge's left half matches the live one.
+        badge_label = mc._extract_badge_label(mc.WORKFLOWS_DIR / filename) or label
+        badge_img = mc.maintenance_badge(badge_label)
+    else:
+        badge_img = mc.badge_endpoint(badge_name)
     link = f"{mc.BADGE_BASE}/{filename}"
     return f"[![{label}]({badge_img})]({link})"
 
 
 def generate_table(workflows: dict) -> str:
+    unknown = mc.MAINTENANCE - set(mc.PROVIDERS)
+    if unknown:
+        raise ValueError(
+            f"MAINTENANCE lists unknown provider(s) {sorted(unknown)}; "
+            f"expected any of {mc.PROVIDERS}"
+        )
+
     lines = mc.table_header_lines()
 
     for display_name, guide_path, guide_slugs, connector_filter in mc.GUIDES:
@@ -37,7 +56,7 @@ def generate_table(workflows: dict) -> str:
 
         for provider in mc.PROVIDERS:
             badges = [
-                badge(acc, fn, bn, eng, conn)
+                badge(acc, fn, bn, eng, conn, provider)
                 for acc, fn, bn, eng, conn in mc.iter_provider_entries(
                     workflows, guide_slugs, provider, connector_filter
                 )

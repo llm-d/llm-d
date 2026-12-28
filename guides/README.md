@@ -136,8 +136,6 @@ $ tree -d -L 2 --noreport | awk 'NR==1{print} /^[├└]── /{p=$0} /nightly$
 │   ├── nightly
 ├── tpu-vllm
 │   ├── nightly
-├── xpu-sglang
-│   ├── nightly
 └── xpu-vllm
     ├── nightly
 ```

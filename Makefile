@@ -1,19 +1,13 @@
 SHELL := /usr/bin/env bash
 
-include docker/common-versions
-
 # Defaults
 IMAGE_REGISTRY ?= ghcr.io
 IMAGE_REGISTRY_ORG ?= llm-d
 IMAGE_REGISTRY_REPO ?= llm-d
 DOCKERFILE_DIR = docker
 
-# DEVICE, options: ['xpu'].
-DEVICE ?= xpu
-
-ifeq ($(DEVICE), xpu)
-	DOCKERFILE ?= Dockerfile.xpu
-endif
+# The image targets take DOCKERFILE (a file in docker/) and DEVICE (the image
+# name suffix), e.g. DOCKERFILE=Dockerfile.rdma-tools DEVICE=rdma-tools.
 
 VERSION ?= v1.0.0
 
@@ -41,9 +35,6 @@ IMAGE_BASE ?= $(REGISTRY)/$(IMAGE_REGISTRY_ORG)/$(IMAGE_REGISTRY_REPO)-$(DEVICE)
 BUILD_CONTEXT ?= .
 DOCKERFILE_PATH = $(DOCKERFILE_DIR)/$(DOCKERFILE)
 
-VLLM_OMNI_CONTEXT ?= ../vllm-omni
-VLLM_OMNI_IMAGE_BASE ?= $(REGISTRY)/$(IMAGE_REGISTRY_ORG)/$(IMAGE_REGISTRY_REPO)-xpu-omni
-
 IMG := $(IMAGE_BASE):$(VERSION)
 
 CONTAINER_TOOL := $(shell (command -v docker >/dev/null 2>&1 && echo docker) || (command -v podman >/dev/null 2>&1 && echo podman) || echo "")
@@ -55,12 +46,6 @@ help: ## Print help
 	@printf "\n\033[1mArchitecture Examples:\033[0m\n"
 	@printf "  \033[36mmake image-build ARCH=amd64\033[0m                              # Build for x86_64 (default)\n"
 	@printf "  \033[36mmake image-build ARCH=arm64\033[0m                              # Build for ARM64\n"
-	@printf "\n\033[1mXPU Build Examples:\033[0m\n"
-	@printf "  \033[36mmake image-build DEVICE=xpu\033[0m                    # Build Intel XPU Docker image\n"
-	@printf "  \033[36mmake image-build DEVICE=xpu VERSION=v0.2.0\033[0m     # Build with specific version\n"
-	@printf "  \033[36mmake image-push DEVICE=xpu\033[0m                     # Push Intel XPU Docker image\n"
-	@printf "  \033[36mmake image-retag DEVICE=xpu NEW_TAG=test\033[0m       # Re-Tag Intel XPU Docker image\n"
-	@printf "  \033[36mmake env DEVICE=xpu\033[0m                            # Show XPU environment variables\n"
 
 ##@ Development
 
@@ -99,7 +84,6 @@ buildah-build: check-builder ## Build and push image (multi-arch if supported)
 	@if [ "$(BUILDER)" = "buildah" ]; then \
 	  echo "🔧 Buildah detected: Building for $(ARCH) with $(DOCKERFILE_PATH)…"; \
 	  buildah build --file $(DOCKERFILE_PATH) --arch=$(ARCH) --os=linux --layers \
-		$(if $(filter xpu,$(DEVICE)),--build-arg BASE_IMAGE=$(VLLM_XPU_BASE_IMAGE)) \
 		-t $(IMG) $(BUILD_CONTEXT) || exit 1; \
 	  echo "🚀 Pushing image: $(IMG)"; \
 	  buildah push $(IMG) docker://$(IMG) || exit 1; \
@@ -109,7 +93,6 @@ buildah-build: check-builder ## Build and push image (multi-arch if supported)
 	  docker buildx create --use --name image-builder || true; \
 	  docker buildx use image-builder; \
 	  docker buildx build --push --platform=linux/$(ARCH) --tag $(IMG) \
-		$(if $(filter xpu,$(DEVICE)),--build-arg BASE_IMAGE=$(VLLM_XPU_BASE_IMAGE)) \
 		-f $(DOCKERFILE_DIR)/Dockerfile.cross $(BUILD_CONTEXT) || exit 1; \
 	  docker buildx rm image-builder || true; \
 	  rm $(DOCKERFILE_DIR)/Dockerfile.cross; \
@@ -131,23 +114,7 @@ image-build: check-container-tool ## Build Docker image using $(CONTAINER_TOOL)
 		$(if $(NO_PROXY),--build-arg NO_PROXY=$(NO_PROXY)) \
 		--build-arg USE_SCCACHE=$(USE_SCCACHE) \
 		--build-arg MAX_JOBS=$(MAX_JOBS) \
-		$(if $(filter xpu,$(DEVICE)),--build-arg BASE_IMAGE=$(VLLM_XPU_BASE_IMAGE)) \
 		-t $(IMG) -f $(DOCKERFILE_PATH) $(BUILD_CONTEXT)
-
-.PHONY: image-build-xpu-omni
-image-build-xpu-omni: ## Build the XPU vLLM-Omni image from a local vLLM-Omni checkout
-	$(MAKE) image-build \
-		DEVICE=xpu \
-		DOCKERFILE=Dockerfile.xpu-omni \
-		BUILD_CONTEXT=$(VLLM_OMNI_CONTEXT) \
-		IMAGE_BASE=$(VLLM_OMNI_IMAGE_BASE) \
-		VLLM_XPU_BASE_IMAGE=$(VLLM_OMNI_BASE_IMAGE)
-
-.PHONY: image-push-xpu-omni
-image-push-xpu-omni: ## Push the XPU vLLM-Omni image
-	$(MAKE) image-push \
-		DEVICE=xpu \
-		IMAGE_BASE=$(VLLM_OMNI_IMAGE_BASE)
 
 .PHONY: image-push
 image-push: check-container-tool ## Push Docker image $(IMG) to registry

@@ -24,7 +24,7 @@ spec:
             - "--enable-metrics"
             - "--kv-events-config"
             # unlike vLLM, do NOT add {"enable_kv_cache_events":true};
-            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@$(POD_IP):$(POD_PORT)@Qwen/Qwen3-32B"}'
+            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@Qwen/Qwen3-32B"}'
           ports:
             # Exposed so each router replica can dial the per-pod ZMQ socket
             # bound by SGLang (KV_EVENTS_ENDPOINT=tcp://*:5556). Only
@@ -42,15 +42,6 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-            # Matches the `modelserver` container port (--port=8000). Used in
-            # the kv-events topic (kv@$(POD_IP):$(POD_PORT)@<model>) so pods are
-            # identified by their inference endpoint.
-            - name: POD_PORT
-              value: "8000"
             # Pod-discovery mode: SGLang PUBs bind per-pod so every router
             # replica can dial each pod's socket independently (required for
             # active-active HA across routers).

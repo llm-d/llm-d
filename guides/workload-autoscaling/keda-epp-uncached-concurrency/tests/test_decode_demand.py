@@ -10,13 +10,18 @@ import subprocess
 import tempfile
 
 
-def main():
-    manifest = Path(__file__).resolve().parents[1] / 'pd-disaggregation/base/decode-scaledobject.yaml'
+def decode_config(topology):
+    manifest = Path(__file__).resolve().parents[1] / topology / 'base/decode-scaledobject.yaml'
     source = manifest.read_text()
     section = source.split('      name: lam\n', 1)[1]
     query = section.split('        query: |\n', 1)[1].split('        threshold:', 1)[0]
     query = ' '.join(line.strip() for line in query.splitlines())
     formula = re.search(r'formula: "([^"]+)"', source).group(1)
+    return query, formula
+
+
+def main():
+    query, formula = decode_config('pd-disaggregation')
     assert '(8.4 * 2133)' in formula and 'lam * gen / ok' in formula
     # Other guards are zero; mean successful output is 2048 tokens.
     desired = f'clamp(ceil(({query}) * 2048 / (8.4 * 2133)), 1, 3)'
@@ -54,6 +59,24 @@ def main():
                   'promql_expr_test': [assertion(f'clamp(ceil(({query}) * (2047 / 10.94) / (8.4 * 2133)), 1, 3)', 1)]})
     tests.append({'name': 'cold_refused_only', 'interval': '1s', 'input_series': [classified('retained', '0+0x180'), classified('refused', '0+20x180')],
                   'promql_expr_test': [assertion(f'clamp(ceil(({query}) / 8.4), 1, 3)', 1)]})
+    # Coordinator PD-only pipeline, 1 served request/s and 2 refusals/s.
+    query, formula = decode_config('coord-disaggregation')
+    assert '(0.919 * 2133)' in formula and 'lam * gen / ok' in formula
+    desired = f'clamp(ceil(({query}) * 2048 / (0.919 * 2133)), 2, 4)'
+    labels = 'namespace="llm-d-coord-disaggregation",job="coord-disaggregation-epp"'
+    served = classified('retained', '0+1x180')
+    refused = classified('refused', '0+2x180')
+    prefill = series('llm_d_epp_prefix_prompt_tokens_count{' + labels +
+                     ',endpoint_role="prefill",plugin_name="decode-prefix-producer"}', '0+1x180')
+    case('coord_baseline', [served], 1, 2)
+    case('coord_direct_refusals', [served, refused,
+         series('llm_d_epp_request_total{' + labels + '}', '0+3x180')], 1, 2)
+    case('coord_prefill_and_refusals', [classified('retained', '0+2x180'), prefill, refused], 1, 2)
+    case('coord_capacity', [served, classified('capacity', '0+2x180')], 3, 4)
+    case('coord_unknown', [served, classified('unknown', '0+2x180')], 3, 4)
+    case('coord_no_endpoints', [served, error('ServiceUnavailable', '0+2x180')], 3, 4)
+    case('coord_missing', [prefill], None, None)
+
     with tempfile.TemporaryDirectory() as directory:
         fixture = Path(directory) / 'decode.test.yml'
         fixture.write_text(json.dumps({'evaluation_interval': '1s', 'tests': tests}, indent=2))

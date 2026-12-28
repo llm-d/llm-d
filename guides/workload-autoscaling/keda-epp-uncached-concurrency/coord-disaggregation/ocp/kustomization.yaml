@@ -1,0 +1,133 @@
+# OpenShift overlay for uncached-concurrency autoscaling on the
+# coord-disaggregation guide's PD-only deployment.
+#
+# On OpenShift, metrics live in Thanos Querier, whose :9091 endpoint rejects
+# unauthenticated queries with a 401. This overlay:
+#   - points every trigger of both ScaledObjects at Thanos Querier and enables
+#     bearer auth, and
+#   - adds the shared recipes/autoscaling/metrics-reader component (a
+#     keda-epp-metrics-reader ServiceAccount granted cluster-monitoring-view, and
+#     its token Secret) and repoints the TriggerAuthentication at that Secret.
+#
+# The EPP triggers read series that reach Thanos only if user-workload monitoring
+# scrapes the router: install it with the router monitoring values. The vLLM
+# triggers need the guide's model-server PodMonitors. Both come from the
+# coord-disaggregation guide's monitoring step.
+#
+# Build:  kubectl kustomize ocp
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Default namespace for the guide; override per deployment. The namespace
+# transformer rewrites namespaced resources, but not the ClusterRoleBinding subject.
+# Keep the binding's name and subject namespace patch below aligned with this value.
+# NOTE: the PromQL label selectors inside the trigger queries are opaque strings
+# the transformer cannot reach; edit their namespace and job by hand.
+namespace: llm-d-coord-disaggregation
+
+resources:
+  - ../base
+
+# Shared OCP metrics-reader auth (SA + ClusterRoleBinding + token Secret).
+components:
+  - ../../../../recipes/autoscaling/metrics-reader
+
+patches:
+  # Repoint the TriggerAuthentication from the manually-copied prometheus-token
+  # Secret to the auto-provisioned ServiceAccount token Secret. On OpenShift its
+  # `service-ca.crt` is the CA that signs the Thanos serving cert.
+  - patch: |-
+      - op: replace
+        path: /spec/secretTargetRef
+        value:
+          - parameter: bearerToken
+            name: keda-epp-metrics-reader-token
+            key: token
+          - parameter: ca
+            name: keda-epp-metrics-reader-token
+            key: service-ca.crt
+    target:
+      kind: TriggerAuthentication
+      name: prometheus-auth
+  # Point the 3 prefill triggers at Thanos Querier and enable bearer authentication.
+  - patch: |-
+      - op: replace
+        path: /spec/triggers/0/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/0/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/1/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/1/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/2/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/2/metadata/authModes
+        value: "bearer"
+    target:
+      kind: ScaledObject
+      name: pd-disagg-coord-prefill-uncached-concurrency
+  # Same for the 7 decode triggers.
+  - patch: |-
+      - op: replace
+        path: /spec/triggers/0/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/0/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/1/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/1/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/2/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/2/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/3/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/3/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/4/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/4/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/5/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/5/metadata/authModes
+        value: "bearer"
+      - op: replace
+        path: /spec/triggers/6/metadata/serverAddress
+        value: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      - op: add
+        path: /spec/triggers/6/metadata/authModes
+        value: "bearer"
+    target:
+      kind: ScaledObject
+      name: pd-disagg-coord-decode-uncached-concurrency
+  # The ClusterRoleBinding from the metrics-reader component is cluster-scoped, so
+  # its name must be unique per namespace.
+  - patch: |-
+      - op: replace
+        path: /metadata/name
+        value: keda-epp-metrics-reader-monitoring-view-llm-d-coord-disaggregation
+      - op: replace
+        path: /subjects/0/namespace
+        value: llm-d-coord-disaggregation
+    target:
+      kind: ClusterRoleBinding
+      name: keda-epp-metrics-reader-monitoring-view

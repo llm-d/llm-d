@@ -45,7 +45,9 @@ THRESHOLDS = {
     "vllm": {
         "max_e2e_cold_start_s": 1800.0,    # ECS > 1800 -> fail
         "max_cold_start_s": 350.0,         # CS > 350 -> fail
-        "max_snapshot_overhead_s": 65.0,   # TSOT == 0 or > 65 -> fail (p99 60.7s rounded up to a multiple of 5)
+        # 20-run baseline p99 is 60.7s; 70s leaves headroom for routine gVisor checkpoint/upload
+        # variance (4e at 38-41s) on scheduled runs while catching larger regressions.
+        "max_snapshot_overhead_s": 70.0,   # TSOT == 0 or > 70 -> fail
         # 30 = the WSR sample's bootstrap p99 upper bound (~27s) rounded up to a multiple of 5,
         # the same rule as TSOT. A restore onto a freshly provisioned node (~2x, e.g. the first
         # run after a node-pool upgrade) exceeds it by design.

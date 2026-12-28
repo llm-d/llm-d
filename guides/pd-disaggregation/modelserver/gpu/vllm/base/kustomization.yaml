@@ -11,3 +11,4 @@ resources:
 components:
   - ../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
   - ../../../../../recipes/modelserver/components/graceful-shutdown
+  - ../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist

@@ -1,0 +1,84 @@
+## Flow-control policy layer for the keda-epp `queue-policy` overlay (SIGNAL=queue-policy).
+## Monitoring must be enabled separately during optimized-baseline setup.
+## Layer AFTER router.values.yaml in the router helm upgrade:
+##   ... -f ${OVERLAY_ROOT}/router.values.yaml \
+##       -f ${OVERLAY_ROOT}/flow-control-policy.values.yaml
+##
+## The policy is the flow-control guide's shipped configuration (bands 100/0/-10,
+## per-band maxRequests 500/200/50, round-robin fairness + fcfs ordering,
+## concurrency-detector), extended with:
+##   - a priority-holdback usage-limit policy: explicit ceilings
+##     {100: 0.95, 0: 0.70, -10: 0.30} -- the priority-holdback plugin README's
+##     documented example, adapted to the guide's band priorities. As pool
+##     utilization rises, each band's admission ceiling drops to its fraction,
+##     so lower-priority traffic waits in the flow-control queue rather than
+##     degrading the premium tier -- and that held backlog is exactly the
+##     queue-depth signal the ScaledObject scales on.
+##   - defaultRequestTTL 180s, the queue-wait budget. Set it above the time a
+##     new pod needs to start (scheduler + scale-up policy + model load).
+## Value-selection rules are in the guide README's queue-policy section.
+
+router:
+  epp:
+    pluginsConfigFile: "flow-control-policy-plugins.yaml"
+    pluginsCustomConfig:
+      flow-control-policy-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        featureGates:
+        - flowControl
+        plugins:
+        - type: queue-scorer
+        - type: kv-cache-utilization-scorer
+        - type: prefix-cache-scorer
+        - type: round-robin-fairness-policy
+        - type: fcfs-ordering-policy
+        # Usage-limit policy, NOT a scorer: top-level plugins list only,
+        # referenced via flowControl.usageLimitPolicyPluginRef below. Ceilings
+        # must be in [0.0, 1.0], monotonically non-increasing highest-first.
+        - type: priority-holdback-policy
+          name: priority-holdback
+          parameters:
+            domain: explicit
+            ceilings:
+              100: 0.95
+              0: 0.70
+              -10: 0.30
+        - type: concurrency-detector
+          parameters:
+            maxConcurrency: 132
+            concurrencyMode: requests
+            headroom: 0.0
+        schedulingProfiles:
+        - name: default
+          plugins:
+          - pluginRef: queue-scorer
+            weight: 2
+          - pluginRef: kv-cache-utilization-scorer
+            weight: 2
+          - pluginRef: prefix-cache-scorer
+            weight: 3
+        flowControl:
+          maxBytes: "10Gi"
+          maxRequests: "1k"
+          # Queue-wait budget; set it above the time a new pod needs to start
+          # (scheduler + scale-up policy + model load). Keep it under the
+          # client/gateway deadline. See the README queue-policy section for
+          # the selection rule.
+          defaultRequestTTL: "180s"
+          usageLimitPolicyPluginRef: priority-holdback
+          saturationDetector:
+            pluginRef: concurrency-detector
+          priorityBands:
+          - priority: 100
+            maxRequests: "500"
+            fairnessPolicyRef: round-robin-fairness-policy
+            orderingPolicyRef: fcfs-ordering-policy
+          - priority: 0
+            maxRequests: "200"
+            fairnessPolicyRef: round-robin-fairness-policy
+            orderingPolicyRef: fcfs-ordering-policy
+          - priority: -10
+            maxRequests: "50"
+            fairnessPolicyRef: round-robin-fairness-policy
+            orderingPolicyRef: fcfs-ordering-policy

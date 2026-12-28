@@ -66,7 +66,7 @@ repos:
         name: sync nightly testing matrix
         language: python
         entry: python scripts/sync-nightly-matrix.py --check
-        files: ^(release/README\.md|\.github/workflows/nightly-e2e-.*)$
+        files: ^(release/README\.md|\.github/workflows/nightly-e2e-.*|scripts/matrix_common\.py|scripts/sync-nightly-matrix\.py)$
         pass_filenames: false
 
   # slack channel mapping sync

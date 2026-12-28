@@ -6,7 +6,7 @@ resources:
   - resource-claim-template.yaml
 
 components:
-  - ../../../../../recipes/modelserver/components/images/xpu-vllm/llm-d
+  - ../../../../../recipes/modelserver/components/images/xpu-vllm/release
   - ../../../../../recipes/modelserver/components/graceful-shutdown
 
 labels:
