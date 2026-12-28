@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" width="1000" height="620" font-family="Segoe UI, Inter, Helvetica Neue, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#111111" />
+    </marker>
+  </defs>
+
+  <!-- Outer White Canvas + Official llm-d Purple Frame -->
+  <rect x="3" y="3" width="994" height="614" fill="#ffffff" stroke="#9f659f" stroke-width="5" />
+
+  <!-- Header -->
+  <text x="28" y="38" font-size="19" font-weight="700" fill="#111111">llm-d Trust Boundaries &amp; Threat Map</text>
+  <text x="28" y="57" font-size="12" fill="#555555">Threat IDs (T1-T7) map 1-to-1 to Section 3 controls</text>
+
+  <!-- Compact Top-Right Legend -->
+  <line x1="650" y1="25" x2="692" y2="25" stroke="#111111" stroke-width="2" stroke-dasharray="6,4" />
+  <text x="702" y="29" font-size="11" fill="#222222"><tspan font-weight="600">Control / Event</tspan> (C1-C3)</text>
+  <line x1="650" y1="44" x2="692" y2="44" stroke="#111111" stroke-width="2" />
+  <text x="702" y="48" font-size="11" fill="#222222"><tspan font-weight="600">Data Path</tspan> (D1-D5)</text>
+  <rect x="656" y="55" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="670" y="67" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T#</text>
+  <text x="702" y="67" font-size="11" fill="#222222"><tspan font-weight="600">Threat Surface</tspan> (T1-T7)</text>
+
+  <!-- Top Row: External Client, Auth Gateway, Kubernetes API -->
+  <rect x="36" y="96" width="152" height="54" fill="#f3f3f3" stroke="#bbbbbb" stroke-width="1.2" />
+  <text x="112" y="120" text-anchor="middle" font-size="14" font-weight="600" fill="#111111">External Client</text>
+  <text x="112" y="137" text-anchor="middle" font-size="11" fill="#555555">Untrusted caller</text>
+
+  <rect x="292" y="94" width="248" height="58" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="416" y="120" text-anchor="middle" font-size="14" font-weight="700" fill="#111111">Upstream Auth Gateway</text>
+  <text x="416" y="138" text-anchor="middle" font-size="11" fill="#555555">AuthN &amp; header sanitization</text>
+
+  <rect x="706" y="94" width="258" height="58" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="835" y="120" text-anchor="middle" font-size="14" font-weight="700" fill="#111111">Kubernetes API Server</text>
+  <text x="835" y="138" text-anchor="middle" font-size="11" fill="#555555">InferencePool, Objectives, Pods</text>
+
+  <!-- (D1) Client -> Auth GW + T1 Badge -->
+  <line x1="188" y1="123" x2="288" y2="123" stroke="#111111" stroke-width="1.8" marker-end="url(#arrow)" />
+  <text x="238" y="114" text-anchor="middle" font-size="11" fill="#111111">(D1)</text>
+  <rect x="224" y="130" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="238" y="142" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T1</text>
+
+  <!-- TB-2 (Left): Batch & Async Ingestion -->
+  <rect x="36" y="196" width="320" height="156" fill="none" stroke="#9f659f" stroke-width="1.6" stroke-dasharray="6,4" />
+  <rect x="136" y="201" width="206" height="18" fill="#ffffff" />
+  <text x="142" y="214" font-size="12" font-weight="700" fill="#7a417a">TB-2: Batch &amp; Async Ingestion</text>
+
+  <rect x="54" y="246" width="128" height="66" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.4" />
+  <text x="118" y="275" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">Batch Gateway</text>
+  <text x="118" y="294" text-anchor="middle" font-size="10.5" fill="#555555">PostgreSQL + S3/PVC</text>
+
+  <rect x="210" y="246" width="130" height="66" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.4" />
+  <text x="275" y="275" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">Async Processor</text>
+  <text x="275" y="294" text-anchor="middle" font-size="10.5" fill="#555555">Redis / Valkey queue</text>
+
+  <line x1="182" y1="279" x2="206" y2="279" stroke="#111111" stroke-width="1.6" marker-end="url(#arrow)" />
+
+  <!-- T7 Badge on TB-2 -->
+  <rect x="182" y="324" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="196" y="336" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T7</text>
+
+  <!-- (D2a) Auth GW -> Batch Gateway -->
+  <path d="M 340 152 L 340 174 L 118 174 L 118 242" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="229" y="168" text-anchor="middle" font-size="10.5" fill="#111111">(D2a) Batch API</text>
+
+  <!-- TB-1 (Right): Ingress & Routing Control Plane -->
+  <rect x="396" y="196" width="568" height="156" fill="none" stroke="#9f659f" stroke-width="1.6" stroke-dasharray="6,4" />
+  <rect x="524" y="201" width="290" height="18" fill="#ffffff" />
+  <text x="530" y="214" font-size="12" font-weight="700" fill="#7a417a">TB-1: Ingress &amp; Routing Control Plane</text>
+
+  <rect x="418" y="246" width="174" height="72" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="505" y="278" text-anchor="middle" font-size="14.5" font-weight="700" fill="#111111">L7 Proxy</text>
+  <text x="505" y="298" text-anchor="middle" font-size="11" fill="#555555">Envoy / Agentgateway</text>
+
+  <rect x="706" y="246" width="236" height="72" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="824" y="278" text-anchor="middle" font-size="14.5" font-weight="700" fill="#111111">Endpoint Picker (EPP)</text>
+  <text x="824" y="298" text-anchor="middle" font-size="11" fill="#555555">Flow Control, Scheduler, KV Indexer</text>
+
+  <!-- (D2) Auth GW -> L7 Proxy -->
+  <line x1="505" y1="152" x2="505" y2="242" stroke="#111111" stroke-width="1.8" marker-end="url(#arrow)" />
+  <text x="513" y="178" font-size="10.5" fill="#111111">(D2) Online</text>
+
+  <!-- (D2b) Async Processor -> L7 Proxy -->
+  <line x1="340" y1="282" x2="414" y2="282" stroke="#111111" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="377" y="274" text-anchor="middle" font-size="10" fill="#111111">(D2b)</text>
+
+  <!-- (C1) Proxy <-> EPP + T2 Badge -->
+  <line x1="596" y1="282" x2="702" y2="282" stroke="#111111" stroke-width="1.8" stroke-dasharray="6,4" marker-start="url(#arrow)" marker-end="url(#arrow)" />
+  <text x="649" y="272" text-anchor="middle" font-size="10.5" fill="#111111">(C1) ext-proc</text>
+  <rect x="635" y="292" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="649" y="304" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T2</text>
+
+  <!-- (C2) K8s API -> EPP -->
+  <line x1="835" y1="152" x2="835" y2="242" stroke="#111111" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arrow)" />
+  <text x="843" y="178" font-size="10.5" fill="#111111">(C2) Watch</text>
+
+  <!-- TB-3 (Bottom): Disaggregated Serving & KV Fabric -->
+  <rect x="36" y="394" width="928" height="198" fill="none" stroke="#9f659f" stroke-width="1.6" stroke-dasharray="6,4" />
+  <rect x="190" y="399" width="380" height="18" fill="#ffffff" />
+  <text x="196" y="412" font-size="12" font-weight="700" fill="#7a417a">TB-3: Disaggregated Serving &amp; KV Fabric (vLLM / SGLang)</text>
+
+  <!-- Decode Routing Sidecar + T3 Badge -->
+  <rect x="58" y="452" width="206" height="78" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="161" y="485" text-anchor="middle" font-size="14" font-weight="700" fill="#111111">Decode Routing Sidecar</text>
+  <text x="161" y="505" text-anchor="middle" font-size="11" fill="#555555">P/D request coordinator</text>
+  <rect x="147" y="538" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="161" y="550" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T3</text>
+
+  <!-- Prefill Model Server -->
+  <rect x="372" y="432" width="204" height="54" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="474" y="457" text-anchor="middle" font-size="14" font-weight="700" fill="#111111">Prefill Server</text>
+  <text x="474" y="474" text-anchor="middle" font-size="11" fill="#555555">Prompt prefill worker</text>
+
+  <!-- Decode Model Server -->
+  <rect x="372" y="522" width="204" height="54" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="474" y="547" text-anchor="middle" font-size="14" font-weight="700" fill="#111111">Decode Server</text>
+  <text x="474" y="564" text-anchor="middle" font-size="11" fill="#555555">Token decode &amp; KV pool</text>
+
+  <!-- Tiered KV Offload + T6 Badge -->
+  <rect x="706" y="522" width="236" height="54" fill="#f3f3f3" stroke="#9f659f" stroke-width="1.5" />
+  <text x="824" y="547" text-anchor="middle" font-size="14" font-weight="700" fill="#111111">Tiered KV Offload</text>
+  <text x="824" y="564" text-anchor="middle" font-size="11" fill="#555555">Host DRAM / NVMe / Storage</text>
+  <rect x="627" y="524" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="641" y="536" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T6</text>
+
+  <!-- (D3) L7 Proxy -> Sidecar -->
+  <path d="M 505 318 L 505 374 L 161 374 L 161 448" fill="none" stroke="#111111" stroke-width="1.8" marker-end="url(#arrow)" />
+  <text x="333" y="368" text-anchor="middle" font-size="11" fill="#111111">(D3) Routed request</text>
+
+  <!-- (D4) Sidecar -> Prefill & Decode -->
+  <path d="M 264 476 L 318 476 L 318 459 L 368 459" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="318" y="452" text-anchor="middle" font-size="10.5" fill="#111111">(D4) Prefill</text>
+
+  <path d="M 264 510 L 318 510 L 318 549 L 368 549" fill="none" stroke="#111111" stroke-width="1.6" marker-end="url(#arrow)" />
+  <text x="318" y="565" text-anchor="middle" font-size="10.5" fill="#111111">(D4b) Decode</text>
+
+  <!-- (D5) Prefill <-> Decode NIXL + T5 Badge -->
+  <line x1="474" y1="490" x2="474" y2="518" stroke="#111111" stroke-width="1.8" marker-start="url(#arrow)" marker-end="url(#arrow)" />
+  <text x="484" y="508" font-size="10.5" font-weight="600" fill="#111111">(D5) NIXL KV</text>
+  <rect x="436" y="496" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="450" y="508" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T5</text>
+
+  <!-- Decode <-> Tiered KV Offload -->
+  <line x1="580" y1="549" x2="702" y2="549" stroke="#111111" stroke-width="1.6" marker-start="url(#arrow)" marker-end="url(#arrow)" />
+  <text x="641" y="565" text-anchor="middle" font-size="10.5" fill="#333333">KV offload / reload</text>
+
+  <!-- (C3) Prefill & Decode -> EPP ZMQ KVEvents + T4 Badge -->
+  <path d="M 576 459 L 835 459 L 835 322" fill="none" stroke="#111111" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arrow)" />
+  <path d="M 576 534 L 606 534 L 606 459" fill="none" stroke="#111111" stroke-width="1.5" stroke-dasharray="6,4" />
+  <text x="720" y="450" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111111">(C3) ZMQ KVEvents</text>
+  <rect x="706" y="466" width="28" height="17" rx="8.5" fill="#b83232" />
+  <text x="720" y="478" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">T4</text>
+</svg>
