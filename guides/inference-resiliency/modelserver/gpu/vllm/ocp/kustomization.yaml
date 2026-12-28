@@ -7,11 +7,12 @@ patches:
       kind: LeaderWorkerSet
       name: iro-qwen
     patch: |-
+      - op: test
+        path: /spec/leaderWorkerTemplate/workerTemplate/spec/containers/0/name
+        value: engine
       - op: add
-        path: /spec/leaderWorkerTemplate/workerTemplate/metadata/annotations
-        value:
-          llm-d.ai/active-ports: ""
-          k8s.v1.cni.cncf.io/networks: default/compute-p1v0
+        path: /spec/leaderWorkerTemplate/workerTemplate/metadata/annotations/k8s.v1.cni.cncf.io~1networks
+        value: default/compute-p1v0
       - op: add
         path: /spec/leaderWorkerTemplate/workerTemplate/spec/containers/0/env/-
         value:

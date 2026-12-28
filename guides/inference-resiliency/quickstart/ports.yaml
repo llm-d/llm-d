@@ -1,7 +1,0 @@
-router:
-  modelServers:
-    targetPorts:
-      - number: 8000
-      - number: 8001
-      - number: 8002
-      - number: 8003

@@ -1,310 +1,354 @@
 # Copyright 2026 The llm-d Authors.
 # SPDX-License-Identifier: Apache-2.0
-"""Check routing, worker identity and IRO incident history in a dedicated test group."""
+"""Check both replicas through the router. With --fail-worker, stop one worker and check the repair."""
 
 import argparse
+import collections
+import concurrent.futures
+import contextlib
 import json
 import os
+import re
+import select
 import subprocess
 import sys
+import threading
 import time
-from collections import Counter
-from pathlib import Path
+import urllib.error
+import urllib.request
 
-PODS = ["iro-qwen-0", "iro-qwen-0-1", "iro-qwen-0-2", "iro-qwen-0-3"]
-REQUESTS = 32
-SHARED = os.getenv("LAYOUT", "distributed") == "shared"
-if SHARED:
-    PODS = PODS[:1]
-ALL = set(range(4))
+KUBECTL = ["kubectl", "--context", os.environ["CTX"], "-n", os.environ["NAMESPACE"]]
+GROUP, DAMAGED, HEALTHY = "iro-qwen", "iro-qwen-0", "iro-qwen-1"
+ROUTER = "service/inference-resiliency-epp"
+MODEL = "Qwen/Qwen3-30B-A3B"
+# IRO allows up to 18 minutes each to drop the worker, replace its Pod and add the new one.
+TIMEOUT = 55 * 60
+BLOCKED_LIMIT = 5 * 60
 
-
-def kube(*args, stdin=None):
-    cmd = [
-        "kubectl",
-        "--kubeconfig",
-        os.environ["KUBECONFIG"],
-        "--context",
-        os.environ["CTX"],
-        "-n",
-        os.environ["NAMESPACE"],
-        "--request-timeout=150s",
-        *args,
-    ]
+# Runs inside the worker. IRO's launcher is PID 1 and must survive. IRO treats the
+# worker as dead only when vLLM and everything it started are gone.
+KILL = """
+import os, signal
+procs = {}
+for pid in filter(str.isdigit, os.listdir("/proc")):
     try:
-        return subprocess.run(
-            cmd, input=stdin, text=True, check=True, stdout=subprocess.PIPE
-        ).stdout
-    except subprocess.CalledProcessError:
-        sys.exit(
-            f"kubectl {args[0]} failed. Check the error above and the current Pod state."
-        )
+        ppid, group = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1:3]
+        procs[int(pid)] = int(ppid), int(group), open(f"/proc/{pid}/cmdline").read()
+    except OSError:
+        pass
+vllm = [p for p, (ppid, group, cmd) in procs.items() if ppid == 1 and group == p and "vllm" in cmd]
+if "launcher.py" not in procs[1][2] or len(vllm) != 1:
+    raise SystemExit("unexpected processes in the engine container, nothing was stopped")
+tree = {1}
+while more := {p for p, (ppid, _, _) in procs.items() if ppid in tree} - tree:
+    tree |= more
+for pid in tree - {1}:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+"""
 
 
-def snapshot():
-    data = kube(
-        "get", "pods", "-l", "llm-d.ai/guide=inference-resiliency", "-o", "json"
+def fail(message):
+    raise SystemExit(f"FAIL  {message}")
+
+
+def replica(group, name):
+    rows = group.get("status", {}).get("replicas", [])
+    return next((row for row in rows if row["leaderPodName"] == name), {})
+
+
+def condition(obj, kind):
+    return next(
+        (c for c in obj.get("conditions", []) if c["type"] == kind),
+        {"status": "", "reason": "no status"},
     )
-    pods = {p["metadata"]["name"]: p for p in json.loads(data)["items"]}
-    if not set(pods).issubset(PODS):
-        sys.exit("Unexpected Pods in the guide namespace.")
-    identity, ports = {}, set()
-    for i, name in enumerate(PODS):
-        if name not in pods:
-            continue
-        meta, status = pods[name]["metadata"], pods[name]["status"]
-        labels = meta["labels"]
-        if labels.get("leaderworkerset.sigs.k8s.io/name") != "iro-qwen" or labels.get(
-            "leaderworkerset.sigs.k8s.io/worker-index"
-        ) != str(i):
-            sys.exit(f"Unexpected Pod {name}.")
-        c = next(
-            (x for x in status.get("containerStatuses", []) if x["name"] == "vllm"),
-            None,
+
+
+def true(obj, kind):
+    return condition(obj, kind)["status"] == "True"
+
+
+def members(row):
+    """Who serves each slot. IRO's launcher starts vLLM once, so the same launcher means the same process."""
+    return {
+        m["slot"]: (
+            m["pod"]["uid"],
+            m["containerID"],
+            m.get("restartCount", 0),
+            m.get("launcherID"),
         )
-        if (
-            meta.get("deletionTimestamp")
-            or not c
-            or "running" not in c["state"]
-            or not status.get("podIP")
-        ):
-            continue
-        identity[i] = (
-            meta["uid"],
-            c["containerID"],
-            c["restartCount"],
-            status["podIP"],
-        )
-        active = meta.get("annotations", {}).get("llm-d.ai/active-ports", "").split(",")
-        for r in ALL if SHARED else [i]:
-            if str(port(r)) in active:
-                ports.add(r)
-    return identity, ports
+        for m in row.get("admitted", [])
+    }
 
 
-def port(rank):
-    return 8000 + rank if SHARED else 8000
-
-
-def client(action, pods, index=0):
-    return kube(
-        "exec",
-        "-i",
-        PODS[index],
-        "-c",
-        "vllm",
-        "--",
-        "python3",
-        "-",
-        action,
-        pods[index][0],
-        str(REQUESTS),
-        pods[0][3],
-        stdin=Path(__file__).with_name("client.py").read_text(),
-    ).strip()
-
-
-def journal():
-    raw = kube("get", "configmap/iro-qwen-ft-state", "--ignore-not-found", "-o", "json")
-    return json.loads(json.loads(raw)["data"]["state.json"]) if raw else {}
-
-
-def workers(pods):
-    starts = {}
-    for i in pods:
-        starts.update(json.loads(client("identity", pods, i)))
-    if set(starts) != {"0", "1", "2", "3"}:
-        sys.exit("Expected four GPU workers.")
-    return starts
-
-
-def group_ready(state):
+def serving(row, slots):
     return (
-        state.get("phase") == "serving"
-        and not any(state.get(k) for k in ("incident", "reconfig", "verifying"))
-        and list(state.get("members", {}).values()).count("admitted") == 4
+        true(row, "Available")
+        and bool(row.get("routeID"))
+        and set(members(row)) == set(slots)
     )
 
 
-def check_incident(record, failed):
-    changes = record.get("reconfigs", [])
-    if record.get("outcome") != "Recovered" or not record.get("serving_restored"):
-        sys.exit(f"Expected recovery, saw {record.get('outcome')}. Check the IRO logs.")
-
-    def ranks(ids):
-        return [item.split("@")[0].split(".")[0] for item in ids or []]
-
-    steps = [
-        (ranks(c["reconfig"].get("Remove")), ranks(c["reconfig"].get("Add")))
-        for c in changes
-    ]
-    expected = [(["dp3"], []), ([], ["dp3"])] if failed else [([], [])]
-    if steps != expected or any(c["progress"]["State"] != "Succeeded" for c in changes):
-        sys.exit(f"Unexpected recovery steps: {steps}")
-    if failed and (
-        record.get("target_members") != 4 or not record.get("capacity_restored")
-    ):
-        sys.exit("Full capacity was not verified.")
+def ready(group):
+    return true(group.get("status", {}), "FullCapacity") and all(
+        serving(replica(group, name), range(4)) for name in (DAMAGED, HEALTHY)
+    )
 
 
-def wait_for_group(original=None, previous=None, failed=False, bootstrap=False):
-    deadline = time.monotonic() + 3000
-    last = None
-    sampled = False
+def describe(group):
+    for name in (DAMAGED, HEALTHY):
+        row = replica(group, name)
+        blocked, action = (
+            condition(row, "Blocked"),
+            row.get("pendingAction", {}).get("kind", "none"),
+        )
+        print(f"      {name}: {len(members(row))} workers, action={action}")
+        print(f"      {name}: blocked={blocked['status']} reason={blocked['reason']}")
+
+
+@contextlib.contextmanager
+def running(*args):
+    process = subprocess.Popen([*KUBECTL, *args], stdout=subprocess.PIPE)
+    try:
+        yield process
+    finally:
+        process.kill()
+        process.wait()
+
+
+def watch(deadline):
+    """Yield every EngineGroup update, or the last one again each second. A poll could miss a short stage."""
+    group, decoder = {}, json.JSONDecoder()
     while time.monotonic() < deadline:
-        pods, ports = snapshot()
-        state = journal()
-        full = len(pods) == len(PODS)
-        if bootstrap and full:
-            if (
-                state.get("members")
-                or state.get("incident")
-                or state.get("last_incident")
-            ):
-                sys.exit("Bootstrap is only for a new group.")
-            for i in pods:
-                client("bootstrap", pods, i)
-            bootstrap = False
-        incident = state.get("incident") or {}
-        record = state.get("last_incident") or {}
-        view = (state.get("phase"), sorted(ports), incident.get("serving_restored"))
-        if view != last:
-            print("Phase, active ranks, service restored:", *view, flush=True)
-            last = view
-        if original is not None:
-            for i, identity in original.items():
-                if failed and not SHARED and i == 3:
-                    continue
-                if pods.get(i) != identity:
-                    sys.exit(f"Survivor Pod {i} changed or stopped.")
-            if (
-                failed
-                and not sampled
-                and incident.get("serving_restored")
-                and ports == {0, 1, 2}
-            ):
-                print("Checking traffic at reduced capacity.", flush=True)
-                batch(original, ports)
-                sampled = True
-            if not record or record["id"] == previous:
-                time.sleep(2)
-                continue
-            check_incident(record, failed)
-            if failed and not sampled:
-                print(
-                    "Missed the three-rank window. Only the journal confirms reduced service."
-                )
-        if full and ports == ALL and group_ready(state):
-            return pods, record
-        time.sleep(2)
-    sys.exit("Timed out. Check the launcher, active ports and incident log.")
-
-
-def access_log():
-    raw = kube(
-        "logs", "deployment/inference-resiliency-epp", "-c", "envoy-proxy", "--tail=-1"
-    )
-    rows = [json.loads(line) for line in raw.splitlines() if line.startswith("{")]
-    return [row for row in rows if row.get("method") == "POST"]
-
-
-def count_routes(rows, original, live):
-    ranks = {}
-    for rank in ALL:
-        ip = original[0 if SHARED else rank][3]
-        host = f"[{ip}]" if ":" in ip else ip
-        ranks[f"{host}:{port(rank)}"] = rank
-    counts = Counter()
-    if len(rows) != REQUESTS:
-        sys.exit(
-            f"Expected {REQUESTS} requests, found {len(rows)}. Run the test without other traffic."
-        )
-    for row in rows:
-        rank = ranks.get(row.get("upstream"))
-        if (
-            str(row.get("status")) != "200"
-            or row.get("cluster") != "original_destination_cluster"
-        ):
-            sys.exit(
-                "A request failed or bypassed the endpoint picker. Check the router logs."
-            )
-        if rank not in live:
-            sys.exit("The router sent a request to an unexpected endpoint.")
-        counts[rank] += 1
-    print("  ".join(f"dp{i}={counts[i]}" for i in sorted(ALL)), flush=True)
-    if set(counts) != live:
-        sys.exit(
-            "A ready rank received no requests. Check the router and repeat the batch."
-        )
-    return counts
-
-
-def wait_for_log(before, expected):
-    for _ in range(20):
-        rows = access_log()
-        if rows[: len(before)] != before:
-            sys.exit(
-                "The router log changed during the test. Repeat in an idle namespace."
-            )
-        received = len(rows) - len(before)
-        if received == expected:
-            return rows
-        if received > expected:
-            sys.exit("The router logged extra requests. Use an idle namespace.")
+        with running("get", "enginegroup", GROUP, "-o", "json", "--watch") as process:
+            buffer = b""
+            while time.monotonic() < deadline:
+                if select.select([process.stdout], [], [], 1)[0]:
+                    data = os.read(process.stdout.fileno(), 1 << 16)
+                    if not data:
+                        break
+                    buffer += data
+                    # kubectl prints one JSON object after another.
+                    while buffer.strip():
+                        try:
+                            text = buffer.decode().lstrip()
+                            group, end = decoder.raw_decode(text)
+                        except ValueError:
+                            break
+                        buffer = text[end:].encode()
+                        yield group
+                elif group:
+                    yield group
+        print("      The status watch ended, reconnecting.")
         time.sleep(1)
-    sys.exit(f"Expected {expected} new router log entries, found {received}.")
 
 
-def batch(pods, live=ALL):
-    before = access_log()
-    client("batch", pods)
-    after = wait_for_log(before, REQUESTS)
-    count_routes(after[len(before) :], pods, live)
-    observed, ports = snapshot()
-    if ports != live or any(pods[i] != observed.get(i) for i in pods if i in live):
-        sys.exit("Group changed during the batch.")
-    return after
+@contextlib.contextmanager
+def router():
+    with running("port-forward", ROUTER, ":80") as process:
+        ready_line = process.stdout.readline().decode()
+        port = re.search(r"127\.0\.0\.1:(\d+)", ready_line)
+        if not port:
+            fail("could not open a port-forward to the router")
+        threading.Thread(target=process.stdout.read, daemon=True).start()
+        yield f"http://127.0.0.1:{port[1]}/v1/completions"
+        if process.poll() is not None:
+            fail("the port-forward stopped, so the request results are incomplete")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    options = parser.add_mutually_exclusive_group()
-    for option in ("bootstrap", "stall", "fail-dp3"):
-        options.add_argument("--" + option, action="store_true")
-    args = parser.parse_args()
-    for key in ("KUBECONFIG", "CTX", "NAMESPACE", "NS_UID"):
-        if not os.getenv(key):
-            sys.exit(f"Set {key} in the test shell.")
-    uid = kube(
-        "get", "namespace", os.environ["NAMESPACE"], "-o", "jsonpath={.metadata.uid}"
-    )
-    if uid != os.environ["NS_UID"]:
-        sys.exit("The test namespace changed.")
-    if os.getenv("LAYOUT", "distributed") not in ("distributed", "shared"):
-        sys.exit("Choose distributed or shared.")
-    pods, prior = wait_for_group(bootstrap=args.bootstrap)
-    starts = workers(pods)
-    before = batch(pods)
-    if not (args.stall or args.fail_dp3):
-        return
-    if not group_ready(journal()):
-        sys.exit("Group is no longer ready.")
+def ask(url):
+    """Send one short request. Return when it started, the Pod that answered and any error."""
+    started = time.monotonic()
+    body = json.dumps(
+        {"model": MODEL, "prompt": "The capital of France is", "max_tokens": 8}
+    ).encode()
+    request = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            if not json.load(response)["choices"]:
+                return started, None, "empty reply"
+            return started, response.headers["X-Iro-Pod-Uid"], None
+    except urllib.error.HTTPError as error:
+        return started, None, f"HTTP {error.code}"
+    except (OSError, ValueError, KeyError) as error:
+        return started, None, type(error).__name__
+
+
+def owners(group):
+    return {
+        m[0]: name
+        for name in (DAMAGED, HEALTHY)
+        for m in members(replica(group, name)).values()
+    }
+
+
+def wait_ready():
+    group = {}
+    for group in watch(time.monotonic() + 60):
+        if ready(group):
+            return group
+    describe(group)
+    fail("both replicas must serve on four workers first")
+
+
+def check_requests():
+    group = wait_ready()
+    with router() as url, concurrent.futures.ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(ask, [url] * 24))
+    errors = [error for _, _, error in results if error]
+    if errors:
+        fail(
+            f"{len(errors)} of {len(results)} requests failed: {', '.join(sorted(set(errors)))}"
+        )
+    names = owners(group)
+    if unknown := {uid for _, uid, _ in results} - set(names):
+        fail(f"replies came from Pods IRO has not admitted: {unknown}")
+    counts = collections.Counter(names[uid] for _, uid, _ in results)
     print(
-        client("stall" if args.stall else "fail-dp3", pods, 0 if SHARED else 3),
-        flush=True,
+        f"All {len(results)} requests were answered: "
+        + ", ".join(f"{name} {counts[name]}" for name in (DAMAGED, HEALTHY))
     )
-    wait_for_log(before, 1)
-    current, record = wait_for_group(pods, prior.get("id"), args.fail_dp3)
-    if args.fail_dp3 and not SHARED and pods[3][0] == current[3][0]:
-        sys.exit("Expected a new worker Pod UID.")
-    changed = {k for k, v in workers(current).items() if starts[k] != v}
-    if changed != ({"3"} if args.fail_dp3 else set()):
-        sys.exit(f"Unexpected GPU worker changes: {changed}")
-    print("Service restored:", record["serving_restored"])
-    if args.fail_dp3:
-        print("Capacity restored:", record["capacity_restored"])
-    batch(current)
+
+
+def repair(before):
+    """Follow the repair. Return its stages with their times, the last status and problems on replica 1."""
+    steady, stages, problems, names, group = (
+        replica(before, HEALTHY),
+        {},
+        set(),
+        owners(before),
+        before,
+    )
+    old, blocked_since, start = (
+        members(replica(before, DAMAGED)),
+        None,
+        time.monotonic(),
+    )
+
+    def stage(key, text):
+        if key not in stages:
+            stages[key] = time.monotonic()
+            print(f"{stages[key] - start:5.0f}s  {text}", flush=True)
+
+    for group in watch(start + TIMEOUT):
+        row, other = replica(group, DAMAGED), replica(group, HEALTHY)
+        names |= owners(group)
+        if other.get("routeID") != steady["routeID"]:
+            problems.add("its route changed")
+        if members(other) != members(steady):
+            problems.add("its workers changed")
+        if condition(other, "Available")["status"] == "False":
+            problems.add("it stopped serving")
+        if row.get("faulted") or not true(row, "Available"):
+            stage("fault", "IRO saw the fault")
+        if serving(row, range(3)):
+            stage("three", f"{DAMAGED} serves on three workers")
+            if {s: old[s] for s in range(3)} != members(row):
+                fail(f"a healthy worker of {DAMAGED} was replaced")
+        if "three" in stages and row.get("pendingAction", {}).get("kind") == "ScaleUp":
+            stage("joining", "The replacement is joining")
+        if ready(group) and members(row)[3][0] != old[3][0]:
+            stage("four", f"{DAMAGED} serves on four workers")
+            return stages, group, problems, names
+        blocked_since = (
+            (blocked_since or time.monotonic()) if true(row, "Blocked") else None
+        )
+        if blocked_since and time.monotonic() - blocked_since > BLOCKED_LIMIT:
+            break
+    describe(group)
+    fail("IRO is blocked" if blocked_since else "the repair did not finish in time")
+
+
+def fail_worker():
+    before = wait_ready()
+    results, sent, stop = [], [], threading.Event()
+
+    def background(target):
+        # Daemon threads, so Ctrl-C doesn't wait for a request that hangs.
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        return thread
+
+    def traffic():
+        while not stop.wait(0.5):
+            sent.append(background(lambda: results.append(ask(url))))
+
+    with router() as url:
+        sender = background(traffic)
+        time.sleep(5)
+        command = [
+            *KUBECTL,
+            "exec",
+            "-i",
+            f"{DAMAGED}-3",
+            "-c",
+            "engine",
+            "--",
+            "python3",
+            "-",
+        ]
+        killed = time.monotonic()
+        if subprocess.run(command, input=KILL.encode(), check=False).returncode:
+            fail("could not stop the worker")
+        print(f"   0s  Stopped vLLM on {DAMAGED}-3", flush=True)
+        stages, after, problems, names = repair(before)
+        time.sleep(5)
+        stop.set()
+        for thread in [sender, *sent]:
+            thread.join()
+
+    old, new = members(replica(before, DAMAGED)), members(replica(after, DAMAGED))
+    during = [
+        names.get(uid)
+        for start, uid, error in results
+        if not error and killed <= start <= stages["four"]
+    ]
+    checks = [
+        (
+            f"{HEALTHY} kept its route and its workers"
+            + "".join(f", but {p}" for p in sorted(problems)),
+            not problems,
+        ),
+        (
+            f"{HEALTHY} answered {during.count(HEALTHY)} requests during the repair",
+            HEALTHY in during,
+        ),
+        (
+            f"{DAMAGED} served on three workers before the replacement joined",
+            "three" in stages,
+        ),
+        (
+            "The three healthy workers were never restarted",
+            all(old[s] == new[s] for s in range(3)),
+        ),
+    ]
+    print()
+    for text, passed in checks:
+        print(f"{'ok  ' if passed else 'FAIL'}  {text}")
+    errors = sorted((start - killed, error) for start, _, error in results if error)
+    print(f"\n{len(results) - len(errors)} requests answered, {len(errors)} failed")
+    if errors:
+        kinds = ", ".join(
+            f"{count}x {kind}"
+            for kind, count in collections.Counter(e for _, e in errors).items()
+        )
+        print(
+            f"Failures started between {errors[0][0]:.0f}s and {errors[-1][0]:.0f}s: {kinds}"
+        )
+    if not all(passed for _, passed in checks):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fail-worker",
+        action="store_true",
+        help=f"stop vLLM on {DAMAGED}-3 and check the repair",
+    )
+    try:
+        fail_worker() if parser.parse_args().fail_worker else check_requests()
+    except KeyboardInterrupt:
+        sys.exit(130)

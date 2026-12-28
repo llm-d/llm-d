@@ -1,0 +1,66 @@
+# Fill the shared model cache once so every Pod starts from a complete pinned snapshot.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: download-model
+  labels:
+    llm-d.ai/guide: inference-resiliency
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        llm-d.ai/guide: inference-resiliency
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: download
+          image: REPLACE_MODEL_SERVER_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-c"]
+          args:
+            - |
+              import os
+              from huggingface_hub import snapshot_download
+
+              print(snapshot_download(
+                  repo_id="Qwen/Qwen3-30B-A3B",
+                  revision="ad44e777bcd18fa416d9da3bd8f70d33ebb85d39",
+                  cache_dir=os.environ["HF_HUB_CACHE"],
+              ))
+          env:
+            - name: HF_HUB_CACHE
+              value: /model-cache/hub
+            - name: HF_HOME
+              value: /tmp/huggingface
+            - name: HOME
+              value: /tmp
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: model-cache
+              mountPath: /model-cache
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "2"
+              memory: 8Gi
+            limits:
+              memory: 16Gi
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: model-pvc
+        - name: tmp
+          emptyDir: {}
