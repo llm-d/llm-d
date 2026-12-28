@@ -210,31 +210,16 @@ By default, vLLM checks for [compatibility between instances](https://github.com
 
 Beyond the operational flows above, the NIXL connector has a couple of current gaps worth planning deployments around.
 
-### Prefill TP > Decode TP Is Not Supported
+### Prefill TP > Decode TP
 
-> [!WARNING]
-> **Prefill TP > Decode TP is not supported** for most model architectures. **NixlConnector** only supports the fan-out direction (decode TP ≥ prefill TP, e.g. prefill TP=1 → decode TP=4). This is a deliberate guard in vLLM's own source, not a bug — always keep decode TP ≥ prefill TP.
+> [!NOTE]
+> With `NixlConnector`, prefill TP > decode TP (e.g. prefill TP=2 → decode TP=1) works for most models, as long as prefill TP is a multiple of decode TP. With vLLM v0.35.0 and earlier, prefill TP must also not be larger than the model's number of KV heads (usually `num_key_value_heads` in its `config.json`, inside `text_config` for multimodal models).
 
-The reverse direction (prefill TP > decode TP, e.g. prefill TP=8 → decode TP=4) is explicitly unsupported for any model that is neither **MLA** nor **Mamba/state-space** based:
+For example, a model with 8 KV heads can run prefill TP=8 → decode TP=4. A model with 2 KV heads cannot run prefill TP=4 → decode TP=2: several prefill ranks then hold a copy of the same KV head, and vLLM refuses the pair ([source](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py#L3018-L3024)). The decode log shows `AssertionError`, and `kv_load_failure_policy` decides what happens to the request, as in [Prefill Instance Failure](#prefill-instance-failure).
 
-```python
-# num_kv_heads > tp_size with P_TP > D_TP not supported for non-mamba.
-# Mamba models can have replicated FA KV with tp_ratio < 0.
-# MLA models do not need to handle kv replication.
-if not self.use_mla and not self._has_mamba:
-   assert not (
-       tp_ratio < 0 and self.transfer_topo.is_kv_replicated(remote_engine_id)
-   )
-```
+This check does not apply to vLLM v0.36.0 and later ([vllm-project/vllm#67559](https://github.com/vllm-project/vllm/pull/67559)), or to MLA and Mamba models, which have limits of their own. See the [NixlConnector compatibility matrix](https://docs.vllm.ai/en/latest/features/nixl_connector_compatibility/) for the vLLM version you run.
 
-Source: `vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py`, function `_validate_remote_agent_handshake`
-
-- v0.26.0: [lines 1690-1696](https://github.com/vllm-project/vllm/blob/v0.26.0/vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py#L1690-L1696)
-- v0.25.0: [lines 1619-1625](https://github.com/vllm-project/vllm/blob/v0.25.0/vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py#L1619-L1625) (identical logic, not a version regression)
-
-Hitting this path crashes the decode engine with `AssertionError`. A related bug in vLLM's failure-cleanup handler (`_handle_failed_transfer`) often surfaces it as `IndexError: list index out of range` instead, making it look like a generic connector bug rather than an unsupported-topology guard.
-
-Total GPU count (TP × replicas) and replica counts on each side are unaffected by this constraint — only the TP ratio direction between whichever specific prefill/decode engine pair handles a given request matters.
+Replica counts are not affected: only the TP sizes of the prefill/decode pair that handles a request matter.
 
 ### Stale NIXL Agent Cache After a Prefill Pod Restart
 
