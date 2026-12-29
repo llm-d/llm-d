@@ -49,7 +49,7 @@ replicas, and thresholds `θ_up = 0.55`, `θ_dn = 0.40` (in the ScaledObject the
 are the `saturation`, `replicas`, and `readyReplicas` triggers):
 
 ```math
-d = \begin{cases} n + \left\lceil n \left( \frac{s \cdot c}{\theta_{up}} - 1 \right) \right\rceil & s > \theta_{up} \quad\text{(scale up, credited)} \\ n - \left\lfloor n \left( 1 - \frac{s}{\theta_{dn}} \right) \right\rfloor & s < \theta_{dn} \quad\text{(scale down, uncredited)} \\ n & \text{otherwise} \quad\text{(hysteresis band)} \end{cases}
+d = \begin{cases} \max\left(n, n + \left\lceil n \left( \frac{s \cdot c}{\theta_{up}} - 1 \right) \right\rceil\right) & s > \theta_{up} \quad\text{(scale up, credited)} \\ n - \left\lfloor n \left( 1 - \frac{s}{\theta_{dn}} \right) \right\rfloor & s < \theta_{dn} \quad\text{(scale down, uncredited)} \\ n & \text{otherwise} \quad\text{(hysteresis band)} \end{cases}
 ```
 
 where the **in-flight credit** `c = r/n` (when `0 < r < n`, else 1) is applied
@@ -61,7 +61,10 @@ weight:
 - **Credit:** the signal is measured on ready pods only. While a scale-up is
   in flight the ready pods over-report the post-warmup load; scaling the
   demand by `r/n` makes the ask cover only the deficit beyond pods already
-  warming, instead of racing to `maxReplicas` every cycle.
+  warming, instead of racing to `maxReplicas` every cycle. The scale-up
+  branch keeps at least the provisioned count. For example, with 8 replicas
+  provisioned, 3 ready, and saturation at 0.60, the credited demand is 4,
+  so the formula holds at 8.
 - **Scale-down uses the uncredited signal:** the credit discounts demand, so
   during warmup it could push an over-threshold signal below the scale-down
   boundary and shed replicas mid-scale-up. A pool may only shed when the

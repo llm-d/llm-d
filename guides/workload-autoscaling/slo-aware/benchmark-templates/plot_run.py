@@ -67,7 +67,7 @@ def formula(sat, n, r):
         return float("nan")
     if sat > TH_UP:
         credit = (r / n) if (0 < r < n) else 1.0
-        d = n + math.ceil(n * (sat * credit / TH_UP - 1))
+        d = max(n, n + math.ceil(n * (sat * credit / TH_UP - 1)))
     elif sat < TH_DN:
         d = n - math.floor(n * (1 - sat / TH_DN))
     else:

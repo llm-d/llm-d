@@ -2,12 +2,15 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
 import sys
 from unittest.mock import MagicMock
 import urllib.parse
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +42,8 @@ def _fake_prometheus(cmd, **_kwargs):
     raise AssertionError(f"unexpected query: {query}")
 
 
-def test_score_counts_requests_across_all_ttft_series(tmp_path, monkeypatch, capsys) -> None:
+@pytest.fixture
+def plot_run(monkeypatch):
     plt = MagicMock()
     plt.subplots.return_value = (MagicMock(), MagicMock())
     mpl = MagicMock()
@@ -50,13 +54,44 @@ def test_score_counts_requests_across_all_ttft_series(tmp_path, monkeypatch, cap
     spec = importlib.util.spec_from_file_location("slo_aware_plot_run", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
 
+
+@pytest.mark.parametrize(
+    ("saturation", "replicas", "ready", "expected"),
+    [
+        (0.60, 8, 3, 8),
+        (1.10, 8, 3, 8),
+        (0.56, 6, 1, 6),
+        (0.90, 5, 4, 7),
+        (0.60, 4, 4, 5),
+        (0.60, 4, 0, 5),
+        (0.60, 4, 5, 5),
+        (0.55, 5, 5, 5),
+        (0.40, 6, 2, 6),
+        (0.20, 8, 3, 4),
+        (0.00, 6, 6, 3),
+        (2.00, 4, 4, 8),
+    ],
+)
+def test_desired_replicas(plot_run, saturation, replicas, ready, expected):
+    assert plot_run.formula(saturation, replicas, ready) == expected
+
+
+@pytest.mark.parametrize(
+    "inputs", [(math.nan, 5, 3), (0.6, math.nan, 3), (0.6, 5, math.nan), (0.6, 0, 0)]
+)
+def test_missing_capacity_or_signal_leaves_a_gap_in_the_plot(plot_run, inputs):
+    assert math.isnan(plot_run.formula(*inputs))
+
+
+def test_score_counts_requests_across_all_ttft_series(tmp_path, monkeypatch, capsys, plot_run) -> None:
     (tmp_path / "scored-run-start.txt").write_text("2026-11-30T10:00:00Z\n")
-    monkeypatch.setattr(module, "DIR", str(tmp_path))
+    monkeypatch.setattr(plot_run, "DIR", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["plot_run.py", "1796036400"])  # start + 1h
-    monkeypatch.setattr(module.subprocess, "check_output", _fake_prometheus)
+    monkeypatch.setattr(plot_run.subprocess, "check_output", _fake_prometheus)
 
-    module.main()
+    plot_run.main()
 
     out = capsys.readouterr().out
     assert re.search(r"^requests:\s+100$", out, re.MULTILINE), out
