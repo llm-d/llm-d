@@ -21,5 +21,5 @@ spec:
                 --tool-call-parser=hermes \
                 --reasoning-parser=qwen3 \
                 --max-model-len=65536 \
-                --hf-overrides '{"rope_scaling":{"rope_type":"yarn","factor":2.0,"original_max_position_embeddings":32768},"max_position_embeddings":65536}' \
+                --hf-overrides '{"max_position_embeddings":65536,"rope_parameters":{"rope_type":"yarn","factor":2.0,"original_max_position_embeddings":32768,"rope_theta":1000000}}' \
                 --shutdown-timeout=45

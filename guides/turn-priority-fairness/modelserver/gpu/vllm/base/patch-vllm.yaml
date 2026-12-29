@@ -17,7 +17,7 @@ spec:
             - "--tensor-parallel-size=4"
             - "--enable-prefix-caching"
             - "--max-model-len=1010000"
-            - '--hf-overrides={"rope_scaling":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":262144}}'
+            - '--hf-overrides={"max_position_embeddings":1048576,"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":262144,"rope_theta":10000000}}'
             - "--block-size=64"
             - "--gpu-memory-utilization=0.95"
             - "--prefix-caching-hash-algo=sha256_cbor"
