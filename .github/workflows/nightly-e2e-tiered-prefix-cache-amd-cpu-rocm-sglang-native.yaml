@@ -75,8 +75,10 @@ permissions:
   actions: read
 
 concurrency:
-  group: nightly-e2e-tiered-prefix-cache-amd-rocm-sglang-native
-  cancel-in-progress: true
+  # Shared by the three AMD SGLang lanes: they stand up in the same namespace and helm release,
+  # so they must not overlap. Queue the second run instead of cancelling the first.
+  group: nightly-e2e-tiered-prefix-cache-amd-rocm-sglang
+  cancel-in-progress: false
 
 jobs:
   nightly:
@@ -93,8 +95,9 @@ jobs:
       infra_provider: 'amd-ci'
       offloading_target: 'cpu'
       connector: 'native'
+      # Pre-provisioned with model-pvc and llm-d-hf-token.
       cluster_namespace: 'llm-d-nightly-tiered-prefix-cache-amd-rocm-sglang'
-      persistent_model: 'true'
+      # persistent_model stays unset: these lanes cache weights via HF_HOME on model-pvc.
       helm_release: 'llmdbenchcicdr-rocm-sglang-tiered'
       workspace_dir: '/tmp/llmdbenchcicdk-rocm-sglang-tiered'
       bucket_project: 'llm-d-scale'
@@ -102,6 +105,8 @@ jobs:
       bucket_path: 'llm-d-benchmarks/regressions/tiered-prefix-cache'
       gateway_class: ${{ inputs.gateway_class || 'epponly' }}
       monitoring_enabled: ${{ inputs.monitoring_enabled || 'false' }}
+      # Matches the startupProbe budget (15 s + 120 x 30 s).
+      standup_timeout: '3660'
       dry_run: ${{ inputs.dry_run || 'false' }}
       verbose: ${{ inputs.verbose || 'false' }}
       harness: ${{ inputs.harness || 'inference-perf' }}
@@ -118,7 +123,7 @@ jobs:
     uses: llm-d/llm-d-infra/.github/workflows/reusable-update-badge.yaml@main
     with:
       badge_name: tiered-prefix-cache-amd-rocm-cpu-sglang-native
-      badge_label: "SGLANG ROCm"
+      badge_label: "SGLang ROCm"
       result: ${{ needs.nightly.result }}
       dry_run: ${{ inputs.dry_run || 'false' }}
       failure_category: ${{ needs.nightly.outputs.failure_category }}

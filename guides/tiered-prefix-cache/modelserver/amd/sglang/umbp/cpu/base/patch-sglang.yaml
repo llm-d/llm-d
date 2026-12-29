@@ -13,9 +13,10 @@ spec:
     spec:
       containers:
         - name: modelserver
-          # The wrapper runs before the engine; the engine's flags stay a
-          # plain `args` list ("--flag=value" form), which is where
-          # llm-d-infra's CI reads the model name from.
+          # The wrapper runs before the engine; the engine's flags stay the
+          # base's plain `args` list ("--flag=value" form, the linker flags
+          # appended in kustomization.yaml), which is where llm-d-infra's CI
+          # reads the model name from.
           command:
             - /bin/bash
             - -c
@@ -30,29 +31,6 @@ spec:
               until [ -S /run/umbp/pool.sock ]; do echo "waiting for the UMBP pool socket /run/umbp/pool.sock"; sleep 2; done
               exec sglang serve "$@"
             - sglang-serve
-          args:
-            - "--model-path=deepseek-ai/DeepSeek-V4-Flash-0731"
-            - "--trust-remote-code"
-            - "--host=0.0.0.0"
-            - "--port=8000"
-            - "--tensor-parallel-size=2"
-            - "--attention-backend=dsv4"
-            - "--page-size=256"
-            - "--swa-full-tokens-ratio=0.1"
-            - "--kv-cache-dtype=fp8_e4m3"
-            - "--enforce-shared-experts-fusion"
-            - "--mem-fraction-static=0.86"
-            - "--chunked-prefill-size=16384"
-            - "--prefill-decode-interval=20"
-            - "--weight-loader-prefetch-checkpoints"
-            - "--enable-metrics"
-            - "--enable-cache-report"
-            - "--tool-call-parser=deepseekv4"
-            - "--reasoning-parser=deepseek-v4"
-            - "--uvicorn-access-log-exclude-prefixes=/metrics"
-            - "--watchdog-timeout=3600"
-            - "--enable-unified-cache-external-linker"
-            - "--unified-cache-external-linker-backend=mori"
           env:
             # Where the linker finds the pool (gRPC over a Unix socket on the
             # shared emptyDir below).

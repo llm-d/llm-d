@@ -31,7 +31,9 @@ MI355X recipe (`--attention-backend=dsv4`, FP8 KV, page size 256); the router st
 - **Survives engine restarts.** The pool is a separate process, so its contents survive a restart of the engine container (crash,
   liveness failure, `kubectl exec ... kill 1`): after a restart the engine re-registers its buffers and a prefix it served before the
   restart comes back from the pool. With one pool per pod, send the follow-up to the same pod; the router does not keep a restarted
-  pod's prefix entries.
+  pod's prefix entries. The reverse does not hold: a restart of `umbp-pool` empties the pool, and the engine, which registers its GPU
+  buffers only at startup and has no reconnect path, stays Ready while every pool call fails as a miss. Restart the `modelserver`
+  container after a `umbp-pool` restart.
 - **No HiCache tier.** `--enable-unified-cache-external-linker --unified-cache-external-linker-backend=mori` connects the radix cache
   directly to the pool and is mutually exclusive with `--enable-hierarchical-cache`. Every computed page is copied to the pool when it
   enters the radix tree, so the pool holds a prefix after one request, not only after HBM eviction. Hits loaded from the pool are counted
@@ -68,7 +70,7 @@ the sidecar writes `/run/umbp/policy.json` at startup and points `UMBP_BACKEND_P
 
 - a `dram` tier (`UMBP_DRAM_CAPACITY`, 4 GB) with `offload_trigger: watermark`: from 60% use, least recently used objects move to the
   `nvme` tier in the background, down to 40%;
-- an `nvme` tier (`UMBP_SSD_CAPACITY`, 1 TB, segment files in `UMBP_SSD_DIR=/mnt/umbp-nvme/<pod>`, O_DIRECT) with
+- an `nvme` tier (`UMBP_SSD_CAPACITY`, 1 TB, segment files in `UMBP_SSD_DIR=/mnt/umbp-nvme/segments`, O_DIRECT) with
   `promote_trigger: on_read`: a read copies the object back to DRAM;
 - `UMBP_DRAM_HIGH_WM`/`UMBP_DRAM_LOW_WM` at 0.99/0.97: without a master the pool's own LRU eviction drops objects outright, so it must
   start later than the policy's offload. Offload runs behind the writes: it keeps up with one engine's prefill, not with bursts written

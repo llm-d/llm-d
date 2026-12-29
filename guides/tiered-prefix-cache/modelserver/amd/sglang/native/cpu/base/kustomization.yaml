@@ -5,3 +5,29 @@ resources:
 
 patches:
   - path: patch-sglang.yaml
+  # Append the HiCache flags to the base engine flags. Keep them in
+  # "--flag=value" form so llm-d-infra's CI model detection does not mistake
+  # bare option values for the model name.
+  - target:
+      kind: Deployment
+      name: decode
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-hierarchical-cache"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--hicache-write-policy=write_through"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--hicache-io-backend=direct"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--hicache-mem-layout=page_first_direct"
+      # DeepSeek-V4 HiCache is sized relative to the GPU KV pool (it rejects
+      # --hicache-size): host pages per GPU KV page, per rank. 1.15 of this
+      # engine's ~41M-token GPU pool is ~200 GB per rank, the same host DRAM
+      # per pod as the UMBP lane's 400 GB pool.
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--hicache-ratio=1.15"

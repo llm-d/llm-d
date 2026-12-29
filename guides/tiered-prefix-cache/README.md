@@ -611,7 +611,7 @@ kubectl run umbp-gate --rm -i --restart=Never \
     IP=${IPS%% *}
     P=$(for i in $(seq 1 100); do printf "Pages in the UMBP pool are loaded back instead of recomputed. "; done)
     BODY=$(jq -n --arg m "${MODEL}" --arg p "${P} Question: what is llm-d?" "{model: \$m, prompt: \$p, max_tokens: 16}")
-    curl -sS -o /dev/null -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}"
+    curl -fsS -o /dev/null -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}"
     sleep 5
     # SGLang refuses the flush (HTTP 400) while requests run; the gate
     # would then read the prefix from HBM, so a failed flush fails it.
@@ -621,7 +621,7 @@ kubectl run umbp-gate --rm -i --restart=Never \
       [ "${CODE}" = 200 ] || { echo "/flush_cache was refused: retry once the pods are idle" >&2; exit 1; }
     done
     sleep 2
-    OUT=$(curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}")
+    OUT=$(curl -fsS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d "${BODY}")
     CACHED=$(echo "${OUT}" | jq -r ".usage.prompt_tokens_details.cached_tokens // 0")
     TEXT=$(echo "${OUT}" | jq -r ".choices[0].text // empty")
     echo "cached tokens after /flush_cache: ${CACHED}"
@@ -639,8 +639,9 @@ With `VARIANT=nvme`, **push a prefix out of the DRAM tier and read it back from 
 # all on one pod: prompt S, 40 distinct ~25k-token prompts (~3.4 GB of
 # DeepSeek-V4-Flash KV, past the tier's 60% offload watermark),
 # /flush_cache, S again. The pool logs one `[SsdPerf/tier] GET` line
-# per NVMe read.
+# per NVMe read; only the lines this test adds count.
 POD=$(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -o jsonpath='{.items[0].metadata.name}')
+BEFORE=$(kubectl logs -n ${NAMESPACE} ${POD} -c umbp-pool | grep -c 'SsdPerf/tier\] GET' || true)
 kubectl run nvme-spill-test --rm -i --restart=Never \
   --image=${CURL_TEST_IMAGE} \
   --namespace="${NAMESPACE}" \
@@ -649,7 +650,7 @@ kubectl run nvme-spill-test --rm -i --restart=Never \
   -- /bin/bash -c 'set -eo pipefail
     long() { for j in $(seq 1 1500); do printf "%s keeps its own context; pages that leave the DRAM tier move to NVMe. " "$1"; done; }
     req() { jq -n --arg m "${MODEL}" --arg p "$1" --argjson n "$2" "{model: \$m, prompt: \$p, max_tokens: \$n}" \
-      | curl -sS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d @-; }
+      | curl -fsS -X POST "http://${IP}:8000/v1/completions" -H "Content-Type: application/json" -d @-; }
     S="$(long "Session S") Question: what is llm-d?"
     req "${S}" 16 > /dev/null
     for i in $(seq 1 40); do req "$(long "Session ${i}")" 1 > /dev/null; echo "filler ${i} sent"; sleep 2; done
@@ -663,7 +664,8 @@ kubectl run nvme-spill-test --rm -i --restart=Never \
     TEXT=$(echo "${OUT}" | jq -r ".choices[0].text // empty")
     echo "cached tokens of S after the spill: ${CACHED}"
     [ "${CACHED}" -gt 0 ] && [ -n "${TEXT}" ] || { echo "S was not served from the pool" >&2; exit 1; }'
-READS=$(kubectl logs -n ${NAMESPACE} ${POD} -c umbp-pool | grep -c 'SsdPerf/tier\] GET' || true)
+AFTER=$(kubectl logs -n ${NAMESPACE} ${POD} -c umbp-pool | grep -c 'SsdPerf/tier\] GET' || true)
+READS=$((AFTER - BEFORE))
 echo "NVMe reads (pool log batches): ${READS}"
 [ "${READS}" -gt 0 ] || { echo "S was not read from the NVMe tier" >&2; false; }
 ```

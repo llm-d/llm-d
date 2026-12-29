@@ -15,7 +15,7 @@ spec:
       containers:
         - name: modelserver
           command: ["sglang", "serve"]
-          # The connector overlays replace this list; keep them in sync.
+          # The connector overlays append their flags to this list.
           args:
             - "--model-path=deepseek-ai/DeepSeek-V4-Flash-0731"
             - "--trust-remote-code"
