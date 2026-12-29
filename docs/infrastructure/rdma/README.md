@@ -114,7 +114,7 @@ NIXL uses a side channel for metadata exchange between pods. Configure with:
 | Variable | Description | Default |
 | --- | --- | --- |
 | `VLLM_NIXL_SIDE_CHANNEL_HOST` | Pod IP (use `status.podIP` fieldRef) | Required |
-| `VLLM_NIXL_SIDE_CHANNEL_PORT` | Metadata exchange port | `5557` |
+| `VLLM_NIXL_SIDE_CHANNEL_PORT` | Metadata exchange port | `5600` |
 
 ### UCX Transport Selection
 
