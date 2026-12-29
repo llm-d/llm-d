@@ -25,7 +25,7 @@ Install the agentgateway CRDs and control plane with inference extension support
 enabled:
 
 ```bash
-AGENTGATEWAY_VERSION=v1.1.0
+AGENTGATEWAY_VERSION=v1.8.1
 
 helm upgrade --install agentgateway-crds \
   oci://cr.agentgateway.dev/charts/agentgateway-crds \
