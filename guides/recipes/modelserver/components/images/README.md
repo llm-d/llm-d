@@ -102,6 +102,10 @@ Run `python scripts/check-aws-image-versions.py` from the repository root. The G
 
 AWS DLC releases can lag upstream. Check that the desired EFA-enabled image exists and validate it on the AWS path before updating the pin; do not substitute an upstream image just to match version numbers. Until a compatible build is available, the warning keeps the drift visible without blocking unrelated guide changes. See [#1944](https://github.com/llm-d/llm-d/issues/1944).
 
+## Vendor registries CI cannot reach
+
+CI fails when a new image reference cannot be pulled. For a vendor registry that a GitHub-hosted runner cannot reach (geo-restricted or behind a vendor portal login), add its path and a reason to [`.ci-image-pull-exclusions`](.ci-image-pull-exclusions) in its own pull request, and merge that before the pull request that adds the image. Then push a new commit to that pull request: re-running its job is not enough. A listed image that does not resolve is reported as a warning.
+
 ## Overriding
 
 If a guide requires a different image (e.g. a nightly build, a vendor fork, or a platform-specific variant), add an `images:` section in the same overlay. The override's `name:` must match the image **as baked by the component** (registry-qualified, e.g. `docker.io/vllm/vllm-openai`), not the `REPLACE_*` placeholder — an inline override that names the placeholder is silently ignored when a component also replaces it:
