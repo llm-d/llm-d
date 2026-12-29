@@ -14,6 +14,9 @@ kind: Kustomization
 resources:
   - ../../../../../../modelserver/tpu/v7-dynamic-slice/vllm/base
 
+components:
+  - ../../../../../../../recipes/modelserver/components/disaggregatedset-schema
+
 patches:
   # Label the pods with this guide's name, so the InferencePool of the
   # pd-disaggregation-coordinator router release selects them.
