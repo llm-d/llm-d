@@ -38,6 +38,7 @@ jobs:
             guides:
               - '.github/workflows/ci-guides-check.yaml'
               - '.github/scripts/e2e/async-multitenant/**'
+              - '.github/scripts/e2e/e2e-validate*.sh'
               - 'guides/**'
               - 'scripts/assigned-issue-reminder.py'
               - 'scripts/check-aws-image-versions.py'
