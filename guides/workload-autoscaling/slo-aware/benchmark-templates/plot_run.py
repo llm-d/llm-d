@@ -146,7 +146,7 @@ def main():
     # combined attainment: a request fails if it violates either SLO; upper-bound the
     # combined violation fraction by the sum (server-side counters are per-type).
     viol_frac = (v_ttft + v_tpot) / total_req if total_req else float("nan")
-    attain = (1 - viol_frac) * 100
+    attain = (1 - min(viol_frac, 1.0)) * 100
 
     # ---- plot ----
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK,
