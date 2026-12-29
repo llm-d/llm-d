@@ -7,7 +7,12 @@ if [[ -z "${GATEWAY_ADDRESS}" ]]; then
   exit 1
 fi
 
-MODEL_NAME=$(curl "http://${GATEWAY_ADDRESS}/v1/models" | jq '.data[0].id' | cut -d "\"" -f 2)
+# `|| MODEL_NAME=""` keeps set -e from exiting on a curl or jq failure before the error below is printed.
+MODEL_NAME=$(curl -fsS "http://${GATEWAY_ADDRESS}/v1/models" | jq -er '.data[0].id // empty') || MODEL_NAME=""
+if [[ -z "${MODEL_NAME}" ]]; then
+  echo "Error: no model served at http://${GATEWAY_ADDRESS}/v1/models" >&2
+  exit 1
+fi
 
 guidellm benchmark \
       --target "http://${GATEWAY_ADDRESS}" \
