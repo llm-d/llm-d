@@ -56,6 +56,86 @@ NAME                    AGE
 decode                  5m
 ```
 
+### Group P/D model server metrics by deployment profile
+
+To compare model server metrics across Prefill/Decode (P/D) layouts, give the
+Prefill and Decode Pods in each deployment the same `serving_profile` label.
+Use a stable value such as `2p4d` or `4p8d`. `PodMonitor.spec.podTargetLabels`
+copies the label from each Pod onto the samples Prometheus collects. The
+label describes the declared layout. Check Kubernetes workload status for
+live replica counts.
+
+For the [AWS GPU vLLM P/D overlay](../../../guides/pd-disaggregation/modelserver/gpu/vllm/aws/),
+create `guides/pd-disaggregation/profile-example/kustomization.yaml` with the
+following content. The example labels the overlay's one-Prefill, one-Decode
+layout `1p1d`. It uses the DisaggregatedSet schema to patch the two Pod templates
+by role name.
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../modelserver/gpu/vllm/aws
+components:
+  - ../../recipes/modelserver/components/disaggregatedset-schema
+  - ../../recipes/modelserver/components/monitoring-pd
+patches:
+  - patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: pd-disagg-vllm
+      spec:
+        roles:
+          - name: decode
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  metadata:
+                    labels:
+                      serving_profile: 1p1d
+          - name: prefill
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  metadata:
+                    labels:
+                      serving_profile: 1p1d
+  - target:
+      group: monitoring.coreos.com
+      version: v1
+      kind: PodMonitor
+      name: prefill|decode
+    patch: |-
+      - op: add
+        path: /spec/podTargetLabels
+        value: [serving_profile]
+```
+
+Use this overlay in place of the guide's model server and model server
+monitoring overlays. It deploys the labeled model servers and configures both
+PodMonitors.
+
+```bash
+kubectl apply -n "${NAMESPACE}" -k guides/pd-disaggregation/profile-example
+```
+
+After sending inference traffic, query the output token rate on Decode Pods.
+Replace `llm-d` in both label matchers and `openai/gpt-oss-120b` with your
+namespace and served model name, respectively. The query returns one series per
+profile with samples in the selected time range.
+
+```promql
+sum by (serving_profile) (
+  rate(vllm:generation_tokens_total{
+    namespace="llm-d",
+    job="llm-d/decode",
+    model_name="openai/gpt-oss-120b",
+    serving_profile!=""
+  }[5m])
+)
+```
+
 </details>
 <details>
 <summary><b>GKE (Managed Prometheus)</b></summary>
