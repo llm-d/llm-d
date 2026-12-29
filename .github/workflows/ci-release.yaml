@@ -71,7 +71,7 @@ jobs:
           TRIVY_PASSWORD: ${{ github.token }}
 
       - name: Upload Trivy scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4.37.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         with:
           sarif_file: "trivy-results.sarif"
 
