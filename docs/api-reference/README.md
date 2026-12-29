@@ -22,6 +22,10 @@ These schemas define the internal configuration for project components and are t
 
 * [EPP HTTP Headers Reference](epp-http-headers.md): The EPP inspects specific HTTP headers to manage flow control and observability for inference requests.
 
+## Usage record
+
+* [Usage record v1](usage-record.md): One record per finished request. The JSON Schema is [usage-record.v1.json](usage-record.v1.json). The requesting layer emits the record.
+
 ## Supported Request APIs
 
 * [EPP HTTP APIs Reference](epp-http-apis.md): HTTP APIs such as OpenAI's Chat, Anthropic's Message and vLLM's Generate APIs.
