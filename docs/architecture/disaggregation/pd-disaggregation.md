@@ -210,7 +210,7 @@ As you tune your P/D deployments, we suggest focusing on the following parameter
 * **xPyD Ratios**: tune the ratio of P workers to D workers to ensure balance for your ISL|OSL ratio, scaling the two roles independently. For example, 8 TP=1 prefill pods and 2 TP=4 decode pods (16 GPUs) suit a 5k ISL | 250 OSL workload on gpt-oss-120b. In the [P/D Disaggregation guide](../../../guides/pd-disaggregation/README.md), set the per-role `replicas` in the NVIDIA GPU [DisaggregatedSet](../model-server-orchestration/disaggregatedset.md) (`disaggregatedset.yaml`), or `replicas` in the other overlays' `patch-prefill.yaml` / `patch-decode.yaml`.
 
 > [!WARNING]
-> The NixlConnector has known issues and limitations around TP ratio direction and stale agent caching after prefill pod restarts. See [Known NIXL Connector Issues and Limitations](../../operations/disaggregation/vllm.md#known-nixl-connector-issues-and-limitations) for details.
+> The NixlConnector has known issues and limitations around prefill/decode TP sizes and stale agent caching after prefill pod restarts. See [Known NIXL Connector Issues and Limitations](../../operations/disaggregation/vllm.md#known-nixl-connector-issues-and-limitations) for details.
 
 ## Operations
 
