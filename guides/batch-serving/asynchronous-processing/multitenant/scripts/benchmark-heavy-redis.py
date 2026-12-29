@@ -90,8 +90,10 @@ def enqueue_all(model_name=MODEL, max_tokens=80):
             chunk = zadd_args[chunk_idx:chunk_idx + 100]
             cmd = ["kubectl", "-n", NAMESPACE, "exec", "-i", REDIS_DEPLOY, "--", "redis-cli", "ZADD", q_name] + chunk
             res = subprocess.run(cmd, capture_output=True, text=True)
-            if res.returncode != 0:
-                print(f"[!] Error on {q_name}: {res.stderr.strip()}")
+            expected = len(chunk) // 2
+            if res.returncode != 0 or res.stdout.strip() != str(expected):
+                reply = res.stderr.strip() or res.stdout.strip()
+                sys.exit(f"[!] {q_name}: expected ZADD to add {expected} requests, got {reply!r}")
         print(f"  [+] {q_name}: Enqueued {count} requests")
         total_enqueued += count
 
@@ -174,7 +176,8 @@ def main():
     try:
         clear_existing_results()
         total = enqueue_all(max_tokens=args.tokens)
-        monitor_drain(total, max_wait_sec=args.timeout, prom_url=args.prom_url)
+        if not monitor_drain(total, max_wait_sec=args.timeout, prom_url=args.prom_url):
+            sys.exit(1)
     finally:
         if pf_proc:
             pf_proc.terminate()
