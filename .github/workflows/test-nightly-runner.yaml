@@ -1,0 +1,26 @@
+name: /test-nightly runner (placeholder)
+
+# Registers the path that /test-nightly dispatches for a nightly that exists
+# only in a PR.
+#
+# workflow_dispatch resolves a workflow by its path on the default branch, so a
+# nightly added by a PR cannot be dispatched by name. slash-test-nightly.yaml
+# pushes a temp branch (test-nightly/pr-<number>-<comment>-<name>) where this
+# file is overwritten with the PR's nightly, then dispatches this path on that
+# branch. That only works while this file exists on the default branch.
+#
+# Do not delete or rename this file without updating RUNNER_FILE in
+# slash-test-nightly.yaml. The contents here never run as part of /test-nightly.
+
+on:
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain the placeholder
+        run: |
+          echo "::notice::This workflow is a placeholder. Use /test-nightly on a PR to run a nightly that the PR adds."
