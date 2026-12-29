@@ -1,0 +1,49 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Native CPU KV offloading on the prefill role: the KV connector becomes
+# MultiConnector[OffloadingConnector, MoRIIOConnector (WRITE-mode producer)].
+#
+# KV_OFFLOAD_CPU_BYTES is the pool of the whole TP=8, DCP=8 engine (split across the ranks).
+# Blocks are written through to CPU, so the pool only adds capacity once it exceeds the HBM KV.
+# With DCP=8 a token is stored once per node, not once per GPU (about 18 KB per token: fp8 MLA KV,
+# the indexer cache and the KDA state snapshots), so 1.5 TB holds about 83M tokens, 4.5x the
+# HBM KV at GPU_MEMORY_UTILIZATION=0.85 (18.6M tokens) and about 80 live 1M-token sessions.
+#
+# On ROCm the pool is pinned host memory per rank, counted in the pod memory limit. The
+# prefill pod's memory must hold the engine (about 100 GiB) plus the pool plus headroom:
+# 2000Gi for the 1.5 TB pool, on a node with that much allocatable host memory (the node
+# keeps about 750 GiB for the system). Pinning costs about 2 MiB of HBM per GiB pinned on every
+# GPU (1.2 GiB at 1.5 TB), the same with or without DCP. The checkpoint prefetch into the page
+# cache (common/) gives way to the pool. PyTorch rounds each rank's pinned allocation up to a
+# power of two unless pinned_max_round_threshold_mb is set, so the pool would take more than
+# requested. When you change the pool, change the memory below and lruCapacityPerServer in
+# the router values. Do not size the pool at more than about 2/3 of the node's host memory.
+patches:
+  - target:
+      kind: DisaggregatedSet
+    patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: any
+      spec:
+        roles:
+          - name: prefill
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    containers:
+                      - name: modelserver
+                        env:
+                          - name: OFFLOADING_MODE
+                            value: "cpu"
+                          - name: KV_OFFLOAD_CPU_BYTES
+                            value: "1500000000000"
+                          - name: PYTORCH_ALLOC_CONF
+                            value: "pinned_max_round_threshold_mb:1024"
+                        resources:
+                          limits:
+                            memory: 2000Gi
+                          requests:
+                            memory: 2000Gi
