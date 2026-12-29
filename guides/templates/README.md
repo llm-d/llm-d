@@ -283,17 +283,13 @@ prerequisites:
 
 This needs no new schema — `ENV` is an ordinary categorical variable. Name the axis `ENV` across guides so runners can set it uniformly.
 
-The same applies to the model server. A guide that ships a GPU-free path — so a pre-merge runner can execute it on Kind against [`llm-d-inference-sim`](https://github.com/llm-d/llm-d-inference-sim) — declares `sim` alongside the real engines:
+The same applies to the accelerator axis. A guide that ships a GPU-free path — so a pre-merge runner can execute it on Kind against [`llm-d-inference-sim`](https://github.com/llm-d/llm-d-inference-sim) — declares `sim` in `ACCELERATOR_TYPE` alongside the real accelerators, served by the `vllm` engine. Its overlay lives at `modelserver/sim/vllm/<provider>/` like any other accelerator's, so the standard model server deploy step covers it:
 
 ```yaml
 env:
   static:
-    MODEL_SERVER: { default: vllm, values: [vllm, sglang, trtllm, sim] }
-
-deploy:
-  modelserver:
-    - when: { MODEL_SERVER: [sim] }
-      run: kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/sim/
+    ACCELERATOR_TYPE: { default: gpu, values: [gpu, amd, cpu, sim] }
+    MODEL_SERVER: { default: vllm, values: [vllm, sglang, trtllm] }
 ```
 
 Declare a value only when the guide has an overlay behind it. `values:` is what the rendered README advertises to readers, so an unbacked value reads as a supported option that silently deploys nothing.
