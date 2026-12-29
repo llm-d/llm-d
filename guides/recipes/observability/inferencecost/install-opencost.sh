@@ -130,14 +130,12 @@ parse_args() {
 setup_env() {
   if [[ -n "$KUBERNETES_CONTEXT" ]]; then
     [[ -f "$KUBERNETES_CONTEXT" ]] || die "Context file not found: $KUBERNETES_CONTEXT"
-    KCMD="kubectl --kubeconfig $KUBERNETES_CONTEXT"
-    HCMD="helm --kubeconfig $KUBERNETES_CONTEXT"
-    OCMD="oc --kubeconfig $KUBERNETES_CONTEXT"
-  else
-    KCMD="kubectl"
-    HCMD="helm"
-    OCMD="oc"
+    # Exported so install-prometheus-grafana.sh targets the same cluster.
+    export KUBECONFIG="$KUBERNETES_CONTEXT"
   fi
+  KCMD="kubectl"
+  HCMD="helm"
+  OCMD="oc"
   # Derive a unique Helm release name from the namespace so that cluster-scoped
   # resources (ClusterRole, ClusterRoleBinding) don't collide when multiple
   # OpenCost instances are installed on the same cluster.
