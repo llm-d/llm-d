@@ -1,0 +1,58 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Emit per-rank KV-cache events for the precise prefix-cache routing mode
+# with the SGLang engine adapter. ENABLE_KV_EVENTS gates --kv-events-config
+# in the base; SGLang (unlike vLLM) offsets the ZMQ port per attention-DP
+# rank itself, so no port compensation is needed here (llm-d-router#2227 is
+# vLLM-only). The router's tokenProcessorConfig.blockSizeTokens (64) must
+# equal the engines' page size — the glm-5-2 sglang base runs SGLang's
+# 64-token pages for GLM-5.2 (verify from the prefill startup log).
+#
+# The patch below matches roles, containers, and env entries by name via the
+# DisaggregatedSet schema the base declares. The common env addition is
+# written once under the prefill role (&kv-events-common) and reused for the
+# decode role (*kv-events-common).
+#
+# NOTE: do not add a `ports` entry for the ZMQ socket here — the
+# DisaggregatedSet schema declares no merge key for container ports, so a
+# strategic merge replaces the whole list (dropping dp0-dp7 /
+# sglang-rank0-7). The ZMQ port (5557) is dialed directly by pod IP, so
+# exposing it as a containerPort is informational only.
+#
+# ENABLE_DECODE_RADIX_CACHE additionally turns on the decode radix cache so
+# decode ranks publish events (see the base manifest for the trade-offs).
+# Validated on v1.0.0-cu130 / H200: the flag is accepted (with an
+# EXPERIMENTAL warning for DP attention) and decode ranks emit BlockStored
+# events. Prefill-only events already drive the affinity filter, so flip it
+# to "0" to recover decode KV-pool capacity if the trade-off is not wanted.
+patches:
+  - patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: wide-ep-sglang-glm-5-2
+      spec:
+        roles:
+          - name: prefill
+            spec: &kv-events-common
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    containers:
+                      - name: sglang
+                        env:
+                          - name: ENABLE_KV_EVENTS
+                            value: "1"
+          - name: decode
+            spec:
+              <<: *kv-events-common
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    containers:
+                      - name: sglang
+                        env:
+                          - name: ENABLE_KV_EVENTS
+                            value: "1"
+                          - name: ENABLE_DECODE_RADIX_CACHE
+                            value: "1"

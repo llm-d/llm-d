@@ -14,7 +14,8 @@ support:
       notes: >-
         P/D disaggregated wide-EP on 8-GPU nodes; needs an all-to-all RDMA fabric ·
         vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT` ·
-        SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT`
+        SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT`;
+        SGLang precise routing (`p2w1d1w1-precise`) runs on CoreWeave like the vLLM one
       model: zai-org/GLM-5.2-FP8
       engines: {vllm: community, sglang: community}
     tpu:
@@ -41,7 +42,7 @@ env:
     # vLLM: default = p3w2d1w2 + tiered KV offloading; ROUTING=precise sets
     # p2w1d1w1-precise; the others are the raw topologies (see Scaling and
     # Alternative Topologies). SGLang: default = p1w1d1w1; it ships p1w1d1w1,
-    # p1w1d1w2, p1w2d1w2, p2w1d1w2 and p2w2d2w2.
+    # p1w1d1w2, p1w2d1w2, p2w1d1w1-precise, p2w1d1w2 and p2w2d2w2.
     DEPLOYMENT:
       default: default
       values:
@@ -113,6 +114,18 @@ deploy:
           export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
           export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
           export ROUTER_OVERRIDES_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/precise-routing.values.yaml"
+          # Precise routing needs the kv-events + render overlay
+          export DEPLOYMENT=p2w1d1w1-precise
+      - when: {ROUTING: [precise], MODEL_SERVER: [sglang], ACCELERATOR_TYPE: [gpu]}
+        # See the vLLM branch above for the ci-skip rationale.
+        skip_in: [ci]
+        run: |
+          # Paths to values files: the wide-EP router values, then the SGLang
+          # precise KV-event-backed overrides on top (this file fully replaces
+          # sglang.values.yaml, including modelServers.type and the parsers)
+          export ROUTER_BASE_VALUES="${REPO_ROOT}/guides/recipes/router/base.values.yaml"
+          export ROUTER_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/${GUIDE_NAME}.values.yaml"
+          export ROUTER_OVERRIDES_VALUES="${REPO_ROOT}/guides/models/${GUIDE_NAME}/router/precise-sglang.values.yaml"
           # Precise routing needs the kv-events + render overlay
           export DEPLOYMENT=p2w1d1w1-precise
     tpu:
@@ -199,6 +212,38 @@ verify:
           for POD in $(kubectl -n ${NAMESPACE} get pods \
             -l llm-d.ai/inference-serving=true -o name); do
             N=$(kubectl -n ${NAMESPACE} exec "${POD}" -c vllm -- python3 -c "
+          hx=''.join(f'{int(o):02X}' for o in reversed('${EPP_IP}'.split('.')))
+          print(sum(1 for line in open('/proc/net/tcp')
+                    if len(line.split()) > 3 and line.split()[3] == '01'
+                    and line.split()[2].split(':')[0] == hx
+                    and 5000 <= int(line.split()[1].split(':')[1], 16) < 6000))")
+            if [ "${N:-0}" -ge 8 ]; then echo "OK: ${POD} ${N} subscriptions"
+            else echo "FAIL: ${POD} ${N:-0} subscriptions (want 8)"; ZMQ_FAILED=1; fi
+          done
+          [ "${ZMQ_FAILED}" = 0 ]
+      - when: {ROUTING: [precise], MODEL_SERVER: [sglang]}
+        skip_in: [ci]
+        run: |
+          # The render Service must return token IDs for MODEL
+          kubectl run render-check-sglang --rm -i --restart=Never \
+            --image=${CURL_TEST_IMAGE} \
+            --namespace="${NAMESPACE}" \
+            --env="MODEL=${MODEL}" \
+            -- /bin/sh -c 'R=$(curl -sS -X POST "http://wide-ep-sglang-render:8000/v1/completions/render" -H "Content-Type: application/json" -d "{\"model\": \"${MODEL}\", \"prompt\": \"render check\", \"max_tokens\": 1}")
+              echo "${R}" | grep -q "\"token_ids\"" \
+                && echo "OK: render returns token IDs" \
+                || { echo "FAIL: ${R}"; exit 1; }'
+      - when: {ROUTING: [precise], MODEL_SERVER: [sglang]}
+        skip_in: [ci]
+        run: |
+          # Each engine pod must hold 8 established ZMQ subscriptions (ports 5557-5564) from the EPP
+          EPP_IP=$(kubectl -n ${NAMESPACE} get endpointslices \
+            -l kubernetes.io/service-name=${GUIDE_NAME}-epp \
+            -o jsonpath='{.items[0].endpoints[0].addresses[0]}')
+          ZMQ_FAILED=0
+          for POD in $(kubectl -n ${NAMESPACE} get pods \
+            -l llm-d.ai/inference-serving=true -o name); do
+            N=$(kubectl -n ${NAMESPACE} exec "${POD}" -c sglang -- python3 -c "
           hx=''.join(f'{int(o):02X}' for o in reversed('${EPP_IP}'.split('.')))
           print(sum(1 for line in open('/proc/net/tcp')
                     if len(line.split()) > 3 and line.split()[3] == '01'

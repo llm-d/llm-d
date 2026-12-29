@@ -1,0 +1,142 @@
+# Precise prefix-cache routing overrides for the SGLang modelserver:
+# replaces sglang.values.yaml's approximate prefix-cache index with the exact
+# KV-event-backed index (precise-prefix-cache-producer) plus load-gated
+# affinity. SGLang parity of precise-routing.values.yaml (vLLM). Apply after
+# glm-5-2.values.yaml and sglang.values.yaml; targetPorts and matchLabels are
+# inherited from them.
+#
+# Prerequisites beyond the approximate SGLang mode (see ../README.md):
+# - modelserver deployed from the sglang p2w1d1w1-precise overlay, which adds
+#   the kv-events component (every rank publishes KV-cache events on
+#   5557+rank) and the wide-ep-sglang-render Service for the token-producer
+#   (SGLang serves no /v1/*/render endpoints of its own).
+# - an EPP build with per-rank KV-event attribution (llm-d-router#2233) and
+#   the SGLang event adapter (engineType: sglang).
+router:
+  modelServers:
+    # Same as sglang.values.yaml (kept here so this file fully replaces it in
+    # the precise layering): selects the SGLang model-server flavor.
+    type: sglang
+  epp:
+    # The inflight-load-producer's in-flight token accounting (which the
+    # token-load-scorer and affinity filter consume) is local to each EPP
+    # process; multiple active replicas would each see a fraction of the load
+    # and mis-gate the affinity filter.
+    replicas: 1
+    pluginsCustomConfig:
+      wide-ep-config.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+        - type: sglanghttp-parser
+        - type: openai-parser
+        # Pin each request to a single DisaggregatedSet revision during
+        # rollouts so prefill and decode never pair across revisions.
+        - type: disaggregatedset-rollout-screener
+          parameters:
+            scope:
+              labelSelector: "disaggregatedset.x-k8s.io/name=wide-ep-sglang-glm-5-2"
+            revisionGating:
+              mode: max-role
+              requiredRoles: [prefill, decode]
+        - type: always-disagg-pd-decider
+        - type: disagg-profile-handler
+          parameters:
+            deciders:
+              prefill: always-disagg-pd-decider
+        - type: prefill-filter
+        - type: decode-filter
+        - type: token-producer
+          parameters:
+            # Must match the deployed model: render calls are rejected rather
+            # than silently producing token IDs from the wrong tokenizer.
+            modelName: zai-org/GLM-5.2-FP8
+            vllm:
+              # Standalone GPU-less render pool (modelserver/gpu/sglang/render).
+              url: http://wide-ep-sglang-render:8000
+        - type: endpoint-notification-source
+        - type: precise-prefix-cache-producer
+          parameters:
+            tokenProcessorConfig:
+              # Must equal the engines' page size (the glm-5-2 sglang base
+              # runs SGLang's 64-token pages; verify from the prefill startup
+              # log) or the index stays empty.
+              blockSizeTokens: 64
+              # Router-internal block keys. Keep the algorithm fixed for the
+              # index's whole lifetime.
+              hashAlgorithm: xxh64
+            indexerConfig:
+              kvBlockIndexConfig:
+                inMemoryConfig:
+                  # Per-key LRU of (endpoint, tier) holders. 2 prefill pods +
+                  # 1 decode pod x 8 ranks = 24 endpoints; 128 leaves growth
+                  # headroom.
+                  podCacheSize: 128
+              # Device-tier scoring weights: a CPU-tier hit counts 0.4 of a
+              # GPU-tier hit. Only relevant if a hicache overlay adds a CPU
+              # tier behind this precise index.
+              kvCacheBackendConfigs:
+              - name: gpu
+                weight: 1.0
+              - name: cpu
+                weight: 0.4
+            kvEventsConfig:
+              # Selects the SGLang event adapter.
+              engineType: "sglang"
+              topicFilter: "kv@"
+              concurrency: 8
+              discoverPods: true
+              podDiscoveryConfig:
+                # SGLang offsets the ZMQ port per attention-DP rank
+                # (5557..5564 for DEP8), matching the EPP's
+                # socketPort + rankIndex discovery. No vLLM-style port
+                # compensation (llm-d-router#2227) is needed.
+                socketPort: 5557
+                # No replaySocketPort: a replay dial to a port nothing
+                # listens on clears the pod's index entries. SGLang does
+                # support replay_endpoint in --kv-events-config; wiring it is
+                # tracked by llm-d#3103 / llm-d#3104 for the generic guide
+                # and can be adopted here once that lands.
+        - type: inflight-load-producer
+          parameters:
+            prefixMatchInfoProducerName: precise-prefix-cache-producer
+        - type: prefix-cache-affinity-filter
+          parameters:
+            prefixMatchInfoProducerName: precise-prefix-cache-producer
+            inFlightLoadProducerName: inflight-load-producer
+            # Same calibration as sglang.values.yaml: max "input throughput
+            # (token/s)" across 1,938 uncached 2048-token scheduler batches
+            # at c32 on H200 DEP8. Re-measure for other hardware
+            # (guides/recipes/router/calibration).
+            peakPrefillThroughput: 3975
+        - type: token-load-scorer
+        - type: active-request-scorer
+        - type: max-score-picker
+        schedulingProfiles:
+        # Prefill: keep prefix groups on cache-warm ranks (affinity filter),
+        # then pick by queued prefill token load.
+        - name: prefill
+          plugins:
+          - pluginRef: prefill-filter
+          - pluginRef: prefix-cache-affinity-filter
+          - pluginRef: token-load-scorer
+          - pluginRef: max-score-picker
+        # Pure decode is bound by concurrent in-flight requests, not prefill
+        # throughput: pick the least-busy endpoint.
+        - name: decode
+          plugins:
+          - pluginRef: decode-filter
+          - pluginRef: active-request-scorer
+          - pluginRef: max-score-picker
+        requestHandler:
+          parsers:
+          - pluginRef: sglanghttp-parser
+          - pluginRef: openai-parser
+        dataLayer:
+          # Same as sglang.values.yaml: the Rust listeners expose no /metrics,
+          # so keep the default metrics scrape off (it would only 404).
+          injectDefaults: false
+          sources:
+          - pluginRef: endpoint-notification-source
+            extractors:
+            - pluginRef: precise-prefix-cache-producer
