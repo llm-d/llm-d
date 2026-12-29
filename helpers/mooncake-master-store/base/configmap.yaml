@@ -31,9 +31,3 @@ data:
     # storage backend. Must match the Client's local mount path.
     cluster_id: "mooncake_cluster"
     root_fs_dir: "/data/mooncake-offload"
-
-    enable_snapshot: true
-    enable_snapshot_restore: true
-    snapshot_interval_seconds: 60
-    snapshot_retention_count: 3
-    snapshot_object_store_type: "local"

@@ -251,7 +251,7 @@ Embedded mode is simpler to deploy — the DRAM pool scales automatically with t
 
 #### Mooncake Master
 
-The Mooncake Master handles block metadata, eviction, and snapshots. Key configuration parameters (set in [`configmap.yaml`](https://github.com/llm-d/llm-d/blob/main/helpers/mooncake-master-store/base/configmap.yaml)):
+The Mooncake Master handles block metadata and eviction. It keeps the metadata in memory only, so after a Master restart the pool starts empty. Key configuration parameters (set in [`configmap.yaml`](https://github.com/llm-d/llm-d/blob/main/helpers/mooncake-master-store/base/configmap.yaml)):
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
@@ -259,8 +259,6 @@ The Mooncake Master handles block metadata, eviction, and snapshots. Key configu
 | `eviction_ratio` | `0.05` | Evict 5% of pool capacity per cycle |
 | `default_kv_lease_ttl` | `5000` | Lease TTL in ms |
 | `default_kv_soft_pin_ttl` | `1800000` | Soft pin TTL in ms (30 min) |
-| `enable_snapshot` | `true` | Periodic snapshots to PVC for recovery |
-| `snapshot_interval_seconds` | `60` | Snapshot frequency |
 
 The Master exposes gRPC (port 50051), HTTP metadata (port 8080), and Prometheus metrics (port 9003). See [`helpers/mooncake-master-store/`](https://github.com/llm-d/llm-d/tree/main/helpers/mooncake-master-store) for deployment manifests.
 

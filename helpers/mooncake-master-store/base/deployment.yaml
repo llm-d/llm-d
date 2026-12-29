@@ -15,7 +15,8 @@ spec:
     spec:
       containers:
         - name: mooncake-master-store
-          image: ghcr.io/llm-d/mooncake-master-store:v0.8.0
+          # Must match the Mooncake version in the vLLM image and in helpers/mooncake-client.
+          image: docker.io/kvcacheai/mooncake:0.3.14-cuda13
           command: ["mooncake_master"]
           args:
             - "--config_path=/etc/mooncake/master.yaml"
@@ -23,9 +24,6 @@ spec:
             # rejects MountLocalDiskSegment RPCs from mooncake_client with UNABLE_OFFLOAD.
             # No-op when no client attempts to mount.
             - "--enable_offload"
-          env:
-            - name: MOONCAKE_SNAPSHOT_LOCAL_PATH
-              value: "/data/snapshots"
           ports:
             - name: rpc
               containerPort: 50051
@@ -57,12 +55,7 @@ spec:
             - name: config
               mountPath: /etc/mooncake
               readOnly: true
-            - name: snapshots
-              mountPath: /data/snapshots
       volumes:
         - name: config
           configMap:
             name: mooncake-master-store-config
-        - name: snapshots
-          persistentVolumeClaim:
-            claimName: mooncake-master-store-snapshots

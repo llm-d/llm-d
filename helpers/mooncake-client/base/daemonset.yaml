@@ -9,6 +9,9 @@ spec:
         - name: mooncake-client
           image: mooncake-client
           command: ["mooncake_client"]
+          # The image defaults to user 65532, which cannot write to the hostPath volume.
+          securityContext:
+            runAsUser: 0
           args:
             - "--master_server_address=mooncake-master-store.mooncake.svc.cluster.local:50051"
             - "--host=$(POD_IP)"
