@@ -450,7 +450,7 @@ def test_cli_selection_flags_still_guarded(command, tmp_path, capsys):
         ),
         (
             "models/kimi-k3-1",
-            "${REPO_ROOT}/guides/recipes/modelserver/components/monitoring",
+            "${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring",
             {},
             True,
         ),

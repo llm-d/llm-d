@@ -1,0 +1,63 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Overlay of the generic recipes/modelserver/components/monitoring-pd component,
+# which scrapes a single "modelserver" port on the decode and prefill pods.
+#
+# The GPU pods name their ports differently: decode serves one metrics port per
+# local data-parallel rank through the routing sidecar (rank0-rank3), and prefill
+# serves one on the vLLM container (dp0).
+components:
+  - ../../../recipes/modelserver/components/monitoring-pd
+
+labels:
+  - pairs:
+      llm-d.ai/guide: kimi-k3-1
+      llm-d.ai/model: Kimi-K3.1-Pro
+    includeSelectors: true
+    fields:
+      - group: monitoring.coreos.com
+        version: v1
+        kind: PodMonitor
+        path: metadata/labels
+        create: true
+      - group: monitoring.coreos.com
+        version: v1
+        kind: PodMonitor
+        path: spec/selector/matchLabels
+        create: true
+
+patches:
+  - target:
+      group: monitoring.coreos.com
+      version: v1
+      kind: PodMonitor
+      name: prefill
+    patch: |-
+      - op: replace
+        path: /spec/podMetricsEndpoints
+        value:
+          - port: dp0
+            path: /metrics
+            interval: 30s
+  - target:
+      group: monitoring.coreos.com
+      version: v1
+      kind: PodMonitor
+      name: decode
+    patch: |-
+      - op: replace
+        path: /spec/podMetricsEndpoints
+        value:
+          - port: rank0
+            path: /metrics
+            interval: 30s
+          - port: rank1
+            path: /metrics
+            interval: 30s
+          - port: rank2
+            path: /metrics
+            interval: 30s
+          - port: rank3
+            path: /metrics
+            interval: 30s

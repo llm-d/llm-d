@@ -174,7 +174,7 @@ deploy:
 
   monitoring:
     - when: {MONITORING: ["true"]}
-      run: kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring
+      run: kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring
 
 verify:
   endpoint:
@@ -208,7 +208,7 @@ cleanup:
   rest:
     - run: helm uninstall ${GUIDE_NAME} -n ${NAMESPACE}
     - when: {MONITORING: ["true"]}
-      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring --ignore-not-found=true
+      run: kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/models/${GUIDE_NAME}/monitoring --ignore-not-found=true
     - skip_in: [ci]
       run: |
         # The Hyperdisk ML volume holds a copy of the weights; delete it when you no longer need it.
