@@ -64,7 +64,7 @@ Takeaways:
 
 - **The `64` default reaches ~60% of peak throughput.** At `concurrency: 64` this H100 sustains ~24 req/s (KV 5%) — a solid start, but still short of the ~40 req/s at the knee. The old default of `8` managed only ~4 req/s (KV <1%), roughly **10× below** the knee.
 - **The knee for this backend is ~128–192 — about 2–3× the `64` default.** Beyond it, latency rises faster than throughput (256→512 doubled latency for ~40% more throughput).
-- **Little's Law held exactly.** In-flight requests (`throughput × latency`) matched the worker count at every stable point — workers are never idle in the closed loop, so concurrency directly sets the load on the backend.
+- **Stable points are consistent with Little's Law.** Rounded throughput × mean latency is close to the configured worker count at each stable point, consistent with high worker occupancy in this closed-loop sweep.
 - **This test path became unstable at high concurrency.** Errors recurred at 512 workers in repeated runs. The sweep does not isolate the cause or establish a portable per-replica limit. Measure the stable concurrency range of your own end-to-end path before increasing worker counts or adding replicas (see [§4](#4-horizontal-scaling)).
 
 ### Applying it
