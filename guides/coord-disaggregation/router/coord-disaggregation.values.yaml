@@ -207,6 +207,15 @@ router:
           - pluginRef: decode-prefix-scorer
           - pluginRef: active-request-scorer
           - pluginRef: max-score-picker
+        # The Coordinator writes kv_transfer_params and ec_transfer_params into its
+        # prefill and decode calls. The default policy (strip) drops them, so prefill
+        # encodes the media again and decode recomputes the prompt. trustCaller keeps
+        # them from any caller that reaches this EPP, one more reason the Gateway must
+        # not face untrusted clients (see the security note in the router HTTPRoute).
+        # TODO: Switch to requestHandler.trustedCallerAuth, which still sanitizes
+        # direct clients, once a Coordinator release includes llm-d-router#4960.
+        requestHandler:
+          bodyFieldsSanitizationPolicy: trustCaller
 
   modelServers:
     matchLabels:

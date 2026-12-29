@@ -110,6 +110,10 @@ router:
           - pluginRef: prefix-cache-affinity-filter
           - pluginRef: token-load-scorer
           - pluginRef: max-score-picker
+        # Keeps the Coordinator's kv_transfer_params and ec_transfer_params. See
+        # coord-disaggregation.values.yaml.
+        requestHandler:
+          bodyFieldsSanitizationPolicy: trustCaller
 
   modelServers:
     matchLabels:

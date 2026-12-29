@@ -123,6 +123,10 @@ router:
           - pluginRef: decode-prefix-scorer
           - pluginRef: active-request-scorer
           - pluginRef: max-score-picker
+        # Keeps the Coordinator's kv_transfer_params. See
+        # coord-disaggregation.values.yaml.
+        requestHandler:
+          bodyFieldsSanitizationPolicy: trustCaller
 
   modelServers:
     matchLabels:
