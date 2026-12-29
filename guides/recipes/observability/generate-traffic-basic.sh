@@ -2,10 +2,14 @@
 
 # Traffic generation script with malformed requests to trigger error metrics
 # Usage: ./generate-traffic-basic.sh [duration_minutes]
+# The final metrics check reads the router's metrics, which require authentication
+# unless the router is installed with monitoring.values.yaml. Forward them with:
+#   kubectl port-forward -n ${NAMESPACE} service/${GUIDE_NAME}-epp 9091:9090
 
 set -e
 
 ENDPOINT="${ENDPOINT:-http://localhost:8000/v1}"
+METRICS_ENDPOINT="${METRICS_ENDPOINT:-http://localhost:9091/metrics}"
 DURATION_MINUTES=${1:-5}
 MODEL_NAME="${MODEL_NAME:-meta-llama/Llama-3.1-8B-Instruct}"
 
@@ -191,13 +195,13 @@ show_final_metrics() {
     echo "Final metrics check..."
     echo "======================="
     echo "Looking for error metrics:"
-    curl -s http://localhost:8080/metrics | grep -E "inference.*error" || echo "No error metrics found yet"
+    curl -s "$METRICS_ENDPOINT" | grep -E "^llm_d_epp_request_error_total" || echo "No error metrics found yet"
     echo ""
     echo "Request metrics:"
-    curl -s http://localhost:8080/metrics | grep -E "inference.*request_total" || echo "No request metrics found"
+    curl -s "$METRICS_ENDPOINT" | grep -E "^llm_d_epp_request_total" || echo "No request metrics found"
     echo ""
-    echo "All inference metrics:"
-    curl -s http://localhost:8080/metrics | grep -E "inference_" | grep -v "#" | head -10
+    echo "Router metrics (first 10):"
+    curl -s "$METRICS_ENDPOINT" | grep -E "^llm_d_epp_" | head -10
 }
 
 # Calculate end time
