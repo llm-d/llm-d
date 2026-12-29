@@ -186,6 +186,15 @@ router:
             nonCachedTokens: 8192
             prefixMatchInfoProducerName: decode-prefix-producer
         - type: max-score-picker
+        # trustedCallerAuth verifies the signature that the Coordinator adds with
+        # the shared key (gateway.auth_secret_file in
+        # coordinator/base/configmap.yaml). caller-auth.values.yaml mounts the
+        # Secret that holds the key. For the effect of a signed and an unsigned
+        # call, see "Create the caller-auth Secret" in ../README.md.
+        requestHandler:
+          bodyFieldsSanitizationPolicy: strip
+          trustedCallerAuth:
+            secretFile: /etc/llm-d/caller-auth/secret
         schedulingProfiles:
         - name: encode
           plugins:

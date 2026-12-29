@@ -117,6 +117,12 @@ router:
             nonCachedTokens: 8192
             prefixMatchInfoProducerName: decode-prefix-producer
         - type: max-score-picker
+        # Keep the transfer fields only on calls that the Coordinator signed; see
+        # the note in the single-EPP variant (coord-disaggregation.values.yaml).
+        requestHandler:
+          bodyFieldsSanitizationPolicy: strip
+          trustedCallerAuth:
+            secretFile: /etc/llm-d/caller-auth/secret
         schedulingProfiles:
         - name: default
           plugins:
