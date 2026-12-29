@@ -56,6 +56,9 @@ Both must be able to serve the same client requests throughout the rollout.
 
 - Follow the [Optimized Baseline prerequisites](../optimized-baseline/README.md#prerequisites) and run the example commands from the repository root. The default model server needs four GPUs per deployment. Allow capacity for both deployments to run at the same time.
 - Set up a [compatible Gateway](../../docs/infrastructure/gateway/README.md) named `llm-d-inference-gateway` with an HTTP listener in `${NAMESPACE}`. The Gateway implementation must support weighted `InferencePool` backends in a single `HTTPRoute` rule.
+  For Istio, use 1.29.9 or later in the 1.29 series, 1.30.6 or later in the 1.30 series, or 1.31.2 or later.
+  [Earlier releases](https://github.com/istio/istio/issues/61594) can use only the green pool’s endpoint picker
+  during the 90/10 split, causing even blue traffic to fail if green has no ready endpoints.
 - Manage the traffic `HTTPRoute` independently of the two router Helm releases. An `HTTPRoute` created with `httpRoute.create=true` is part of that Helm release and is deleted when the release is uninstalled.
 
 For an existing deployment, use the names and selectors of your actual resources. If the current
