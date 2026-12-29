@@ -194,7 +194,7 @@ spec:
               print(f"{n:>8} {mr:>13.1f} {mp:>10.1f} {d:>+7.1f}% {mb:>10.1f}", flush=True)
               # A length only qualifies when its own pulls moved bytes -
               # a faster median with zero bytes is recompute vs recompute.
-              if crossover is None and mp < mr and mb > 0:
+              if mp < mr and mb > 0 and (crossover is None or n < crossover):
                   crossover = n
 
           if engaged == 0:
