@@ -10320,6 +10320,492 @@
           ],
           "title": "External KV per pod vs pool mean (imbalance)",
           "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "`vllm:kv_offload_allocation_failure_total`: store attempts that could not get free or evictable space in the offload tier. vLLM creates the series when it records the first failures, so the panel shows No data until the series has two samples. `rate()` uses the first sample as its baseline, so a single burst that creates the series and stops plots as 0, and rates near series creation can read low or high. The raw counter holds the total.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 156
+          },
+          "id": 137,
+          "options": {
+            "annotations": {
+              "clustering": -1,
+              "multiLane": false
+            },
+            "legend": {
+              "calcs": [],
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "13.0.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod) (rate(vllm:kv_offload_allocation_failure_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "{{cluster}} {{pod}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Offload tier store allocation failures, per pod",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "`vllm:kv_offload_tiering_read_bytes_total` and `vllm:kv_offload_tiering_write_bytes_total`: bytes promoted from each secondary tier (such as `fs`) into the CPU tier, and bytes the CPU tier writes down to it. In vLLM v0.34.0 the write series also counts chunks the `fs` tier skipped because the file already existed, so it can read higher than the bytes that reached storage. Only `TieringOffloadingSpec` reports the `vllm:kv_offload_tiering_*` series.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 0,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "Bps"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 156
+          },
+          "id": 138,
+          "options": {
+            "annotations": {
+              "clustering": -1,
+              "multiLane": false
+            },
+            "legend": {
+              "calcs": [
+                "mean",
+                "max",
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "13.0.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_read_bytes_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "read {{cluster}} {{pod}} {{tier}}",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_write_bytes_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "write {{cluster}} {{pod}} {{tier}}",
+              "range": true,
+              "refId": "B"
+            }
+          ],
+          "title": "Secondary tier read and write bandwidth, per pod",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "`vllm:kv_offload_tiering_chunk_hits_total` / `vllm:kv_offload_tiering_chunk_queries_total`: fraction of the chunk lookups sent to each secondary tier that it found, counted before promotion, so a hit does not guarantee a successful load. vLLM creates the hits series when a tier records its first hits, so a tier with lookups but no hits series reads 0, and a tier with no lookups in the window shows no value. A hits series with one sample in the window is left out, together with its lookups, until it has a second sample. Near series creation `rate()` extrapolates hits and lookups differently, so the ratio can read low or high; values are capped at 100%. The CPU tier (`0:primary`) is left out. Only `TieringOffloadingSpec` reports these series.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "max": 1,
+              "min": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 164
+          },
+          "id": 139,
+          "options": {
+            "annotations": {
+              "clustering": -1,
+              "multiLane": false
+            },
+            "legend": {
+              "calcs": [
+                "mean",
+                "max",
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "13.0.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "clamp_max(sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_chunk_hits_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\", tier!=\"0:primary\"}[$__rate_interval]) or (rate(vllm:kv_offload_tiering_chunk_queries_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\", tier!=\"0:primary\"}[$__rate_interval]) * 0 unless present_over_time(vllm:kv_offload_tiering_chunk_hits_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\", tier!=\"0:primary\"}[$__rate_interval]))) / (sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_chunk_queries_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\", tier!=\"0:primary\"}[$__rate_interval]) unless (present_over_time(vllm:kv_offload_tiering_chunk_hits_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\", tier!=\"0:primary\"}[$__rate_interval]) unless rate(vllm:kv_offload_tiering_chunk_hits_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\", tier!=\"0:primary\"}[$__rate_interval]))) > 0), 1)",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "{{cluster}} {{pod}} {{tier}}",
+              "range": true,
+              "refId": "A"
+            }
+          ],
+          "title": "Secondary tier chunk hit rate, per pod",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "description": "Per second: failed promotion jobs (secondary tier to CPU) and cascade jobs (CPU to secondary tier) (`vllm:kv_offload_tiering_promotion_job_failures_total`, `vllm:kv_offload_tiering_cascade_job_failures_total`), promotions that found no free CPU tier space (`vllm:kv_offload_tiering_promotion_allocation_failures_total`), and stores dropped because a secondary tier was backed up (`vllm:kv_offload_tiering_backpressure_stores_dropped_total`). vLLM reports dropped stores only for a tier with a `backpressure` config, which the native `fs` guide does not set, so an empty series there does not mean the tier kept up. vLLM creates each series when it records the first events, so a query shows No data until its series has two samples. `rate()` uses the first sample as its baseline, so a single burst that creates a series and stops plots as 0, and rates near series creation can read low or high. The raw counters hold the totals. Only `TieringOffloadingSpec` reports these series.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "",
+                "axisPlacement": "auto",
+                "barAlignment": 0,
+                "barWidthFactor": 0.6,
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "gradientMode": "none",
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "insertNulls": false,
+                "lineInterpolation": "linear",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "showPoints": "never",
+                "showValues": false,
+                "spanNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": 0
+                  },
+                  {
+                    "color": "red",
+                    "value": 80
+                  }
+                ]
+              },
+              "unit": "ops"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 164
+          },
+          "id": 140,
+          "options": {
+            "annotations": {
+              "clustering": -1,
+              "multiLane": false
+            },
+            "legend": {
+              "calcs": [
+                "mean",
+                "max",
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "hideZeros": false,
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "pluginVersion": "13.0.1",
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_promotion_job_failures_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "promotion failed {{cluster}} {{pod}} {{tier}}",
+              "range": true,
+              "refId": "A"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_cascade_job_failures_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "cascade failed {{cluster}} {{pod}} {{tier}}",
+              "range": true,
+              "refId": "B"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod) (rate(vllm:kv_offload_tiering_promotion_allocation_failures_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "promotion no CPU space {{cluster}} {{pod}}",
+              "range": true,
+              "refId": "C"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "editorMode": "code",
+              "expr": "sum by (cluster, pod, tier) (rate(vllm:kv_offload_tiering_backpressure_stores_dropped_total{cluster=~\"$cluster\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval]))",
+              "instant": false,
+              "interval": "30s",
+              "legendFormat": "stores dropped {{cluster}} {{pod}} {{tier}}",
+              "range": true,
+              "refId": "D"
+            }
+          ],
+          "title": "Secondary tier failures and dropped stores, per pod",
+          "type": "timeseries"
         }
       ],
       "title": "KV Offload Tier and External KV, per pod",
