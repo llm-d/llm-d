@@ -155,6 +155,23 @@ def test_main_refuses_a_non_release_matrix_type(monkeypatch, capsys, matrix_type
     assert "must look like" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("retries", ["0", "-1"])
+def test_main_rejects_a_retry_budget_below_one(monkeypatch, capsys, retries):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["seed-release-badges.py", "--matrix-type", "release-0.10", "--retries", retries],
+    )
+    monkeypatch.setattr(
+        seed, "api", lambda *a, **k: pytest.fail("bad --retries must be rejected before any API call")
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        seed.main()
+    assert excinfo.value.code == 2
+    assert "argument --retries: must be at least 1" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # Create-if-absent, and the retry that preserves it
 # ---------------------------------------------------------------------------
