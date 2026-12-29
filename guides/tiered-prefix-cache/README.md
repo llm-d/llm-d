@@ -279,7 +279,7 @@ The native connectors do not evict data from the shared tier. Capacity is manage
 
 Set `ACCELERATOR_TYPE=xpu`, `MODEL_SERVER=vllm`, `CONNECTOR=lmcache-connector`, `MODEL=Qwen/Qwen3-8B`, and `INFRA_PROVIDER=base` in the environment setup above. Choose `VARIANT=cpu` or `fs`; for `fs`, provision the RWX PVC first as described in [Filesystem tier](#filesystem-tier).
 
-Both overlays use the [LMCache llm-d MP integration](https://docs.lmcache.ai/production/llm_d.html), replacing the [deprecated in-process connector](https://docs.lmcache.ai/legacy/index.html). The [cache DaemonSet and Service](./modelserver/xpu/vllm/lmcache-connector/cpu/base/lmcache.yaml) provide a 20 GiB CPU pool per Intel node. Each model pod connects to its node's server through `internalTrafficPolicy: Local`, using inline ZMQ transfers.
+Both overlays use the [LMCache llm-d MP integration](https://docs.lmcache.ai/production/llm_d.html), replacing the [deprecated in-process connector](https://docs.lmcache.ai/legacy/index.html). The [cache DaemonSet and Service](./modelserver/xpu/vllm/lmcache-connector/cpu/base/lmcache.yaml) provide a 20 GiB CPU pool per Intel node. Each model pod connects to its node's server through `internalTrafficPolicy: Local`, using inline gRPC transfers.
 
 Match the model and cache node selectors to your Intel nodes, and ensure a ready cache server on each model node. The DaemonSet reserves its CPU pool even on selected nodes without model pods.
 
