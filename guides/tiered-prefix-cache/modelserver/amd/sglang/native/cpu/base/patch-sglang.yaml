@@ -1,0 +1,26 @@
+# SGLang HiCache: a pinned host-memory tier per tensor-parallel rank behind the
+# GPU radix cache (flags from the DeepSeek-V4 cookbook's MI355X HiCache recipe).
+# DeepSeek-V4's KV is replicated across TP ranks, so each rank's host pool
+# holds its own copy, where the UMBP lane's pool stores one per pod. The
+# HiCache flags are appended to the base flags in kustomization.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          # Two pinned host pools plus the engine and the checkpoint page
+          # cache, which the cgroup counts: SGLang refuses a host pool when
+          # the cgroup headroom is below its size at allocation time.
+          resources:
+            limits:
+              cpu: "32"
+              memory: 700Gi
+              amd.com/gpu: 2
+            requests:
+              cpu: "16"
+              memory: 500Gi
+              amd.com/gpu: 2

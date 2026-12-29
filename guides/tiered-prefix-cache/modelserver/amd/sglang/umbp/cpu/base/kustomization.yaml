@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base
+
+patches:
+  - path: patch-sglang.yaml
+  # Append the linker flags to the base engine flags.
+  - target:
+      kind: Deployment
+      name: decode
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--enable-unified-cache-external-linker"
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: "--unified-cache-external-linker-backend=mori"
+
+# The pool sidecar runs the engine's image (MoRI and its UMBP server ship in
+# it). It is copied from the engine container because the image component
+# resolves placeholders when the base is built, before this patch adds the
+# sidecar.
+replacements:
+  - source:
+      kind: Deployment
+      name: decode
+      fieldPath: spec.template.spec.containers.[name=modelserver].image
+    targets:
+      - select:
+          kind: Deployment
+          name: decode
+        fieldPaths:
+          - spec.template.spec.containers.[name=umbp-pool].image
