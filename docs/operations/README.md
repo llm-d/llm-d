@@ -60,9 +60,9 @@ Production rollout strategies including [Blue-Green updates](../../guides/rollou
 
 ## Operate Disaggregated Serving
 
-### [Disaggregated Serving Operations](disaggregation/README.md): [vLLM](disaggregation/vllm.md), [SGLang](disaggregation/sglang.md), [DisaggregatedSet](disaggregation/disaggregatedset.md) and [Safe Rollouts](disaggregation/safe-rollouts.md)
+### [Disaggregated Serving Operations](disaggregation/README.md): [vLLM](disaggregation/vllm.md), [SGLang](disaggregation/sglang.md), [DisaggregatedSet](disaggregation/disaggregatedset.md), [Safe Rollouts](disaggregation/safe-rollouts.md) and [Topology Affinity](disaggregation/topology-affinity.md)
 
-Engine-specific operations for disaggregated (prefill/decode) serving: dynamic connections, request cancellation, fault tolerance, and safe rollouts. For the architecture, see [Disaggregated Serving Concepts](../architecture/disaggregation/pd-disaggregation.md).
+Engine-specific operations for disaggregated (prefill/decode) serving: dynamic connections, request cancellation, fault tolerance, safe rollouts, and topology-aware colocation. For the architecture, see [Disaggregated Serving Concepts](../architecture/disaggregation/pd-disaggregation.md).
 
 ## Manage Traffic and Tenants
 

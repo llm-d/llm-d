@@ -85,6 +85,7 @@
     "operations/disaggregation/sglang": { "position": 2, "label": "SGLang" },
     "operations/disaggregation/disaggregatedset": { "position": 3, "label": "DisaggregatedSet" },
     "operations/disaggregation/safe-rollouts": { "position": 4, "label": "Safe Rollouts" },
+    "operations/disaggregation/topology-affinity": { "position": 5, "label": "Topology Affinity" },
     "operations/components/router": { "position": 1, "label": "Router Operations" },
     "operations/components/router-high-availability": { "position": 2, "label": "Router High Availability" },
     "operations/components/async-processor": { "position": 3, "label": "Async Processor Operations" },
