@@ -3,7 +3,10 @@
 # Shared by both ScaledObjects in this overlay. References the `prometheus-token`
 # Secret that the guide's Configure step copies from the monitoring namespace into
 # the workload namespace — it carries both the bearer token and the CA certificate
-# needed to reach the bundled kube-prometheus-stack over HTTPS.
+# needed to reach the bundled kube-prometheus-stack over HTTPS: the CA that signed
+# Prometheus's serving certificate, plus a bearer token. Every trigger sets
+# `authModes: bearer` because KEDA's prometheus scaler ignores this CA (and token)
+# unless an auth mode is enabled.
 #
 # On OpenShift the ../ocp overlay repoints this at the auto-provisioned
 # metrics-reader ServiceAccount token instead, so the copy step is not needed.
