@@ -7,6 +7,7 @@ set -euo pipefail
 NAMESPACE=""
 ACTION="install"
 GKE_CLOUD_TRACE="false"
+TEMPO="false"
 
 ### HELP & LOGGING ###
 print_help() {
@@ -23,14 +24,20 @@ if the OpenTelemetry Operator CRD is detected, the collector is deployed as an
 OpenTelemetryCollector CR (or a standalone Deployment when the operator is not
 installed).
 
+If --tempo is set, Grafana Tempo is deployed next to Jaeger and the collector
+exports every trace to both. Tempo answers TraceQL queries over span
+attributes, which per-request and per-session Grafana views need.
+
 Options:
   -n, --namespace NAME   Target namespace (required)
   --gke                  Export traces to Google Cloud Trace instead of Jaeger
-  -u, --uninstall        Remove OTel Collector and Jaeger
+  --tempo                Also deploy Grafana Tempo and export traces to it
+  -u, --uninstall        Remove OTel Collector, Jaeger and Tempo
   -h, --help             Show this help and exit
 
 Examples:
   $(basename "$0") -n my-namespace          # Install OTel Collector + Jaeger
+  $(basename "$0") --tempo -n my-namespace  # Install OTel Collector + Jaeger + Tempo
   $(basename "$0") --gke -n my-namespace    # Install OTel Collector for Google Cloud Trace
   $(basename "$0") -u -n my-namespace       # Uninstall from 'my-namespace'
 EOF
@@ -53,11 +60,15 @@ parse_args() {
     case "$1" in
       -n|--namespace) NAMESPACE="$2"; shift 2 ;;
       --gke)          GKE_CLOUD_TRACE="true"; shift ;;
+      --tempo)        TEMPO="true"; shift ;;
       -u|--uninstall) ACTION="uninstall"; shift ;;
       -h|--help)      print_help; exit 0 ;;
       *)              fail "Unknown option: $1" ;;
     esac
   done
+  if [[ "$GKE_CLOUD_TRACE" == "true" && "$TEMPO" == "true" ]]; then
+    fail "--tempo and --gke cannot be combined: --gke exports to Google Cloud Trace only."
+  fi
 }
 
 require_namespace() {
@@ -72,6 +83,32 @@ otel_operator_available() {
 }
 
 ### ACTIONS ###
+# Adds otel-collector-tempo-exporter.yaml to the collector config that was just
+# applied. The operator CR holds the config as YAML, so a merge patch adds the
+# settings. The standalone ConfigMap holds it as one string, so the settings go
+# into a second file there, and the collector merges both --config files.
+add_tempo_exporter() {
+  local kind="$1"
+  local exporter_config="${TRACING_DIR}/otel-collector-tempo-exporter.yaml"
+  if [[ ! -f "$exporter_config" ]]; then
+    fail "Tempo exporter config not found at: ${exporter_config}"
+  fi
+  # The settings without comments, indented to sit under a key of the patch.
+  local settings
+  settings="$(sed -e '/^#/d' -e 's/^/    /' "$exporter_config")"
+
+  log_info "Adding the Tempo exporter to the collector config..."
+  if [[ "$kind" == "operator" ]]; then
+    kubectl patch opentelemetrycollector otel -n "${NAMESPACE}" --type merge \
+      -p "$(printf 'spec:\n  config:\n%s\n' "$settings")"
+  else
+    kubectl patch configmap otel-collector-config -n "${NAMESPACE}" --type merge \
+      -p "$(printf 'data:\n  tempo.yaml: |\n%s\n' "$settings")"
+    kubectl patch deployment otel-collector -n "${NAMESPACE}" --type strategic \
+      -p '{"spec":{"template":{"spec":{"containers":[{"name":"otel-collector","args":["--config=/etc/otel/config.yaml","--config=/etc/otel/tempo.yaml"]}]}}}}'
+  fi
+}
+
 install() {
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   TRACING_DIR="${SCRIPT_DIR}/tracing"
@@ -111,6 +148,15 @@ install() {
   log_info "Deploying Jaeger all-in-one..."
   kubectl apply -n "${NAMESPACE}" -f "${JAEGER_MANIFEST}"
 
+  if [[ "$TEMPO" == "true" ]]; then
+    TEMPO_MANIFEST="${TRACING_DIR}/tempo.yaml"
+    if [[ ! -f "$TEMPO_MANIFEST" ]]; then
+      fail "Tempo manifest not found at: ${TEMPO_MANIFEST}"
+    fi
+    log_info "Deploying Grafana Tempo..."
+    kubectl apply -n "${NAMESPACE}" -f "${TEMPO_MANIFEST}"
+  fi
+
   # Deploy OTel Collector (operator CR or standalone)
   STANDALONE_MANIFEST="${TRACING_DIR}/otel-collector.yaml"
   if otel_operator_available; then
@@ -118,9 +164,11 @@ install() {
     if [[ -f "$COLLECTOR_MANIFEST" ]]; then
       log_info "OpenTelemetry Operator detected -- deploying collector as OpenTelemetryCollector CR..."
       kubectl apply -n "${NAMESPACE}" -f "${COLLECTOR_MANIFEST}"
+      COLLECTOR_KIND="operator"
     elif [[ -f "$STANDALONE_MANIFEST" ]]; then
       log_info "OpenTelemetry Operator detected but operator manifest not found -- falling back to standalone collector..."
       kubectl apply -n "${NAMESPACE}" -f "${STANDALONE_MANIFEST}"
+      COLLECTOR_KIND="standalone"
     else
       fail "No OTel Collector manifest found in: ${TRACING_DIR}"
     fi
@@ -130,23 +178,37 @@ install() {
     fi
     log_info "OpenTelemetry Operator not found -- deploying standalone collector..."
     kubectl apply -n "${NAMESPACE}" -f "${STANDALONE_MANIFEST}"
+    COLLECTOR_KIND="standalone"
   fi
 
-  log_success "OTel Collector + Jaeger deployed successfully."
+  if [[ "$TEMPO" == "true" ]]; then
+    add_tempo_exporter "$COLLECTOR_KIND"
+  fi
+
+  if [[ "$TEMPO" == "true" ]]; then
+    log_success "OTel Collector, Jaeger and Tempo deployed successfully."
+  else
+    log_success "OTel Collector + Jaeger deployed successfully."
+  fi
   echo ""
   log_info "Access the Jaeger UI with:"
   echo "  kubectl port-forward -n ${NAMESPACE} svc/jaeger-collector 16686:16686"
   echo "  Then open http://localhost:16686"
   echo ""
+  if [[ "$TEMPO" == "true" ]]; then
+    log_info "Tempo answers queries at:"
+    echo "  http://tempo.${NAMESPACE}.svc.cluster.local:3200"
+    echo ""
+  fi
   log_info "Components should export OTLP traces to:"
   echo "  http://otel-collector.${NAMESPACE}.svc.cluster.local:4317"
   echo "  (or simply http://otel-collector:4317 from the same namespace)"
   echo ""
-  log_info "To link Grafana's latency exemplars to these traces, re-run install-prometheus-grafana.sh."
+  log_info "To add the traces to Grafana and link its latency exemplars to them, re-run install-prometheus-grafana.sh."
 }
 
 uninstall() {
-  log_info "Removing OTel Collector + Jaeger from namespace '${NAMESPACE}'..."
+  log_info "Removing OTel Collector, Jaeger and Tempo from namespace '${NAMESPACE}'..."
 
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   TRACING_DIR="${SCRIPT_DIR}/tracing"
@@ -174,7 +236,13 @@ uninstall() {
     kubectl delete service jaeger-collector -n "${NAMESPACE}" --ignore-not-found
   fi
 
-  log_success "OTel Collector + Jaeger removed from namespace '${NAMESPACE}'."
+  # Remove Tempo
+  TEMPO_MANIFEST="${TRACING_DIR}/tempo.yaml"
+  if [[ -f "$TEMPO_MANIFEST" ]]; then
+    kubectl delete -n "${NAMESPACE}" -f "${TEMPO_MANIFEST}" --ignore-not-found
+  fi
+
+  log_success "OTel Collector, Jaeger and Tempo removed from namespace '${NAMESPACE}'."
 }
 
 ### MAIN ###
