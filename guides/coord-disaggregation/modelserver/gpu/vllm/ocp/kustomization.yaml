@@ -1,0 +1,96 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+
+components:
+  - ../../../../../recipes/modelserver/components/disaggregatedset-schema
+  - ../../../../../recipes/modelserver/components/images/llm-d-benchmark/release
+
+patches:
+  # The three roles use the same OpenShift RDMA network and device selection.
+  - patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: pd-disagg
+      spec:
+        roles:
+          - name: encode
+            spec: &ocp
+              leaderWorkerTemplate:
+                workerTemplate:
+                  metadata:
+                    annotations:
+                      # Each rail needs a matching NetworkAttachmentDefinition in default
+                      # and an openshift.io/pN_sriov_nodepolicy resource on the node.
+                      k8s.v1.cni.cncf.io/networks: default/compute-p1v0,default/compute-p2v0,default/compute-p3v0,default/compute-p4v0,default/compute-p5v0,default/compute-p6v0,default/compute-p7v0,default/compute-p8v0
+                  spec:
+                    initContainers:
+                      # Discover the HCAs and RoCE GIDs behind this pod's Multus
+                      # interfaces; the script exports UCX_NET_DEVICES to this file.
+                      - name: preprocess
+                        imagePullPolicy: Always
+                        command:
+                          - python3
+                          - /setup/preprocess/set_llmdbench_environment.py
+                          - -e
+                          - /shared-config/llmdbench_env.sh
+                          - -i
+                        env:
+                          - name: HOME
+                            value: /tmp
+                          - name: LLMDBENCH_POD_NS
+                            valueFrom:
+                              fieldRef:
+                                fieldPath: metadata.namespace
+                          - name: UCX_TLS
+                            value: rc,sm,cuda_ipc,cuda_copy,tcp
+                          - name: UCX_SOCKADDR_TLS_PRIORITY
+                            value: tcp
+                        volumeMounts:
+                          - mountPath: /shared-config
+                            name: shared-config
+                          - mountPath: /setup/preprocess
+                            name: preprocesses
+                    containers:
+                      - name: modelserver
+                        # Keep the base role's vLLM args, including its model name.
+                        command:
+                          - /bin/bash
+                          - -c
+                          - . /shared-config/llmdbench_env.sh && exec vllm serve "$@"
+                          - vllm
+                        resources:
+                          limits: &sriov
+                            openshift.io/p1_sriov_nodepolicy: "1"
+                            openshift.io/p2_sriov_nodepolicy: "1"
+                            openshift.io/p3_sriov_nodepolicy: "1"
+                            openshift.io/p4_sriov_nodepolicy: "1"
+                            openshift.io/p5_sriov_nodepolicy: "1"
+                            openshift.io/p6_sriov_nodepolicy: "1"
+                            openshift.io/p7_sriov_nodepolicy: "1"
+                            openshift.io/p8_sriov_nodepolicy: "1"
+                            rdma/roce_gdr: "1"
+                          requests: *sriov
+                        securityContext:
+                          capabilities:
+                            add:
+                              - IPC_LOCK
+                              - SYS_RAWIO
+                              - NET_ADMIN
+                              - NET_RAW
+                        volumeMounts:
+                          - mountPath: /shared-config
+                            name: shared-config
+                    volumes:
+                      - name: shared-config
+                        emptyDir: {}
+                      - name: preprocesses
+                        configMap:
+                          name: llm-d-benchmark-preprocesses
+                          defaultMode: 0755
+          - name: prefill
+            spec: *ocp
+          - name: decode
+            spec: *ocp
