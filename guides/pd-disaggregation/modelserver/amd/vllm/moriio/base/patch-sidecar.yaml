@@ -17,7 +17,7 @@ spec:
                     - --model-server-port=8200
                     - --kv-connector=nixlv2
                     - --zap-log-level=1
-                    - --secure-proxy=false
+                    - --secure-serving=false
                     # MoRI-IO WRITE-mode toggle. When set, the prefill leg of
                     # buildKVTransferParamsForPrefill emits the full
                     # remote_host / remote_notify_port / remote_dp_rank /

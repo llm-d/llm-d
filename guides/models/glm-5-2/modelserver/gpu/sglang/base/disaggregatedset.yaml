@@ -351,7 +351,7 @@ spec:
                     - --data-parallel-size=8
                     - --kv-connector=sglang
                     - --zap-log-level=1
-                    - --secure-proxy=false
+                    - --secure-serving=false
                     - --enable-prefiller-sampling
                   env:
                     # Injected as bootstrap_port on both P/D legs. Must be the
