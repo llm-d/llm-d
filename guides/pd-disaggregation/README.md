@@ -55,10 +55,14 @@ The overlay reuses the standard XPU vLLM base and adds one RDMA DRA claim per po
 ```text
 guides/pd-disaggregation/
   README.md         overview and guide comparison
-  sidecar/          self-contained routing-sidecar P/D guide
+  modelserver/      model servers used by both guides, with no routing sidecar
+    gpu/vllm/       base/ (prefill + decode DisaggregatedSet), components/gke/ (GPU DRA + DRANet RoCE)
+    tpu/v7-dynamic-slice/vllm/base/
+  sidecar/          routing-sidecar P/D guide
     guide.yaml, README.md, router/
-    modelserver/    every accelerator overlay (with the routing sidecar on decode)
-  coord/            self-contained Coordinator P/D guide
+    modelserver/    every accelerator overlay; gpu/vllm and tpu/v7-dynamic-slice/vllm add
+                    the routing sidecar to the shared base (components/routing-sidecar/)
+  coord/            Coordinator P/D guide
     guide.yaml, README.md, router/, coordinator/
-    modelserver/    gpu/vllm/{base,gke} and tpu/v7-dynamic-slice/vllm/gke (no routing sidecar)
+    modelserver/    gpu/vllm/{base,gke} and tpu/v7-dynamic-slice/vllm/gke on the shared base
 ```

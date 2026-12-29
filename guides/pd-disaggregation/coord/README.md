@@ -261,7 +261,7 @@ The `gke` overlay adds a `HealthCheckPolicy` and a 300s `GCPBackendPolicy` for t
 
 For model sources, caching, and startup optimization, see the [Model Loading and Startup Acceleration operations guide](../../../docs/operations/startup/model-loading-and-startup.md).
 
-**Apply the Kustomize overlay** for your accelerator. Each overlay deploys a prefill role (pods labeled `llm-d.ai/role=prefill`) and a decode role (`llm-d.ai/role=decode`) as one `DisaggregatedSet` under [`modelserver/`](modelserver/); decode runs no routing sidecar and serves port 8000 directly.
+**Apply the Kustomize overlay** for your accelerator. Each overlay deploys a prefill role (pods labeled `llm-d.ai/role=prefill`) and a decode role (`llm-d.ai/role=decode`) as one `DisaggregatedSet`, on the same base as the sidecar guide ([`../modelserver/`](../modelserver/)); decode runs no routing sidecar and serves port 8000 directly.
 
 <!-- tabs:start group=modelserver -->
 <details open>

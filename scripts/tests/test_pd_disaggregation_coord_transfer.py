@@ -78,20 +78,3 @@ def test_guide_uses_release_name_not_guide_name() -> None:
         'ROUTER_VALUES="${REPO_ROOT}/guides/pd-disaggregation/coord/router/'
         'pd-disaggregation-coordinator.values.yaml"' in guide_yaml
     )
-
-
-def test_sidecar_and_coord_have_self_contained_disaggregatedsets() -> None:
-    for subdir in ("sidecar", "coord"):
-        ms_dir = REPO_ROOT / "guides/pd-disaggregation" / subdir / "modelserver"
-        ds_files = [
-            p
-            for p in ms_dir.rglob("*.yaml")
-            if any(
-                d and d.get("kind") == "DisaggregatedSet"
-                for d in yaml.safe_load_all(p.read_text(encoding="utf-8"))
-            )
-        ]
-        assert any("gpu/vllm" in str(p) for p in ds_files), f"missing gpu/vllm DisaggregatedSet under {ms_dir}"
-        assert any(
-            "tpu/v7-dynamic-slice/vllm" in str(p) for p in ds_files
-        ), f"missing tpu/v7-dynamic-slice/vllm DisaggregatedSet under {ms_dir}"
