@@ -350,14 +350,14 @@ check_llmd_config() {
   log_info "Checking llm-d configuration for OpenCost inference cost compatibility..."
   echo ""
 
-  # 1. kube-state-metrics exposes llm-d.ai/model in kube_pod_labels
-  local ksm_result
-  ksm_result=$(query_prometheus 'count(kube_pod_labels{label_llm_d_ai_model!=""})' 2>/dev/null || echo "")
-  if [[ -n "$ksm_result" && "$ksm_result" != "0" ]]; then
-    pass "kube-state-metrics exposes llm-d.ai/model in kube_pod_labels ($ksm_result pod(s))"
+  # 1. Prometheus has pod label series from OpenCost or kube-state-metrics
+  local pod_label_series
+  pod_label_series=$(query_prometheus 'count(kube_pod_labels{label_llm_d_ai_model!=""})' 2>/dev/null || echo "")
+  if [[ -n "$pod_label_series" && "$pod_label_series" != "0" ]]; then
+    pass "Prometheus has kube_pod_labels series with llm-d.ai/model ($pod_label_series series)"
   else
-    fail "kube-state-metrics does not expose llm-d.ai/model in kube_pod_labels"
-    log_error "  Fix: add metricLabelsAllowlist to kube-prometheus-stack values and run: helm upgrade ${PROMETHEUS_RELEASE_NAME}"
+    fail "Prometheus has no kube_pod_labels series with llm-d.ai/model"
+    log_error "  Fix: label model-serving pods and check the OpenCost or kube-state-metrics scrape and label allowlist."
     errors=$(( errors + 1 ))
   fi
 
