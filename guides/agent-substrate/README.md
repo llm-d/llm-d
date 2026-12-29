@@ -240,7 +240,7 @@ Wait for both the EPP deployment and the model server replicas to report `Availa
 <!-- llm-d-cicd:skip start -->
 ```bash
 kubectl wait --for=condition=Available deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=300s
-kubectl wait --for=condition=Available deployment -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=decode -n ${NAMESPACE} --timeout=1800s
+kubectl wait --for=condition=Available deployment -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill-decode -n ${NAMESPACE} --timeout=1800s
 ```
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.wait end -->
@@ -599,7 +599,7 @@ Finally, inspect the ground-truth `vLLM` prefix-cache hit rate and Host-DRAM KV 
 <!-- guide:verify.tests.prefix_cache_metrics start -->
 ```bash
 # Inspect per-replica vLLM HBM prefix-cache hit rate and Host-DRAM KV offload counters.
-for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=decode -o jsonpath='{.items[*].metadata.name}'); do
+for pod in $(kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME},llm-d.ai/role=prefill-decode -o jsonpath='{.items[*].metadata.name}'); do
   echo "== ${pod}"
   kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/pods/${pod}:8000/proxy/metrics" \
     | awk '

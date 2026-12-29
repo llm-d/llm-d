@@ -17,7 +17,7 @@ spec:
               podAffinityTerm:
                 labelSelector:
                   matchLabels:
-                    llm-d.ai/role: decode
+                    llm-d.ai/role: prefill-decode
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: modelserver
