@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  template:
+    metadata:
+      annotations:
+        k8s.v1.cni.cncf.io/networks: |
+          [
+            {"name":"<NAD-NAME>","namespace":"<NAD-PROJECT>","interface":"net1"}
+          ]
+    spec:
+      containers:
+        - name: modelserver
+          resources:
+            # Request one VF from the pool backing the Multus network.
+            limits: &sriov
+              openshift.io/p2_sriov_nodepolicy: "1"
+            requests: *sriov

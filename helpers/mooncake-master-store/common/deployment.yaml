@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: mooncake-master-store
-          image: ghcr.io/llm-d/mooncake-master-store:v0.8.0
+          image: mooncake-master-store
           command: ["mooncake_master"]
           args:
             - "--config_path=/etc/mooncake/master.yaml"
