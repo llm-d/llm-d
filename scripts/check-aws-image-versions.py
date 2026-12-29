@@ -20,7 +20,7 @@ IMAGES = Path("guides/recipes/modelserver/components/images")
 PAIRS = (
     ("vLLM", IMAGES / "gpu-vllm/release/kustomization.yaml",
      IMAGES / "gpu-vllm/aws-efa/release/kustomization.yaml",
-     "REPLACE_MODEL_SERVER_IMAGE", "https://gallery.ecr.aws/deep-learning-containers/vllm"),
+     "docker.io/vllm/vllm-openai", "https://gallery.ecr.aws/deep-learning-containers/vllm"),
     ("SGLang", IMAGES / "gpu-sglang/release/kustomization.yaml",
      Path("guides/pd-disaggregation/modelserver/gpu/sglang/aws/kustomization.yaml"),
      "docker.io/lmsysorg/sglang", "https://gallery.ecr.aws/deep-learning-containers/sglang"),
