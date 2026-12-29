@@ -71,19 +71,33 @@ EOF
 }
 
 # ── Flag parsing ─────────────────────────────────────────────────────────────
+# No value of these flags starts with "-", so a following flag means the value is missing.
+need_value() {
+  [[ $# -ge 2 && $2 != -* ]] || { echo "Error: $1 requires a value" >&2; exit 1; }
+}
+
 while [[ $# -gt 0 ]]; do
   case $1 in
-    -e|--endpoint)        ENDPOINT="$2"; shift 2 ;;
-    -m|--model)           MODEL_ID="$2"; shift 2 ;;
-    -t|--timeout)         TIMEOUT="$2"; shift 2 ;;
-    -l|--max-latency)     MAX_LATENCY="$2"; shift 2 ;;
-    -o|--output)          OUTPUT_FORMAT="$2"; shift 2 ;;
-    --api)                API_MODE="$2"; shift 2 ;;
+    -e|--endpoint)        need_value "$@"; ENDPOINT="$2"; shift 2 ;;
+    -m|--model)           need_value "$@"; MODEL_ID="$2"; shift 2 ;;
+    -t|--timeout)         need_value "$@"; TIMEOUT="$2"; shift 2 ;;
+    -l|--max-latency)     need_value "$@"; MAX_LATENCY="$2"; shift 2 ;;
+    -o|--output)          need_value "$@"; OUTPUT_FORMAT="$2"; shift 2 ;;
+    --api)                need_value "$@"; API_MODE="$2"; shift 2 ;;
     --require-health)     REQUIRE_HEALTH="true"; shift 1 ;;
     -h|--help)            show_help ;;
     *) echo "Unknown option: $1" >&2; show_help 1 ;;
   esac
 done
+
+case "$API_MODE" in
+  auto|completions|chat) ;;
+  *) echo "Unknown API mode: $API_MODE" >&2; exit 1 ;;
+esac
+case "$OUTPUT_FORMAT" in
+  text|json) ;;
+  *) echo "Unknown output format: $OUTPUT_FORMAT" >&2; exit 1 ;;
+esac
 
 # Strip trailing slash
 ENDPOINT="${ENDPOINT%/}"
@@ -446,7 +460,6 @@ infer_result="$INFER_RESULT"
 case "$OUTPUT_FORMAT" in
   json) report_json "$health_code" "$models_result" "$infer_result" ;;
   text) report_text "$health_code" "$models_result" "$infer_result" ;;
-  *)    echo "Unknown output format: $OUTPUT_FORMAT" >&2; exit 1 ;;
 esac
 
 # Bash exit codes are 0–255; keep it conventional.
