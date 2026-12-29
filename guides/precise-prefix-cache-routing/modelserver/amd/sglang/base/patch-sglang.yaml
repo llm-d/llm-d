@@ -23,10 +23,16 @@ spec:
             # tokenProcessorConfig.blockSizeTokens.
             - "--page-size=64"
             - "--kv-events-config"
-            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@Qwen/Qwen3-32B"}'
+            - '{"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","replay_endpoint":"$(KV_EVENTS_REPLAY_ENDPOINT)","topic":"kv@Qwen/Qwen3-32B"}'
           ports:
             - containerPort: 5556
               name: kv-events
+              protocol: TCP
+            # ROUTER socket of SGLang's replay buffer
+            # (KV_EVENTS_REPLAY_ENDPOINT=tcp://*:5559), dialed by the router's
+            # replay client (podDiscoveryConfig.replaySocketPort).
+            - containerPort: 5559
+              name: kv-replay
               protocol: TCP
           env:
             - name: HF_TOKEN
@@ -40,6 +46,8 @@ spec:
                   fieldPath: metadata.namespace
             - name: KV_EVENTS_ENDPOINT
               value: "tcp://*:5556"
+            - name: KV_EVENTS_REPLAY_ENDPOINT
+              value: "tcp://*:5559"
           resources:
             limits:
               cpu: "32"
