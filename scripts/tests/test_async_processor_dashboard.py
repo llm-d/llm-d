@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD_PATH = (
     ROOT / "guides/recipes/observability/grafana/dashboards/llm-d-async-processor.json"
+)
+ASYNC_METRIC = re.compile(r"\bllm_d_async_async_[A-Za-z0-9_:]+\b")
+ASYNC_SELECTOR = re.compile(r"\b(llm_d_async_async_[A-Za-z0-9_:]+)\s*\{([^{}]*)\}")
+INSTANCE_MATCHER = re.compile(
+    r'(?:^|,)\s*llm_d_async_instance\s*=~\s*"\$instance"\s*(?:,|$)'
 )
 
 
@@ -33,8 +39,15 @@ def test_every_async_processor_query_has_release_scope() -> None:
     ]
     assert expressions
     for expression in expressions:
-        if "llm_d_async_" in expression:
-            assert 'llm_d_async_instance=~"$instance"' in expression, expression
+        metrics = ASYNC_METRIC.findall(expression)
+        selectors = ASYNC_SELECTOR.findall(expression)
+        assert len(selectors) == len(metrics), (
+            f"every Async metric must have an explicit selector: {expression}"
+        )
+        for metric, matchers in selectors:
+            assert INSTANCE_MATCHER.search(matchers), (
+                f"{metric} is not scoped by llm_d_async_instance: {expression}"
+            )
 
 
 def test_shared_queue_snapshots_are_deduplicated() -> None:
