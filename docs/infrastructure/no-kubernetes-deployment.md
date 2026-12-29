@@ -37,6 +37,8 @@ client -> Envoy listener :8081
 
 The EPP's datastore is populated entirely from `endpoints.yaml`. With `watchFile: true` the file is hot-reloaded on every atomic rewrite — adding, removing, or relabelling a worker takes effect without restarting the EPP. The plugin set, weights, and scheduling profile match the [Optimized Baseline](../../guides/optimized-baseline/README.md), so routing behaviour is identical to the Kubernetes-based deployment.
 
+[`config-precise.yaml`](../../guides/no-kubernetes-deployment/router/epp/config-precise.yaml) swaps in the [precise prefix cache routing](../../guides/precise-prefix-cache-routing/README.md) plugin set; the [guide section](../../guides/no-kubernetes-deployment/README.md#precise-prefix-cache-routing) covers the worker flags and `endpoints-precise.yaml` it needs.
+
 ## Further Reading
 
 - [`file-discovery` plugin source][filediscovery-plugin]

@@ -29,6 +29,8 @@ and run.
 | [`router/epp/config.yaml`](./router/epp/config.yaml)       | EPP plugin config (optimized-baseline plugin set + file-discovery) |
 | [`router/epp/endpoints.yaml`](./router/epp/endpoints.yaml) | The endpoints file the EPP watches                                 |
 | [`router/envoy/envoy.yaml`](./router/envoy/envoy.yaml)     | Envoy config: ext_proc to EPP, ORIGINAL_DST to vLLM                |
+| [`router/epp/config-precise.yaml`][config-precise]         | EPP plugin config for precise prefix cache routing                 |
+| [`router/epp/endpoints-precise.yaml`][endpoints-precise]   | Endpoints file: two replicas, one KV-events port each              |
 
 ## Default configuration
 
@@ -318,6 +320,132 @@ The EPP logs `endpoints file changed, reloading` and reconciles the pool.
 Plain in-place edits also work for most editors but are less robust — see
 the troubleshooting section of the [blog post][blog-troubleshooting].
 
+## Precise prefix cache routing
+
+[`router/epp/config-precise.yaml`](./router/epp/config-precise.yaml) runs the
+plugin set of the [precise-prefix-cache-routing guide](../precise-prefix-cache-routing/README.md):
+the EPP subscribes to each vLLM worker's KV-cache events over ZMQ and prefers
+the worker that already holds a request's prefix blocks. The scheduler can
+still pick another worker when that one is loaded or no blocks match. It needs router
+v1.1.0 or later: an older EPP ignores `zmqPort` without an error and
+subscribes every entry to `address:5556`.
+
+Run two workers as in step 2, `vllm-0` and `vllm-1` (`--gpus '"device=2,3"'`
+for `vllm-1`). A container keeps the
+arguments it was created with, so stop and remove any running worker first
+(`docker stop vllm-0 vllm-1; docker rm vllm-0 vllm-1`); `docker stop` lets
+in-flight requests drain. Add a trailing `\` to the last line of the
+step-2 `docker run` command and append these lines to it:
+
+```bash
+    --enable-scale-out \
+    --block-size=64 \
+    --kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5556","topic":"kv@Qwen/Qwen3-32B"}'
+```
+
+`--block-size` must equal `blockSizeTokens` in the config, and
+`--enable-scale-out` serves the `/v1/*/render` endpoints the EPP tokenizes
+with. It also serves `/v1/*/derender` and `/inference/v1/generate`, which takes
+raw token IDs, on the inference port, so publish that port no wider than the
+clients need. Step 2's `-p 8000:8000` publishes it on every interface; when
+Envoy runs on the same host, `-p 127.0.0.1:8000:8000` is enough. Rendering runs on the workers and takes CPU from inference. The config assumes one engine per container (`--data-parallel-size` 1).
+For a model other than `Qwen/Qwen3-32B`, change it in the topic, in
+`modelName` in `config-precise.yaml`, and in `labels.model` of every entry in
+`endpoints-precise.yaml`.
+
+Publish each worker's HTTP and ZMQ ports on loopback, replacing step 2's
+`-p 8000:8000`: `-p 127.0.0.1:8000:8000 -p 127.0.0.1:5556:5556` for `vllm-0`,
+`-p 127.0.0.1:8001:8000 -p 127.0.0.1:5557:5556` for `vllm-1`. KV events carry prompt
+token IDs on an unauthenticated socket, so keep the publisher ports reachable
+from the EPP host only. Other containers and local users on that host can
+still reach them, so run only trusted workloads there. Use Docker 28.3.3 or later: before 28.0.0, hosts on the
+same network segment can reach ports published on `127.0.0.1`, and in
+28.2.0 to 28.3.2 a `firewalld` reload can expose them again (CVE-2025-54388).
+
+Once both workers have loaded the model, check that each answers a render
+with token IDs:
+
+```bash
+rc=0
+for target in 127.0.0.1:8000 127.0.0.1:8001; do
+  if curl -fsS --max-time 30 -X POST "http://${target}/v1/completions/render" \
+      -H 'Content-Type: application/json' \
+      -d "{\"model\": \"${MODEL}\", \"prompt\": \"render check\"}" \
+    | grep -qE '"token_ids": *\[ *[0-9]'; then
+    echo "OK: ${target}"
+  else
+    echo "FAIL: ${target}"; rc=1
+  fi
+done
+[ "${rc}" -eq 0 ]
+```
+
+Then swap in the precise configs. The EPP reads `config.yaml` only at
+startup, so stop it while copying. With the Option B binary, stop the
+`./bin/epp` process in place of `docker stop epp` and rerun the step-4 command
+in place of `docker start epp`:
+
+```bash
+docker stop epp
+sudo cp "${REPO_ROOT}/guides/no-kubernetes-deployment/router/epp/config-precise.yaml" \
+    /etc/epp/config.yaml &&
+sudo cp "${REPO_ROOT}/guides/no-kubernetes-deployment/router/epp/endpoints-precise.yaml" \
+    /etc/epp/endpoints.yaml &&
+docker start epp
+```
+
+Each entry in [`router/epp/endpoints-precise.yaml`](./router/epp/endpoints-precise.yaml)
+sets `zmqPort`, the host port of that worker's publisher. Without it, both
+entries subscribe to `address:5556` (`socketPort` plus the default `rankIndex`
+of 0): `vllm-0`'s blocks are credited to both workers and `vllm-1`'s events are
+never read. Give every entry that shares an address its own `zmqPort`. After
+the swap, the EPP log shows one `Connected subscriber socket` line per worker,
+each with its own port. An endpoint with `zmqPort` gets live events only, with
+no replay. Blocks a worker caches while the EPP is stopped or reconnecting stay
+unknown, and its evictions go unseen, so the index can keep crediting blocks
+the worker has dropped. When a worker restarts, the EPP drops that worker's
+blocks only if it sees the worker's event sequence number go backwards. It
+misses the restart when the new sequence has already caught up with the last
+one it saw, so after replacing a worker, restart the EPP. This empties the
+index for every worker.
+
+This section covers workers on the EPP's host only. With workers on other
+hosts, the EPP must reach each publisher port over the network. KV events carry
+prompt token IDs on an unauthenticated socket, so that setup needs a network
+that only the EPP host can use; this guide does not cover it.
+
+Then check that each worker's events reach the EPP under that worker's
+endpoint. Send each worker in turn one request with a fresh prompt longer than
+64 tokens directly on its HTTP port (vLLM publishes full blocks only), and
+compare the EPP's received-message counters before and after:
+
+```bash
+prompt=$(printf 'precise prefix cache check %.0s' $(seq 40))
+received() {
+  curl -s http://127.0.0.1:9090/metrics | grep '^llm_d_epp_kv_cache_events_messages_received_total{'
+}
+for target in 127.0.0.1:8000 127.0.0.1:8001; do
+  before=$(received)
+  curl -fsS -o /dev/null "http://${target}/v1/completions" \
+      -H 'Content-Type: application/json' \
+      -d "{\"model\": \"${MODEL}\", \"prompt\": \"${target} $(date +%s%N) ${prompt}\", \"max_tokens\": 1}"
+  sleep 2
+  echo "after a request to ${target}:"
+  diff <(echo "${before}") <(received) || true
+done
+```
+
+Each diff should change only the series of the worker that got the request.
+A change in the other worker's series means two entries share one publisher.
+An empty diff means the EPP did not receive that worker's events. Events sent
+while a subscriber is still connecting are lost, so run the loop again after
+a fresh EPP start; an empty diff on the second run means the EPP is not
+subscribed to that worker's publisher.
+
+A growing `llm_d_epp_token_producer_render_failures_total` means render
+attempts are failing; a request whose retry also fails is routed without
+cache information.
+
 ## Monitoring
 
 Point your existing Prometheus at the EPP's `--metrics-port`, at each vLLM
@@ -464,7 +592,9 @@ To add vLLM's own span, turn on vLLM tracing as in Step 2 of the
 [step 2](#2-start-the-vllm-workers) of this guide publishes vLLM's port with
 `-p 8000:8000`. Inside that container, `127.0.0.1` is the container itself, so vLLM
 cannot reach a collector on the host. Run vLLM with `--network host` instead of
-`-p 8000:8000`.
+`-p 8000:8000`. This does not apply to the
+[precise prefix cache](#precise-prefix-cache-routing) workers: host networking
+drops their loopback port mappings, and both workers would bind the same ports.
 
 ## Cleanup
 
@@ -478,3 +608,5 @@ sudo rm -rf /etc/epp /etc/envoy   # if you no longer need the configs
 [blog-endpoints-file]: https://llm-d.ai/blog/running-llm-d-without-kubernetes#1-the-endpoints-file
 [blog-troubleshooting]: https://llm-d.ai/blog/running-llm-d-without-kubernetes#troubleshooting
 [router-repo]: https://github.com/llm-d/llm-d-router
+[config-precise]: ./router/epp/config-precise.yaml
+[endpoints-precise]: ./router/epp/endpoints-precise.yaml

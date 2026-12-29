@@ -1,0 +1,15 @@
+# Endpoints file for config-precise.yaml: two vLLM replicas on one host, each
+# with its own KV-events port. See "Precise prefix cache routing" in README.md.
+endpoints:
+  - name: vllm-0
+    address: 127.0.0.1
+    port: "8000"
+    zmqPort: 5556
+    labels:
+      model: Qwen/Qwen3-32B
+  - name: vllm-1
+    address: 127.0.0.1
+    port: "8001"
+    zmqPort: 5557
+    labels:
+      model: Qwen/Qwen3-32B
