@@ -14,6 +14,7 @@ Monitor and debug llm-d deployments with Prometheus metrics, Grafana dashboards,
 * [Router (EPP) Metrics](./router-metrics.md) — llm-d Router Endpoint Picker metric reference
 * [Batch Gateway Metrics](./batch-gateway-metrics.md) — Batch Gateway metric reference
 * [Track Inference Cost](./inference-cost.md) — Per-model cost attribution with OpenCost
+* [Track Cost per AI Agent](./agent-cost.md) — Split a model's cost across the AI agents that call it, by a verified agent identity
 * [PromQL Query Reference](./promql.md) — Ready-to-use queries for dashboards and alerting
 * [Configure Alerts](./alerting.md) — Apply the default EPP and Batch Gateway Prometheus alerting rules
 * [Trace Requests](./tracing.md) — Configure OpenTelemetry across vLLM, the routing proxy, and the EPP

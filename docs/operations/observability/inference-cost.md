@@ -28,3 +28,5 @@ curl -s http://localhost:9003/metrics | grep llm_
 ```
 
 For setup instructions, see [Inference Cost Tracking](../../../guides/recipes/observability/inferencecost/README.md).
+
+To split a model's cost across the AI agents that call it, see [Track Cost per AI Agent](./agent-cost.md).
