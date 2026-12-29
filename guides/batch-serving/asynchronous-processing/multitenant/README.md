@@ -850,7 +850,7 @@ helm upgrade llm-d-async oci://ghcr.io/llm-d/charts/llm-d-async \
 The `PodMonitoring` resources ingest the AP metrics and, once step 4 has deployed it, the coordinator's; the dashboards chart request/success rate, in-flight, p95
 latency, broker backlog (`llm_d_async_async_broker_backlog`), in-process queue depth (`llm_d_async_async_queue_depth`),
 exceeded deadlines, deadline proximity (`llm_d_async_async_deadline_proximity_millis`), and token throughput.
-Note that deadline proximity only works when Redis Sorted Set queues are used (`--transport=redis-sortedset`).
+Deadline proximity is available for Redis Sorted Set and SQL transports; this guide exercises it with Redis Sorted Set. GCP Pub/Sub cannot expose per-item deadlines.
 The gate-metric panels need an image newer than v0.7.2. GMP / Monarch lags real time ~1–2 min, so gate control
 is bang-bang on that timescale; the self-hosted Prometheus path reacts within one scrape.
 </details>
@@ -905,7 +905,7 @@ Gaps to Tier 4: no reviewed benchmark results for the guide yet.
   a budget of 1 is a fully open gate. If `PROM_URL` is wrong, or the vLLM `PodMonitor` matches nothing,
   Scenario C completes cleanly and demonstrates nothing — no error, no parked pool. Run the three
   checks in [Scenario C](#scenario-c--priority-under-saturation) before drawing conclusions from a run.
-- **Deadline Proximity.** `llm_d_async_async_deadline_proximity_millis` is only supported when using Redis Sorted Set queues (`--transport=redis-sortedset`). Cloud Pub/Sub cannot expose per-item deadlines, so this metric is only emitted on Redis.
+- **Deadline Proximity.** `llm_d_async_async_deadline_proximity_millis` is supported by Redis Sorted Set and SQL transports. This guide exercises it with Redis Sorted Set; Cloud Pub/Sub cannot expose per-item deadlines.
 
 ## Cleanup
 
