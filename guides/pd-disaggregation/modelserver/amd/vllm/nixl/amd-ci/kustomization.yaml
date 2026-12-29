@@ -6,6 +6,7 @@ resources:
 
 components:
   - ../../../../../../recipes/modelserver/components/disaggregatedset-schema
+  - ../../../../../../recipes/modelserver/components/shared-hfc
 
 patches:
   - path: patch-amd-ci.yaml

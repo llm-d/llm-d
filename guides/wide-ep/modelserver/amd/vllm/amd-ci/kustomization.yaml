@@ -10,3 +10,4 @@ resources:
 patches:
   - path: patch-amd-ci.yaml
   - path: patch-amd-ci-fabric.yaml
+  - path: patch-amd-ci-shared-hfc.yaml

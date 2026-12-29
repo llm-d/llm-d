@@ -1,0 +1,66 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Read-only shared HF cache at /mnt/hf_cache, instead of a PVC. Models must be
+# pre-populated with hfc. HF_HUB_OFFLINE=1 stops writes to the read-only mount, so a
+# missing model fails at load (LocalEntryNotFoundError).
+# hostPath is rejected by Pod Security baseline/restricted and OpenShift restricted-v2; use model-cache there.
+# Patches containers/0 of a Deployment and container `modelserver` in prefill/decode roles.
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: HF_HUB_CACHE
+          value: /mnt/hf_cache
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: HF_HUB_OFFLINE
+          value: "1"
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          mountPath: /mnt/hf_cache
+          name: shared-hfc
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: shared-hfc
+          hostPath:
+            path: /mnt/hf_cache
+            type: Directory
+  - target:
+      kind: DisaggregatedSet
+    patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: any
+      spec:
+        roles:
+          - name: prefill
+            spec: &shared-hfc
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    containers:
+                      - name: modelserver
+                        env:
+                          - name: HF_HUB_CACHE
+                            value: /mnt/hf_cache
+                          - name: HF_HUB_OFFLINE
+                            value: "1"
+                        volumeMounts:
+                          - mountPath: /mnt/hf_cache
+                            name: shared-hfc
+                            readOnly: true
+                    volumes:
+                      - name: shared-hfc
+                        hostPath:
+                          path: /mnt/hf_cache
+                          type: Directory
+          - name: decode
+            spec: *shared-hfc
