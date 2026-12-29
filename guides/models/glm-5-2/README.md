@@ -115,7 +115,7 @@ This guide includes configurations for the following accelerator and model serve
 <!-- guide:support start -->
 | Accelerator | `ACCELERATOR_TYPE` | Served model | vLLM | SGLang | Notes |
 | --- | --- | --- | --- | --- | --- |
-| NVIDIA H200 | `gpu` | `zai-org/GLM-5.2-FP8` | 🟡 community | 🟡 community | P/D disaggregated wide-EP on 8-GPU nodes; needs an all-to-all RDMA fabric · vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT` · SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT` |
+| NVIDIA H200 | `gpu` | `zai-org/GLM-5.2-FP8` | 🟡 community | 🟡 community | P/D disaggregated wide-EP on 8-GPU nodes; needs an all-to-all RDMA fabric · vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT`; GKE A3 Ultra RoCE: `gke-p1w1d1w1` (2 nodes / 16 GPUs) · SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT` |
 | Google TPU v7x | `tpu` | `zai-org/GLM-5.2-FP8` | 🟡 community | — | GKE only · Torch TPU vLLM · `DEPLOYMENT=tpu7x-2x2x2-dp16`: one aggregated LeaderWorkerSet on a `2x2x2` tpu7x slice (2 hosts × 4 chips, DP=16 × TP=1, EP, fp8 KV cache) · no P/D disaggregation |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
@@ -139,9 +139,9 @@ This guide includes configurations for the following accelerator and model serve
   [RDMA and Networking Configuration](../../../docs/infrastructure/rdma/README.md) and the
   [model server orchestration guide](../../../docs/infrastructure/model-server-orchestration.md).
 
-- For `MODEL_SERVER=sglang` on GKE A3 Ultra, prepare the cluster as described in the
-  [GKE provider docs](../../../docs/infrastructure/providers/gke/README.md) (GPUDirect RDMA, DRA
-  and DRANET drivers) so the `gke-rdma-template` resource claims resolve.
+- For GKE A3 Ultra (`MODEL_SERVER=sglang`, or `DEPLOYMENT=gke-p1w1d1w1` with vLLM), prepare the
+  cluster as described in the [GKE provider docs](../../../docs/infrastructure/providers/gke/README.md)
+  (GPUDirect RDMA, DRA and DRANET drivers) so the `gke-rdma-template` resource claims resolve.
 
 - For the SGLang `hicache-fs` component, create a ReadWriteMany PersistentVolumeClaim named
   `llm-d-kv-cache-storage` in `${NAMESPACE}` before deploying the model server. The
@@ -179,7 +179,7 @@ export MONITORING_VALUES=
 export ACCELERATOR_TYPE=gpu # options: gpu, tpu
 export MODEL_SERVER=vllm # options: vllm, sglang
 export ROUTING=approximate # options: approximate, precise
-export DEPLOYMENT=default # options: default, p1w1d1w1, p1w1d1w2, p1w2d1w2, p2w1d1w1, p2w1d1w1-precise, p2w1d1w2, p2w2d1w2, p2w2d2w2, p3w2d1w2, p3w2d2w2, tpu7x-2x2x2-dp16
+export DEPLOYMENT=default # options: default, p1w1d1w1, p1w1d1w2, p1w2d1w2, p2w1d1w1, p2w1d1w1-precise, p2w1d1w2, p2w2d1w2, p2w2d2w2, p3w2d1w2, p3w2d2w2, gke-p1w1d1w1, tpu7x-2x2x2-dp16
 export MODEL=zai-org/GLM-5.2-FP8 # the model every deployment serves
 source ${REPO_ROOT}/guides/env.sh # defines GAIE_VERSION, ROUTER_CHART_VERSION, router chart URLs, and CURL_TEST_IMAGE
 ```
@@ -365,7 +365,8 @@ Do not deploy the vLLM and SGLang recipes in the same namespace: the InferencePo
 </details>
 
 For vLLM, two hardware notes: prefill workers request `1500Gi` DRAM for the CPU offload tier, and the
-NVMe tier uses a host-path volume at `/mnt/local/kv-cache`. On nodes without local NVMe, swap
+NVMe tier uses a host-path volume at `/mnt/local/kv-cache` (on GKE, the local SSD under
+`/mnt/stateful_partition/kube-ephemeral-ssd/shared_disk/`). On nodes without local NVMe, swap
 the overlay's `offloading-tiered` component for `offloading-cpu` (DRAM only).
 
 Wait for pods to become ready (model load takes time; the startup probe allows up to 45
@@ -491,9 +492,20 @@ vLLM ships every topology; SGLang ships the ones marked in the SGLang column.
 | `p2w2d2w2`         | 2 replicas, 2 nodes, DEP16                        | 2 replicas, 2 nodes, DEP16            | 8 / 64       | ✓      |
 | `p3w2d1w2`         | 3 replicas, 2 nodes, DEP16                        | 1 replica, 2 nodes, DEP16             | 8 / 64       |        |
 | `p3w2d2w2`         | 3 replicas, 2 nodes, DEP16                        | 2 replicas, 2 nodes, DEP16            | 10 / 80      |        |
+| `gke-p1w1d1w1`     | 1 replica, 1 node, DEP8 (GKE)                     | 1 replica, 1 node, DEP8 (GKE)         | 2 / 16       |        |
 
 > [!NOTE]
 > The alternatives are to be hardened until the coming llm-d release.
+
+The vLLM topologies build on the CoreWeave provider overlay (`modelserver/gpu/vllm/providers/coreweave`).
+`gke-p1w1d1w1` builds `p1w1d1w1` on `modelserver/gpu/vllm/providers/gke` (GKE A3 Ultra, RoCE through
+DRA and DRANET, as in the [wide-EP GKE overlay](../../wide-ep/modelserver/gpu/vllm/gke/README.md)); to run
+another vLLM topology on GKE, point its `resources` entry at `../../providers/gke`. The GKE overlay sets
+`ALL2ALL_BACKEND=deepep_v2` on both roles: the NVSHMEM-based DeepEP backends fail on GKE COS nodes with the
+NVSHMEM version in the vLLM image
+([known issue](../../../docs/infrastructure/providers/gke/README.md#nvshmem-reports-unable-to-create-ah-on-initialization-for-deepep)).
+It also drops the base's `NVSHMEM_REMOTE_TRANSPORT` and `NVSHMEM_IB_ENABLE_IBGDA`, which the wide-EP GKE
+overlay does not set either.
 
 The SGLang overlays all build on the GKE provider overlay (`modelserver/gpu/sglang/providers/gke`),
 the only one so far; other providers need their own `providers/<name>` overlay (RDMA device

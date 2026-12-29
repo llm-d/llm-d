@@ -13,7 +13,7 @@ support:
       label: NVIDIA H200
       notes: >-
         P/D disaggregated wide-EP on 8-GPU nodes; needs an all-to-all RDMA fabric ·
-        vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT` ·
+        vLLM: CoreWeave InfiniBand, default 8 nodes / 64 GPUs (`p3w2d1w2` + tiered KV offloading), 2 to 10 nodes by `DEPLOYMENT`; GKE A3 Ultra RoCE: `gke-p1w1d1w1` (2 nodes / 16 GPUs) ·
         SGLang: GKE A3 Ultra RoCE, default 2 nodes / 16 GPUs (`p1w1d1w1`), 2 to 8 nodes by `DEPLOYMENT`
       model: zai-org/GLM-5.2-FP8
       engines: {vllm: community, sglang: community}
@@ -56,6 +56,8 @@ env:
         - p2w2d2w2
         - p3w2d1w2
         - p3w2d2w2
+        # vLLM on GKE A3 Ultra: p1w1d1w1 on the GKE provider overlay
+        - gke-p1w1d1w1
         # Google TPU v7x (ACCELERATOR_TYPE=tpu): aggregated DP=16 LeaderWorkerSet
         - tpu7x-2x2x2-dp16
 
