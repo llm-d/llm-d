@@ -15,7 +15,7 @@ A GitHub job summary is written at the end showing a pass/fail tree of every ove
 
 Exclusions are controlled by `guides/.ci-dry-run-guide-exclusions`. Each non-blank, non-comment line is a path relative to `guides/` that will be skipped. Both top-level directories and subpaths are supported:
 
-```
+```text
 # Skip an entire guide
 no-kubernetes-deployment
 

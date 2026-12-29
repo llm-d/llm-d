@@ -36,13 +36,13 @@ configuration layers the agentic optimizations onto disaggregated serving:
 
 ## Default Configuration
 
-| Parameter          | Value                                                                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Model              | [RedHatAI/NVIDIA-Nemotron-3-Ultra-550B-A55B-FP8-block](https://huggingface.co/RedHatAI/NVIDIA-Nemotron-3-Ultra-550B-A55B-FP8-block) |
-| Accelerator        | NVIDIA H200 (8 nodes, 8 GPUs each)                                                                                                  |
-| Serving topology   | P/D disaggregated — 6 prefill replicas, 2 decode replicas                                                                           |
-| TP size / EP size  | TP=8, EP enabled                                                                                                                    |
-| KV cache           | FP8-quantized, with `~1.6 TB` CPU offload (`200 GiB`/replica)                                                                       |
+| Parameter | Value |
+| --- | --- |
+| Model | [RedHatAI/NVIDIA-Nemotron-3-Ultra-550B-A55B-FP8-block](https://huggingface.co/RedHatAI/NVIDIA-Nemotron-3-Ultra-550B-A55B-FP8-block) |
+| Accelerator | NVIDIA H200 (8 nodes, 8 GPUs each) |
+| Serving topology | P/D disaggregated — 6 prefill replicas, 2 decode replicas |
+| TP size / EP size | TP=8, EP enabled |
+| KV cache | FP8-quantized, with `~1.6 TB` CPU offload (`200 GiB`/replica) |
 
 ## Supported Accelerators and Model Servers
 
@@ -329,12 +329,12 @@ The results below are with 8 replicas of H200 GPU on the benchmark workload desc
 
 ### Summary with 60 concurrent coding sessions
 
-| Metric                  | k8s Service | llm-d-optimized  | Δ Improvement |
-| :---                    | :---        | :---             | :---          |
-| **TTFT P50 (ms)**       | 49462       | 20543            | ⬇️  58%        |
-| **Total tokens / sec**  | 64958       | 67645            | ⬆️  4%         |
-| **Input tokens / sec**  | 64474       | 66716            | ⬆️  3%         |
-| **Output tokens / sec** |   484       |   929            | ⬆️  92%        |
+| Metric | k8s Service | llm-d-optimized | Δ Improvement |
+| :--- | :--- | :--- | :--- |
+| **TTFT P50 (ms)** | 49462 | 20543 | ⬇️  58% |
+| **Total tokens / sec** | 64958 | 67645 | ⬆️  4% |
+| **Input tokens / sec** | 64474 | 66716 | ⬆️  3% |
+| **Output tokens / sec** | 484 | 929 | ⬆️  92% |
 
 ### Latency Profiles
 

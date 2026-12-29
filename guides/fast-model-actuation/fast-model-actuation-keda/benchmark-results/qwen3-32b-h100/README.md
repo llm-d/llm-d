@@ -9,7 +9,7 @@ model-server lifecycle**:
 [inference-perf]: https://github.com/kubernetes-sigs/inference-perf
 
 | Pass | Model load |
-|---|---|
+| --- | --- |
 | **Baseline** | Cold — a new decode pod loads the model on every scale-up |
 | **Warm** | FMA launcher already running; scale-up creates a new vLLM instance |
 | **Hot** | All replicas pre-loaded during standup, then scaled to 1 (vLLM sleeps); scale-up wakes a sleeping instance |
@@ -48,7 +48,7 @@ trigger queries, metric source, and plugin set are the guide's defaults.
 > Rerun the benchmark to measure the current saturation configuration.
 
 | Component | Parameter | Value |
-|---|---|---|
+| --- | --- | --- |
 | Model | Name / max length | `Qwen/Qwen3-32B` / 16000 |
 | Model | GPU memory utilization | 0.95 |
 | Model | Tensor parallelism | 1 (1 GPU per replica) |
@@ -64,26 +64,26 @@ trigger queries, metric source, and plugin set are the guide's defaults.
 ### Results
 
 | Metric | Baseline | Warm | Hot | Δ% Hot vs Baseline |
-| :------------------------------------- | -------: | -------: | -------: | -----: |
-| Duration (s)                           | 1,033.7  | 1,034.0  | 1,039.3  | +0.5%  |
-| Total requests                         | 1,860    | 1,860    | 1,860    | —      |
-| Mean latency (ms)                      | 20,076.6 | 18,687.0 | 11,663.5 | −41.9% |
-| P95 latency (ms)                       | 77,992.9 | 64,873.4 | 22,838.2 | −70.7% |
-| Mean TTFT (ms)                         | 12,341.7 | 10,938.2 | 2,960.1  | −76.0% |
-| P95 TTFT (ms)                          | 67,894.7 | 55,368.1 | 13,423.7 | −80.2% |
-| Mean ITL (ms/tok)                      | 26.6     | 27.5     | 30.3     | +14.0% |
-| P95 ITL (ms/tok)                       | 31.0     | 30.2     | 32.8     | +6.0%  |
-| Avg replicas                           | 3.94     | 3.76     | 2.52     | −36.0% |
-| Max replicas                           | 6.0      | 5.3      | 3.0      | −50.0% |
-| Avg KV cache utilization               | 32.7%    | 38.3%    | 55.7%    | +70.4% |
-| Avg queue depth (EPP)                  | 4.7      | 3.5      | 0.9      | −80.0% |
-| Avg flow-control pool saturation (EPP) | 1.18     | 0.98     | 0.75     | −36.3% |
-| Avg flow-control queue (EPP)           | 11.9     | 9.6      | 1.8      | −85.2% |
-| Avg running requests (EPP)             | 24.2     | 23.9     | 18.5     | −23.6% |
-| Avg pod startup (s)                    | 155.0    | 85.7     | 4.0      | −97.4% |
-| Hot hit rate                           | _n/a_    | 0.0%     | 100.0%   | —      |
-| Warm hit rate                          | _n/a_    | 100.0%   | 0.0%     | —      |
-| Failures                               | 63.3     | 19.3     | 0.0      | −100.0% |
+| :--- | ---: | ---: | ---: | ---: |
+| Duration (s) | 1,033.7 | 1,034.0 | 1,039.3 | +0.5% |
+| Total requests | 1,860 | 1,860 | 1,860 | — |
+| Mean latency (ms) | 20,076.6 | 18,687.0 | 11,663.5 | −41.9% |
+| P95 latency (ms) | 77,992.9 | 64,873.4 | 22,838.2 | −70.7% |
+| Mean TTFT (ms) | 12,341.7 | 10,938.2 | 2,960.1 | −76.0% |
+| P95 TTFT (ms) | 67,894.7 | 55,368.1 | 13,423.7 | −80.2% |
+| Mean ITL (ms/tok) | 26.6 | 27.5 | 30.3 | +14.0% |
+| P95 ITL (ms/tok) | 31.0 | 30.2 | 32.8 | +6.0% |
+| Avg replicas | 3.94 | 3.76 | 2.52 | −36.0% |
+| Max replicas | 6.0 | 5.3 | 3.0 | −50.0% |
+| Avg KV cache utilization | 32.7% | 38.3% | 55.7% | +70.4% |
+| Avg queue depth (EPP) | 4.7 | 3.5 | 0.9 | −80.0% |
+| Avg flow-control pool saturation (EPP) | 1.18 | 0.98 | 0.75 | −36.3% |
+| Avg flow-control queue (EPP) | 11.9 | 9.6 | 1.8 | −85.2% |
+| Avg running requests (EPP) | 24.2 | 23.9 | 18.5 | −23.6% |
+| Avg pod startup (s) | 155.0 | 85.7 | 4.0 | −97.4% |
+| Hot hit rate | _n/a_ | 0.0% | 100.0% | — |
+| Warm hit rate | _n/a_ | 100.0% | 0.0% | — |
+| Failures | 63.3 | 19.3 | 0.0 | −100.0% |
 
 Pod startup drives everything else: 155 s (baseline, cold model load) → 85.7 s
 (warm, new vLLM on a live launcher) → 4.0 s (hot, wake a sleeping vLLM). With
@@ -112,7 +112,7 @@ set are the guide's defaults. Model and workload are unchanged from the
 saturation section.
 
 | Component | Parameter | Value |
-|---|---|---|
+| --- | --- | --- |
 | KEDA | Trigger 1 — queue size threshold | `1` |
 | KEDA | Trigger 2 — running requests threshold | `16` |
 | KEDA | Polling interval | 15 s |
@@ -123,26 +123,26 @@ saturation section.
 ### Results
 
 | Metric | Baseline | Warm | Hot | Δ% Hot vs Baseline |
-| :------------------------------------- | -------: | -------: | -------: | -----: |
-| Duration (s)                           | 1,039.7  | 1,032.3  | 1,034.0  | −0.5%  |
-| Total requests                         | 1,860    | 1,860    | 1,860    | —      |
-| Mean latency (ms)                      | 20,969.9 | 18,284.9 | 11,311.7 | −46.1% |
-| P95 latency (ms)                       | 84,187.9 | 70,992.7 | 33,514.3 | −60.2% |
-| Mean TTFT (ms)                         | 13,033.7 | 10,739.7 | 3,268.8  | −74.9% |
-| P95 TTFT (ms)                          | 74,161.3 | 61,196.9 | 24,080.7 | −67.5% |
-| Mean ITL (ms/tok)                      | 27.9     | 26.9     | 28.1     | +0.6%  |
-| P95 ITL (ms/tok)                       | 31.2     | 30.2     | 31.0     | −0.7%  |
-| Avg replicas                           | 3.87     | 4.04     | 3.27     | −15.5% |
-| Max replicas                           | 6.0      | 6.0      | 4.7      | −22.2% |
-| Avg KV cache utilization               | 36.7%    | 35.1%    | 41.0%    | +11.7% |
-| Avg queue depth (EPP)                  | 6.3      | 4.2      | 1.1      | −82.4% |
-| Avg flow-control pool saturation (EPP) | 1.56     | 1.18     | 0.62     | −60.0% |
-| Avg flow-control queue (EPP)           | 13.5     | 9.9      | 2.1      | −84.2% |
-| Avg running requests (EPP)             | 24.9     | 23.1     | 17.4     | −30.3% |
-| Avg pod startup (s)                    | 149.0    | 85.3     | 4.0      | −97.3% |
-| Hot hit rate                           | _n/a_    | 0.0%     | 100.0%   | —      |
-| Warm hit rate                          | _n/a_    | 100.0%   | 0.0%     | —      |
-| Failures                               | 80.0     | 36.0     | 0.0      | −100.0% |
+| :--- | ---: | ---: | ---: | ---: |
+| Duration (s) | 1,039.7 | 1,032.3 | 1,034.0 | −0.5% |
+| Total requests | 1,860 | 1,860 | 1,860 | — |
+| Mean latency (ms) | 20,969.9 | 18,284.9 | 11,311.7 | −46.1% |
+| P95 latency (ms) | 84,187.9 | 70,992.7 | 33,514.3 | −60.2% |
+| Mean TTFT (ms) | 13,033.7 | 10,739.7 | 3,268.8 | −74.9% |
+| P95 TTFT (ms) | 74,161.3 | 61,196.9 | 24,080.7 | −67.5% |
+| Mean ITL (ms/tok) | 27.9 | 26.9 | 28.1 | +0.6% |
+| P95 ITL (ms/tok) | 31.2 | 30.2 | 31.0 | −0.7% |
+| Avg replicas | 3.87 | 4.04 | 3.27 | −15.5% |
+| Max replicas | 6.0 | 6.0 | 4.7 | −22.2% |
+| Avg KV cache utilization | 36.7% | 35.1% | 41.0% | +11.7% |
+| Avg queue depth (EPP) | 6.3 | 4.2 | 1.1 | −82.4% |
+| Avg flow-control pool saturation (EPP) | 1.56 | 1.18 | 0.62 | −60.0% |
+| Avg flow-control queue (EPP) | 13.5 | 9.9 | 2.1 | −84.2% |
+| Avg running requests (EPP) | 24.9 | 23.1 | 17.4 | −30.3% |
+| Avg pod startup (s) | 149.0 | 85.3 | 4.0 | −97.3% |
+| Hot hit rate | _n/a_ | 0.0% | 100.0% | — |
+| Warm hit rate | _n/a_ | 100.0% | 0.0% | — |
+| Failures | 80.0 | 36.0 | 0.0 | −100.0% |
 
 The same mechanism holds: pod startup 149.0 s → 85.3 s → 4.0 s, so with FMA
 hot-start autoscaling relief again arrives ~37× faster, and **P95 TTFT falls
@@ -160,7 +160,7 @@ trigger differs — `llm_d_epp_flow_control_pool_saturation` for saturation-base
 reported throughout.
 
 | Metric | Definition |
-|---|---|
+| --- | --- |
 | Duration | Wall-clock length of the benchmark window (s) |
 | Total requests | Requests issued by the harness over the run |
 | Mean / P95 latency | End-to-end request latency, request sent to last token (ms) — mean and 95th percentile; lower is better |
