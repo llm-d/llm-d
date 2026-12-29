@@ -56,7 +56,7 @@ Kubernetes HTTP probe configurations using vLLM API endpoints to ensure pods are
 
 ### [Rollouts](../../guides/rollouts/README.md)
 
-Production rollout strategies including [Blue-Green updates](../../guides/rollouts/blue-green-update.md) and [live LoRA adapter hot-swapping](../../guides/rollouts/adapter-rollout.md) without dropping active client traffic.
+Production rollout strategies including [Blue-Green updates](../../guides/rollouts/blue-green-update.md) and [live LoRA adapter hot-swapping](../../guides/rollouts/adapter-rollout.md) without dropping active client traffic, and [P/D rollouts with DisaggregatedSet](disaggregation/safe-rollouts.md).
 
 ## Operate Disaggregated Serving
 
