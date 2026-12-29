@@ -32,7 +32,7 @@ spec:
                         --max-num-seqs=64 \
                         --tensor-parallel-size=8 \
                         --attention-backend=CUSTOM \
-                        --kv-transfer-config '{"kv_connector":"TPUConnector","kv_connector_module_path":"vllm_torchtpu.distributed.kv_transfer.tpu_connector","kv_role":"kv_producer","kv_ip":"$(POD_IP)"}' \
+                        --kv-transfer-config '{"kv_connector":"TPUConnector","kv_connector_module_path":"vllm_torchtpu.distributed.kv_transfer.tpu_connector","kv_role":"kv_producer"}' \
                         --port=8000 \
                         --enable-auto-tool-choice \
                         --tool-call-parser=hermes \
