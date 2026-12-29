@@ -63,9 +63,9 @@ spec:
           # one-time session-establishment cost that steady-state pulls never
           # see, so an unwarmed probe reads the transient, not the pull.
           #
-          # The recommendation is the smallest tested length at which the pull
-          # beats recompute. Lengths must be multiples of the vLLM block size
-          # (a partial final block is structurally uncacheable).
+          # LENGTHS counts reusable tokens, in whole blocks. Both legs have
+          # one extra prompt token for logits. Otherwise the precise router
+          # drops the last block and scores n - blockSize instead of n.
           import concurrent.futures as cf
           import json, os, random, statistics, time, urllib.request, uuid
 
@@ -166,7 +166,7 @@ spec:
                   # prefix, asked for WITHOUT the pull parameter. It must move
                   # zero bytes; if it does not, the byte delta below is not
                   # peer-attributable and the run should be discarded.
-                  a = fresh_ids(n)
+                  a = fresh_ids(n + 1)
                   seed(a); time.sleep(2)
                   c0 = loaded_bytes()
                   rec.append(post(DST_URL, a))
@@ -178,7 +178,7 @@ spec:
                             f"pull request at {n} tokens - byte attribution is unreliable",
                             flush=True)
 
-                  b = fresh_ids(n)
+                  b = fresh_ids(n + 1)
                   seed(b); time.sleep(2)
                   m0 = loaded_bytes()
                   pul.append(post(DST_URL, b, pull=True))

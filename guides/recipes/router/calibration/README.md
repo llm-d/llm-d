@@ -94,7 +94,13 @@ times the consumer pod serving that prompt with and without
 `kv_transfer_params.remote_kv_source` (independent prompts for each leg,
 because the consumer caches whatever it just served). The mesh is warmed
 first so the one-time session-establishment cost is excluded. It prints the
-measured ladder and the recommendation:
+measured ladder and the recommendation. Each length counts reusable tokens.
+Use multiples of the common engine, offload and precise-index block size. For
+a row of length N, each leg uses N + 1 input tokens and requests one output
+token. Leave room for both in the model context. The extra input token lets
+the precise producer count all N prefix tokens on a cold destination. For
+example, at block size 64, a 2048-token prompt scores at most 1984 reusable
+tokens, while a 2049-token prompt can score 2048.
 
 ```text
 MIN_CACHED_TOKEN_DELTA=<smallest tested length where the pull won>
