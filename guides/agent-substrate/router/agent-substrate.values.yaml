@@ -2,14 +2,15 @@
 ## Layer on top of: recipes/router/base.values.yaml
 ##
 ## Combines three capabilities needed by 1,000+ stateful Hermes Agent sandboxes:
-##   1. Session awareness for X-Hermes-Session-Id:
-##      - `agent-identity` extracts `x-hermes-session-id` before flow-control
-##        admission so every Hermes session gets its own per-session FairnessID
-##        queue without clients needing to set `x-llm-d-inference-fairness-id`.
+##   1. Session awareness for X-Hermes-Session-Id and X-Session-Id:
+##      - `agent-identity` extracts `x-hermes-session-id` or `x-session-id`
+##        before flow-control admission so every session gets its own
+##        per-session FairnessID queue without clients needing to set
+##        `x-llm-d-inference-fairness-id`.
 ##      - `session-affinity-scorer` (`strategy: session_id`) binds each active
-##        Hermes session to the replica that served its prior turns for 15m,
-##        keeping resumed agents pinned to the pod holding their HBM or local
-##        Host-DRAM offloaded KV cache across gVisor pause/resume cycles.
+##        session to the replica that served its prior turns for 15m, keeping
+##        resumed agents pinned to the pod holding their HBM or local Host-DRAM
+##        offloaded KV cache across gVisor pause/resume cycles.
 ##   2. Prefix-cache + real-time token-load routing:
 ##      - `approx-prefix-cache-producer` + `prefix-cache-scorer` steer cold Turn-1
 ##        requests onto replicas with a warm shared Hermes system prompt (`AGENTS.md`).
@@ -48,6 +49,7 @@ router:
             parameters:
               additionalSessionHeaders:
                 - x-hermes-session-id
+                - x-session-id
           - type: approx-prefix-cache-producer
           - type: inflight-load-producer
           - type: session-affinity-scorer
@@ -56,6 +58,7 @@ router:
               sessionIdConfig:
                 sources:
                   - header: x-hermes-session-id
+                  - header: x-session-id
                   - attribute: agent-identity
                 evictionTtlSeconds: 900
                 evictionSweepSeconds: 30

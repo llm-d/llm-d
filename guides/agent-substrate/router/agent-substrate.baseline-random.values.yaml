@@ -32,6 +32,7 @@ router:
             parameters:
               additionalSessionHeaders:
                 - x-hermes-session-id
+                - x-session-id
           # Consumed by concurrency-detector. No prefix-cache or session plugins:
           # every top-level plugin runs on each request even when the scheduling
           # profile omits it, which would add router work to the baseline.
