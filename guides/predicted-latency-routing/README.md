@@ -569,6 +569,9 @@ Performance benchmarks for this configuration are not part of this guide: they l
 
 ## Observability & Troubleshooting
 
+For optional latency SLO alerts and their router-version prerequisite, see
+[Configure Alerts — Latency SLO burn rate](../../docs/operations/observability/alerting.md#latency-slo-burn-rate).
+
 With monitoring enabled, three router metrics tell you whether predicted-latency routing is healthy under **sustained load in production or benchmark scenarios** (note that the small request burst in [Verification](#verification) only warms up the predictor and does not reflect steady-state convergence or SLO behavior; see the [architecture doc](../../docs/architecture/router/latency-predictor.md#observability) for the full metric reference):
 
 | Signal | What healthy looks like |

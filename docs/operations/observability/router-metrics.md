@@ -154,8 +154,27 @@ These metrics belong to the `thunderagent` session affinity plugin:
 | `llm_d_epp_request_predicted_tpot_seconds` | Predicted TPOT distribution | Evaluates token generation latency across backends |
 | `llm_d_epp_request_tpot_prediction_duration_seconds` | Time spent computing TPOT predictions | Measures TPOT predictor execution latency |
 | `llm_d_epp_request_slo_violation_total` | Count of requests violating configured latency SLOs | Primary alert signal for SLO degradation |
+| `llm_d_epp_request_slo_evaluated_total` | Count of latency SLO evaluations, whether satisfied or violated | Denominator for [latency SLO burn-rate alerts](./alerting.md#latency-slo-burn-rate) |
 | `llm_d_epp_inference_request_metric` | Consolidated gauge for observed request metrics and SLO states | Flexible single-series export of TTFT, TPOT, and SLO metrics |
 | `llm_d_epp_request_prediction_failures_total` | Failed latency prediction attempts by reason | Surfaces predictor sidecar communication and inference failures |
+
+The two SLO counters belong to `predicted-latency-producer` and share the labels
+`plugin_name`, `plugin_type`, `model_name`, `target_model_name`, and `type` (`ttft` or `tpot`).
+`model_name` identifies the requested model; `target_model_name` identifies the model after rewriting.
+Each type is evaluated only when its header (`x-llm-d-slo-ttft-ms` or `x-llm-d-slo-tpot-ms`)
+is positive and the plugin has a positive latency observation. Both counters are recorded
+at end of stream, with violations initialized to zero on the first evaluation. A measurement
+strictly greater than its header value is a violation; equality satisfies the SLO.
+
+TTFT includes the wait from request arrival at the EPP to dispatch. With `streamingMode: false`,
+the plugin evaluates end-to-end latency as TTFT and does not measure TPOT. Streaming TPOT
+requires observations after the first token. Responses classified as errors are excluded
+from both counters; interrupted responses with usable observations can still be evaluated.
+Requests rejected before response processing have no evaluation. A request can contribute
+once to each type, so adding TTFT and TPOT violations does not count distinct bad requests.
+Use the evaluation counter as the denominator: `request_total` also includes traffic
+without SLO headers. Metric definitions are maintained in the
+[router metric catalog](https://github.com/llm-d/llm-d-router/blob/main/docs/metrics.md#predicted-latency-and-slo).
 
 ## ext_proc Streams & Data Layer Errors
 

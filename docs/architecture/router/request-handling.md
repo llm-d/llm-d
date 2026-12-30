@@ -118,6 +118,7 @@ The Request Handling subsystem exposes metrics tracking request volume, success,
 | `llm_d_epp_request_predicted_tpot_seconds` | Histogram | Predicted TPOT | `plugin_name`, `plugin_type`, `model_name`, `target_model_name` |
 | `llm_d_epp_request_tpot_prediction_duration_seconds` | Histogram | Time spent predicting TPOT | `plugin_name`, `plugin_type`, `model_name`, `target_model_name` |
 | `llm_d_epp_request_slo_violation_total` | Counter | Total count of requests violating SLO | `plugin_name`, `plugin_type`, `model_name`, `target_model_name`, `type` |
+| `llm_d_epp_request_slo_evaluated_total` | Counter | Latency SLO evaluations, satisfied or violated | `plugin_name`, `plugin_type`, `model_name`, `target_model_name`, `type` |
 
 ### Payload & Token Usage
 

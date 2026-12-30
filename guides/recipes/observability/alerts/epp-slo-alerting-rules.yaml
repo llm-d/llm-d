@@ -1,0 +1,128 @@
+# Optional latency SLO alerts; requires request_slo_evaluated_total from the router.
+# Install once per Prometheus selection domain. The resource namespace does not
+# scope queries. See docs/operations/observability/alerting.md#latency-slo-burn-rate.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: epp-slo-alerting-rules
+  labels:
+    app: epp-metrics
+spec:
+  groups:
+    - name: epp.slo
+      interval: 1m
+      rules:
+        # Match each replica's identically labeled counters before aggregation so
+        # violations from an older router cannot enter an instrumented denominator.
+        # Apply rate before sum to handle replica resets independently. A positive
+        # denominator distinguishes evaluated traffic with zero violations from idle
+        # or missing signals. Keep deployment and plugin identity across replicas.
+        - record: epp:slo_violation_rate:ratio5m
+          expr: |
+            (
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_violation_total[5m])
+                  and rate(llm_d_epp_request_slo_evaluated_total[5m])
+              )
+              /
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_evaluated_total[5m])
+              )
+            )
+            and
+            sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+              rate(llm_d_epp_request_slo_evaluated_total[5m])
+            ) > 0
+        - record: epp:slo_violation_rate:ratio30m
+          expr: |
+            (
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_violation_total[30m])
+                  and rate(llm_d_epp_request_slo_evaluated_total[30m])
+              )
+              /
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_evaluated_total[30m])
+              )
+            )
+            and
+            sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+              rate(llm_d_epp_request_slo_evaluated_total[30m])
+            ) > 0
+        - record: epp:slo_violation_rate:ratio1h
+          expr: |
+            (
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_violation_total[1h])
+                  and rate(llm_d_epp_request_slo_evaluated_total[1h])
+              )
+              /
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_evaluated_total[1h])
+              )
+            )
+            and
+            sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+              rate(llm_d_epp_request_slo_evaluated_total[1h])
+            ) > 0
+        - record: epp:slo_violation_rate:ratio6h
+          expr: |
+            (
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_violation_total[6h])
+                  and rate(llm_d_epp_request_slo_evaluated_total[6h])
+              )
+              /
+              sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+                rate(llm_d_epp_request_slo_evaluated_total[6h])
+              )
+            )
+            and
+            sum by (cluster, namespace, job, plugin_name, plugin_type, model_name, target_model_name, type) (
+              rate(llm_d_epp_request_slo_evaluated_total[6h])
+            ) > 0
+        # A 99% attainment target has a 0.01 error budget. The 30-day reference
+        # horizon gives 14.4x for 2% budget/hour and 6x for 5% budget/6h.
+        - record: epp:slo_burn_rate_fast:ratio
+          expr: epp:slo_violation_rate:ratio1h / 0.01
+        - record: epp:slo_burn_rate_slow:ratio
+          expr: epp:slo_violation_rate:ratio6h / 0.01
+        - alert: EPPSLOBurnRateFast
+          expr: |
+            epp:slo_burn_rate_fast:ratio
+              and (epp:slo_violation_rate:ratio1h > 14.4 * 0.01)
+              and (epp:slo_violation_rate:ratio5m > 14.4 * 0.01)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "EPP fast SLO burn for {{ $labels.model_name }} ({{ $labels.type }})"
+            description: >-
+              Router {{ $labels.namespace }}/{{ $labels.job }}, plugin {{ $labels.plugin_name }},
+              model {{ $labels.model_name }} targeting {{ $labels.target_model_name }} ({{ $labels.type }}):
+              burn rate is {{ $value | humanize }}x over 1h, confirmed over 5m, for a 99% attainment target.
+        - alert: EPPSLOBurnRateSlow
+          expr: |
+            epp:slo_burn_rate_slow:ratio
+              and (epp:slo_violation_rate:ratio6h > 6 * 0.01)
+              and (epp:slo_violation_rate:ratio30m > 6 * 0.01)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "EPP slow SLO burn for {{ $labels.model_name }} ({{ $labels.type }})"
+            description: >-
+              Router {{ $labels.namespace }}/{{ $labels.job }}, plugin {{ $labels.plugin_name }},
+              model {{ $labels.model_name }} targeting {{ $labels.target_model_name }} ({{ $labels.type }}):
+              burn rate is {{ $value | humanize }}x over 6h, confirmed over 30m, for a 99% attainment target.
+        - alert: EPPSLOViolationRatioHigh
+          expr: epp:slo_violation_rate:ratio5m > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "EPP SLO violation ratio above 5% for {{ $labels.model_name }} ({{ $labels.type }})"
+            description: >-
+              Router {{ $labels.namespace }}/{{ $labels.job }}, plugin {{ $labels.plugin_name }},
+              model {{ $labels.model_name }} targeting {{ $labels.target_model_name }} ({{ $labels.type }}):
+              {{ $value | humanizePercentage }} of latency SLO evaluations violated their threshold over 5m for 10m.

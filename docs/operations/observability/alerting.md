@@ -80,6 +80,120 @@ The error-ratio alerts are `0/0`-safe: with no traffic the expression yields no 
 > [!NOTE]
 > `EPPExtProcStreamErrors` relies on opt-in metrics enabled by the EPP `--enable-grpc-stream-metrics` flag. When the flag is unset, the series are absent and the alert never fires. The matcher excludes `OK` and `Canceled` (a normal client disconnect) — adjust it for your environment.
 
+### Latency SLO burn rate
+
+The optional `epp.slo` group alerts on the fraction of latency SLO evaluations that fail.
+It requires a router build exporting `llm_d_epp_request_slo_evaluated_total`; router
+`v1.1.0` does not export this counter. The plugin and per-request measurement requirements
+are described in [Predicted Latency & SLO](./router-metrics.md#predicted-latency--slo).
+These alerts cover evaluated latency rather than availability. Keep the availability and
+self-health rules installed alongside them.
+
+> [!IMPORTANT]
+> A missing evaluation counter makes these rules silent. Send requests with SLO headers,
+> allow at least two scrapes, and confirm the counter advances on each active replica before
+> relying on the alerts. Absence can mean an incompatible build, no plugin, no SLO headers,
+> no usable observations, or a scraping failure.
+
+After generating SLO-tagged traffic, query:
+
+```promql
+sum by (namespace, job, instance, plugin_name, type) (
+  increase(llm_d_epp_request_slo_evaluated_total[5m])
+)
+```
+
+Install the SLO resource once per Prometheus selection domain, using the same
+`ruleSelector` and scoped-mode labels as [Step 1](#step-1-apply-the-alerting-rules):
+
+```bash
+kubectl apply -n ${NAMESPACE} -f guides/recipes/observability/alerts/epp-slo-alerting-rules.yaml
+```
+
+The resource namespace does not scope the queries. The rules preserve `namespace` and
+`job` to distinguish router deployments, plus `plugin_name`, `plugin_type`, `model_name`,
+`target_model_name`, and `type`. They preserve `cluster` when that label is present in the
+queried series. Custom scrape configurations must provide stable deployment labels;
+queries across clusters also need a distinct cluster label. Prometheus external labels
+alone are not present in locally evaluated queries. Replica labels such as `pod` and
+`instance` are aggregated after calculating each counter's rate.
+
+Under **Status → Rule Health**, confirm `epp.slo` contains six recording rules and three
+alerts, with no evaluation errors. The group evaluates every minute. Query
+`epp:slo_violation_rate:ratio5m` and `epp:slo_burn_rate_fast:ratio` to inspect its results.
+
+#### Budget and alert defaults
+
+The default attainment target is 99% of evaluations within the latency threshold specified
+on each request, with a 1% error budget and a 30-day reference horizon. The latency
+threshold in milliseconds and the attainment percentage are separate settings.
+Burn rate is the violation ratio divided by the error budget. The windows follow the
+[multi-window burn-rate approach](https://sre.google/workbook/alerting-on-slos/).
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `EPPSLOBurnRateFast` | critical | Burn rate > 14.4 in both 1h and 5m windows for 2m |
+| `EPPSLOBurnRateSlow` | warning | Burn rate > 6 in both 6h and 30m windows for 15m |
+| `EPPSLOViolationRatioHigh` | warning | More than 5% of evaluations violate their latency SLO over 5m for 10m |
+
+At a steady rate, the fast threshold consumes 2% of the reference budget per hour and
+the slow threshold consumes 5% per six hours. The slow alert uses warning severity in
+this recipe. Each alert retains the SLO type, so TTFT and TPOT are independent.
+
+To adjust attainment, replace `0.01` with `1 - target` in both burn-rate recording rules
+and in the two burn-rate alert expressions, and update the target in their descriptions.
+To adjust the reference horizon, recalculate
+the burn thresholds as `budget_fraction_to_consume * horizon / long_window`. The direct
+5% violation-ratio alert is independent of the error budget. Compare the ratio against
+`burn_threshold * error_budget` before normalizing for display to avoid rounding an
+exact threshold upward during division.
+
+#### Interpreting zero and missing data
+
+The denominator counts only evaluations of the relevant SLO type. Unannotated requests
+do not dilute the ratio. Both counters are matched per replica before aggregation, so
+violations from an older router cannot enter an instrumented denominator during a rollout.
+Until every replica has been upgraded and evaluated tagged requests, coverage is partial.
+
+Evaluated traffic with no violations produces zero. No evaluations in the window,
+missing metrics, or fewer than two counter samples produce no ratio. This does not
+establish health. The rules do not replace scrape monitoring; `EPPMetricsAbsent` retains
+the cluster-wide limitation described in the availability section.
+
+Rates use the history available in each range. A newly started router does not need six
+hours of traffic to produce a six-hour recording, and that recording does not establish
+six hours of observed compliance. The first observed counter value is a baseline;
+events before the first scrape cannot be recovered from `rate()`.
+
+There is no minimum request-count gate. A small number of failed evaluations can produce
+a high ratio on a low-volume service. Tune durations or add an evaluation-count gate
+using the same labels and population when that matches the service's operating policy.
+
+#### Responding and routing
+
+When an alert fires, identify the namespace, job, plugin, model, target model, and SLO type
+from its labels. Check the client thresholds and `streamingMode`, then inspect queue wait,
+endpoint health, saturation, and predictor failures using the
+[PromQL reference](./promql.md). A latency violation alone does not identify a capacity
+or predictor problem.
+
+Group notifications by the deployment, plugin, model, and SLO type. A fast critical alert
+can overlap both warnings; configure Alertmanager to inhibit `EPPSLOBurnRateSlow` and
+`EPPSLOViolationRatioHigh` while `EPPSLOBurnRateFast` is firing with equal `cluster`,
+`namespace`, `job`, `plugin_name`, `plugin_type`, `model_name`, `target_model_name`, and
+`type` labels. Notification destinations remain part of the operator's Alertmanager configuration.
+
+#### Testing the SLO rules locally
+
+With PyYAML and a `promtool` binary installed, run:
+
+```bash
+python3 scripts/check-epp-slo-rules.py --promtool promtool
+```
+
+The command extracts the rule specification into a temporary directory, validates PromQL,
+and executes synthetic histories covering the long windows without real-time waits.
+
 ### Coordinator (`coordinator.availability`, `coordinator.steps`)
 
 These alerts cover the llm-d Coordinator, which runs the disaggregation pipeline (and the async-broker step) in front of the model servers. They are shipped as a separate `PrometheusRule` and are only relevant if your deployment runs the Coordinator.
@@ -158,6 +272,7 @@ See the [PromQL Reference](./promql.md) for more queries you can promote into al
 
 ```bash
 kubectl delete -n ${NAMESPACE} -f guides/recipes/observability/alerts/epp-alerting-rules.yaml
+kubectl delete -n ${NAMESPACE} -f guides/recipes/observability/alerts/epp-slo-alerting-rules.yaml --ignore-not-found=true
 kubectl delete -n ${NAMESPACE} -f guides/recipes/observability/alerts/coordinator-alerting-rules.yaml
 kubectl delete -n ${NAMESPACE} -f guides/recipes/observability/alerts/batch-gateway-alerting-rules.yaml
 ```
