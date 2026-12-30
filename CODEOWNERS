@@ -24,6 +24,7 @@
 /guides/fast-model-actuation/                        @aavarghese @diegocastanibm @dumb0002 @jimcadden @MikeSpreitzer @rubambiza @waltforme @llm-d/llm-d-approvers
 /guides/flow-control/                                @LukeAVanDrie @RishabhSaini @llm-d/llm-d-approvers
 /guides/hyperconverged-cephfs/                       @albertoperdomo2 @rdoddaia @llm-d/llm-d-approvers
+/guides/inference-resiliency/                        @almogtavor @Etelis @llm-d/llm-d-approvers
 /guides/modelexpress-p2p/                            @wseaton @llm-d/llm-d-approvers
 /guides/models/deepseek-v4/                          @robertgshaw2-redhat @tlrmchlsmth @llm-d/llm-d-approvers
 /guides/models/glm-5-2/                              @robertgshaw2-redhat @tlrmchlsmth @llm-d/llm-d-approvers

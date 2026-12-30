@@ -54,6 +54,7 @@ area/infra:
   - changed-files:
       - any-glob-to-any-file:
           - "guides/recipes/**"
+          - "guides/inference-resiliency/**"
           - "guides/no-kubernetes-deployment/**"
           - "guides/rollouts/**"
           - "docs/infrastructure/**"
@@ -147,6 +148,7 @@ area/disaggregation:
           - "guides/pd-disaggregation/**"
           - "guides/coord-disaggregation/**"
           - "guides/wide-ep/**"
+          - "guides/inference-resiliency/**"
           - "guides/multimodal-serving/e-disaggregation/**"
           - "guides/recipes/modelserver/**/pd-disaggregatedset/**"
           - "guides/recipes/modelserver/components/disaggregatedset-schema/**"

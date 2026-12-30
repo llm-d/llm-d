@@ -1,0 +1,40 @@
+## Guide-specific values layered on guides/recipes/router/base.values.yaml.
+router:
+  # Return an error when the picker is unavailable. Bypassing it could reach a closed worker.
+  proxy:
+    failOpen: false
+  inferencePool:
+    failureMode: FailClose
+  epp:
+    flags:
+      # Needed for endpoint-pin-screener, which sends each IRO test request to the worker it names.
+      allow-experimental-plugins: true
+    pluginsConfigFile: iro.yaml
+    pluginsCustomConfig:
+      iro.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+        - type: endpoint-pin-screener
+        - type: queue-scorer
+        - type: kv-cache-utilization-scorer
+        - type: max-score-picker
+        schedulingProfiles:
+        - name: default
+          plugins:
+          - pluginRef: queue-scorer
+          - pluginRef: kv-cache-utilization-scorer
+          - pluginRef: max-score-picker
+    # IRO's NetworkPolicies let only Pods with this label reach the workers.
+    podLabels:
+      iro.llm-d.ai/gateway: "true"
+  extraServicePorts:
+    - name: http
+      port: 80
+      targetPort: 8081
+  modelServers:
+    matchLabels:
+      llm-d.ai/guide: inference-resiliency
+      llm-d.ai/role: decode
+    targetPorts:
+      - number: 8200

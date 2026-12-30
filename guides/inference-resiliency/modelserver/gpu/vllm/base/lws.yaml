@@ -1,0 +1,246 @@
+apiVersion: leaderworkerset.x-k8s.io/v1
+kind: LeaderWorkerSet
+metadata:
+  name: iro-qwen
+  annotations:
+    iro.llm-d.ai/mode: Recover
+    iro.llm-d.ai/role: decode
+    iro.llm-d.ai/model: Qwen/Qwen3-30B-A3B
+spec:
+  replicas: 2
+  startupPolicy: LeaderCreated
+  leaderWorkerTemplate:
+    size: 4
+    restartPolicy: None
+    workerTemplate:
+      metadata:
+        labels:
+          app.kubernetes.io/name: iro-qwen
+          llm-d.ai/guide: inference-resiliency
+          llm-d.ai/model: Qwen3-30B-A3B
+          llm-d.ai/role: decode
+          llm-d.ai/accelerator-variant: gpu
+          llm-d.ai/accelerator-vendor: nvidia
+          iro.llm-d.ai/runtime: gated
+        annotations:
+          llm-d.ai/active-ports: ""
+      spec:
+        automountServiceAccountToken: false
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        containers:
+          - name: engine
+            image: REPLACE_MODEL_SERVER_IMAGE
+            imagePullPolicy: IfNotPresent
+            # UCX needs the RDMA device behind the Pod's SR-IOV interface.
+            # exec keeps IRO's launcher as PID 1, so it can tell when vLLM is really gone.
+            command: ["/bin/bash", "-ec"]
+            args:
+              - |
+                if [[ -n "${RDMA_INTERFACE:-}" ]]; then
+                  devices=(/sys/class/net/"$RDMA_INTERFACE"/device/infiniband/*)
+                  if [[ ${#devices[@]} != 1 || ! -d "${devices[0]}" ]]; then
+                    echo "Expected one RDMA device on $RDMA_INTERFACE" >&2
+                    exit 1
+                  fi
+                  hca=${devices[0]##*/}
+                  export UCX_NET_DEVICES="$hca:1,cuda0-$hca:1"
+                fi
+                exec python3 -B /iro/launcher.py "$@"
+              - launcher
+              - Qwen/Qwen3-30B-A3B
+              - --revision
+              - ad44e777bcd18fa416d9da3bd8f70d33ebb85d39
+              - --served-model-name
+              - Qwen/Qwen3-30B-A3B
+              - --all2all-backend
+              - nixl_ep
+              - --enable-eplb
+              - --eplb-config.num_redundant_experts
+              - "64"
+              - --eplb-config.use_async
+              - "false"
+              - --eplb-config.communicator
+              - pynccl
+              - --eplb-config.step_interval
+              - "32"
+              - --all2all-timeout-seconds
+              - "30"
+              - --cpu-distributed-timeout-seconds
+              - "60"
+              - --disable-nccl-for-dp-synchronization
+              - --no-async-scheduling
+              - --enforce-eager
+              - --dtype
+              - bfloat16
+              - --max-model-len
+              - "2048"
+              - --max-num-seqs
+              - "16"
+              - --kv-cache-memory-bytes
+              - "536870912"
+              - --fault-tolerance-config
+              - '{"engine_recovery_timeout_sec":600,"request_failure_policy":"fail"}'
+            ports:
+              - name: http
+                containerPort: 8000
+            env:
+              - name: POD_UID
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.uid
+              - name: POD_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              - name: VLLM_HOST_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              - name: IRO_NIXL_REBUILD_ON_REJOIN
+                value: "1"
+              - name: IRO_TRANSPORT_CHECK
+                value: builtin
+              - name: LWS_GROUP_KEY
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['leaderworkerset.sigs.k8s.io/group-key']
+              - name: IRO_STATE_DIR
+                value: /work
+              - name: IRO_ENGINE_KEY_FILE
+                value: /auth/engine/token
+              - name: IRO_LAUNCHER_KEY_FILE
+                value: /auth/launcher/token
+              - name: IRO_ENGINE_PORT
+                value: "8000"
+              - name: IRO_RPC_PORT
+                value: "13345"
+              - name: VLLM_USE_V2_MODEL_RUNNER
+                value: "1"
+              - name: VLLM_ELASTIC_EP_DRAIN_REQUESTS
+                value: "1"
+              - name: VLLM_ENGINE_READY_TIMEOUT_S
+                value: "1800"
+              - name: GLOO_SOCKET_IFNAME
+                value: eth0
+              - name: NCCL_SOCKET_IFNAME
+                value: eth0
+              - name: OMP_NUM_THREADS
+                value: "1"
+              - name: OPENBLAS_NUM_THREADS
+                value: "1"
+              - name: HOME
+                value: /cache
+              - name: HF_HOME
+                value: /cache/huggingface
+              - name: HF_HUB_CACHE
+                value: /model-cache/hub
+              - name: HF_HUB_OFFLINE
+                value: "1"
+            volumeMounts:
+              - name: shm
+                mountPath: /dev/shm
+              - name: launcher
+                mountPath: /iro
+                readOnly: true
+              - name: launch-state
+                mountPath: /work
+              - name: cache
+                mountPath: /cache
+              - name: model-cache
+                mountPath: /model-cache
+                readOnly: true
+              - name: engine-key
+                mountPath: /auth/engine
+                readOnly: true
+              - name: launcher-key
+                mountPath: /auth/launcher
+                readOnly: true
+            resources:
+              requests:
+                cpu: "2"
+                memory: 48Gi
+                ephemeral-storage: 10Gi
+              limits:
+                nvidia.com/gpu: "1"
+          - name: iro-gate
+            image: iro
+            imagePullPolicy: IfNotPresent
+            command: ["/iro-gate"]
+            args:
+              - --engine-key-file=/auth/engine/token
+              - --probe-key-file=/auth/router/token
+            ports:
+              - name: inference
+                containerPort: 8200
+            env:
+              - name: POD_UID
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.uid
+              - name: POD_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              - name: LWS_TEMPLATE_REVISION
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['leaderworkerset.sigs.k8s.io/template-revision-hash']
+              - name: NVIDIA_VISIBLE_DEVICES
+                value: void
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              capabilities:
+                drop: ["ALL"]
+            readinessProbe:
+              httpGet:
+                port: inference
+                path: /iro/ready
+              periodSeconds: 2
+              timeoutSeconds: 2
+              failureThreshold: 1
+            volumeMounts:
+              - name: route
+                mountPath: /etc/iro
+                readOnly: true
+              - name: engine-key
+                mountPath: /auth/engine
+                readOnly: true
+              - name: router-key
+                mountPath: /auth/router
+                readOnly: true
+        volumes:
+          - name: router-key
+            secret:
+              secretName: iro-router-key
+          - name: engine-key
+            secret:
+              secretName: iro-engine-key
+          - name: launcher-key
+            secret:
+              secretName: iro-launcher-key
+          - name: launcher
+            configMap:
+              name: iro-launcher
+          - name: launch-state
+            emptyDir: {}
+          - name: cache
+            emptyDir: {}
+          - name: model-cache
+            persistentVolumeClaim:
+              claimName: model-pvc
+              readOnly: true
+          - name: shm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 16Gi
+          - name: route
+            downwardAPI:
+              items:
+                - path: route
+                  fieldRef:
+                    fieldPath: metadata.annotations['iro.llm-d.ai/route-id']

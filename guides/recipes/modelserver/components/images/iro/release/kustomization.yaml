@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# TODO(#979): use the IRO release tag.
+images:
+  - name: iro
+    newName: ghcr.io/llm-d-incubation/llm-d-resiliency-operator
+    newTag: SET-AT-IRO-RELEASE

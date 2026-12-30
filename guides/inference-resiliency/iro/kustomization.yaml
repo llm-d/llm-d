@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The CRD and live overlay come from the same IRO commit.
+# TODO(#979): use the IRO release tag.
+resources:
+  - https://raw.githubusercontent.com/llm-d-incubation/llm-d-resiliency/00ad9325468c55696677bf2286475cfae1a6508f/deploy/enginegroups/crds/iro.llm-d.ai_enginegroups.yaml
+  - https://github.com/llm-d-incubation/llm-d-resiliency//deploy/enginegroups/live?ref=00ad9325468c55696677bf2286475cfae1a6508f
+components:
+  - ../../recipes/modelserver/components/images/iro/release
+patches:
+  # Send IRO's test requests through this guide's router.
+  - target:
+      kind: Deployment
+      name: iro
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: manager
+      - op: test
+        path: /spec/template/spec/containers/0/args/6
+        value: --recovery-router=http://iro-gateway:8080
+      - op: replace
+        path: /spec/template/spec/containers/0/args/6
+        value: --recovery-router=http://inference-resiliency-epp:80
+  # NetworkPolicy matches Pod ports. The router listens on 8081 and OpenShift DNS on 5353.
+  - target:
+      kind: NetworkPolicy
+      name: iro-manager-egress
+    patch: |-
+      - op: test
+        path: /spec/egress/2/to/0/podSelector/matchLabels/iro.llm-d.ai~1gateway
+        value: "true"
+      - op: test
+        path: /spec/egress/2/ports/0/port
+        value: 8080
+      - op: replace
+        path: /spec/egress/2/ports/0/port
+        value: 8081
+      - op: test
+        path: /spec/egress/0/ports/0/port
+        value: 53
+      - op: add
+        path: /spec/egress/0/ports/-
+        value:
+          protocol: UDP
+          port: 5353
+      - op: add
+        path: /spec/egress/0/ports/-
+        value:
+          protocol: TCP
+          port: 5353
