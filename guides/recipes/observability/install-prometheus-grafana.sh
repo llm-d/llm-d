@@ -819,6 +819,12 @@ uninstall() {
   RELEASE_NAME="llmd"
 
   if $HCMD list -n "${MONITORING_NAMESPACE}" | grep -q "${RELEASE_NAME}" 2>/dev/null; then
+    # The Prometheus operator has to clear the finalizers on these resources, and
+    # helm uninstall removes the operator and its permissions.
+    log_info "🗑️ Deleting Prometheus and Alertmanager resources..."
+    $KCMD delete prometheuses.monitoring.coreos.com,alertmanagers.monitoring.coreos.com \
+      --all -n "${MONITORING_NAMESPACE}" --timeout=3m || true
+
     log_info "🗑️ Uninstalling Prometheus helm release '${RELEASE_NAME}'..."
     $HCMD uninstall "${RELEASE_NAME}" --namespace "${MONITORING_NAMESPACE}" || true
   fi
