@@ -63,7 +63,7 @@ def test_drift_is_advisory_and_identifies_aws_pin_and_gallery(tmp_path, capsys, 
     write_pins(tmp_path, sglang_upstream="v0.5.22", sglang_aws="0.5.20-gpu-py312-cu130-ubuntu24.04-ec2")
     assert checker.main() == 0
     output = capsys.readouterr().out
-    assert "::warning file=guides/pd-disaggregation/modelserver/gpu/sglang/aws/kustomization.yaml" in output
+    assert "::warning file=guides/pd-disaggregation/sidecar/modelserver/gpu/sglang/aws/kustomization.yaml" in output
     assert "upstream v0.5.22 differs from AWS 0.5.20" in output
     assert "https://gallery.ecr.aws/deep-learning-containers/sglang" in output
     assert "validate the AWS image" in output

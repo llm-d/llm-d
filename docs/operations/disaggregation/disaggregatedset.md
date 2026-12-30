@@ -75,7 +75,7 @@ Then point HPA, KEDA, or any `/scale`-aware autoscaler at the auto-created `Disa
 
 ## Kueue-Scheduled Sets (TPU7x Dynamic Sub-slices)
 
-The P/D guide's [TPU7x dynamic sub-slice overlay](../../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) runs `pd-disagg-tpu-vllm` under Kueue Topology-Aware Scheduling, with the `kueue.x-k8s.io/queue-name` label on each role's `metadata` and the default `groupIdentity: Ordinal`.
+The P/D guide's [TPU7x dynamic sub-slice overlay](../../../guides/pd-disaggregation/sidecar/modelserver/tpu/v7-dynamic-slice/vllm/) runs `pd-disagg-tpu-vllm` under Kueue Topology-Aware Scheduling, with the `kueue.x-k8s.io/queue-name` label on each role's `metadata` and the default `groupIdentity: Ordinal`.
 
 <details>
 <summary><b>Why these two settings differ from the NVIDIA GPU sets</b></summary>
