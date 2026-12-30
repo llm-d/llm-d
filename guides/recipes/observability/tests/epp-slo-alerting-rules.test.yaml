@@ -1,0 +1,541 @@
+# Run with python3 scripts/check-epp-slo-rules.py --promtool /path/to/promtool
+rule_files:
+  - epp-slo-alerting-rules.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: annotated_population_deployment_isolation_and_weighted_replicas
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="b", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="b", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="other-router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="other-router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c2", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c2", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="other-predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="other-predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="other-target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="other-target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="tpot"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="tpot"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="weighted", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="weighted", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="replica", job="router", model_name="weighted", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+540x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="replica", job="router", model_name="weighted", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="old", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+999x480
+      - series: llm_d_epp_request_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+6000x480
+    promql_expr_test:
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 6h
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 1
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="b", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 0
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="other-router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+              target_model_name="target", type="ttft"}
+            value: 0
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c2", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 0
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="other-predictor", plugin_type="predicted-latency-producer",
+              target_model_name="target", type="ttft"}
+            value: 0
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="other-target",
+              type="ttft"}
+            value: 0
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="tpot"}
+            value: 0
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="weighted", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+              target_model_name="target", type="ttft"}
+            value: 0.1
+  - name: idle_missing_denominator_and_single_scrape
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 10+0x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="old", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+10x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="one-scrape", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: '1'
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="one-scrape", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: '0'
+    promql_expr_test:
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 0m
+        exp_samples: []
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 6h
+        exp_samples: []
+      - expr: epp:slo_burn_rate_slow:ratio
+        eval_time: 6h
+        exp_samples: []
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h
+        exp_alerts: []
+  - name: plugin_absent
+    interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 6h
+        exp_samples: []
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h
+        exp_alerts: []
+  - name: zero_violations_after_evaluations
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x480
+    promql_expr_test:
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 6h
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 0
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h
+        exp_alerts: []
+  - name: replica_reset_before_aggregation
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+30x30 0+30x60
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+3x30 0+3x60
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="replica", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+70x100
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="replica", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+7x100
+    promql_expr_test:
+      - expr: abs(epp:slo_violation_rate:ratio5m - 0.1) < bool 1e-12
+        eval_time: 10m
+        exp_samples:
+          - labels: '{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target", type="ttft"}'
+            value: 1
+      - expr: abs(epp:slo_violation_rate:ratio5m - 0.1) < bool 1e-12
+        eval_time: 32m
+        exp_samples:
+          - labels: '{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target", type="ttft"}'
+            value: 1
+      - expr: abs(epp:slo_violation_rate:ratio5m - 0.1) < bool 1e-12
+        eval_time: 35m
+        exp_samples:
+          - labels: '{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target", type="ttft"}'
+            value: 1
+  - name: all_windows_and_pending_durations_ttft_only
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="tpot"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="tpot"}
+        values: 0+0x480
+    promql_expr_test:
+      - expr: epp:slo_violation_rate:ratio30m
+        eval_time: 6h
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio30m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+              target_model_name="target", type="ttft"}
+            value: 1
+          - labels: epp:slo_violation_rate:ratio30m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+              target_model_name="target", type="tpot"}
+            value: 0
+      - expr: epp:slo_violation_rate:ratio1h
+        eval_time: 6h
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio1h{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 1
+          - labels: epp:slo_violation_rate:ratio1h{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="tpot"}
+            value: 0
+      - expr: epp:slo_violation_rate:ratio6h
+        eval_time: 6h
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio6h{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 1
+          - labels: epp:slo_violation_rate:ratio6h{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="tpot"}
+            value: 0
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 2m
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: critical
+            exp_annotations:
+              summary: EPP fast SLO burn for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): burn rate is 100x over 1h, confirmed over 5m, for a 99% attainment target.'
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 10m
+        exp_alerts: []
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 11m
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: warning
+            exp_annotations:
+              summary: EPP SLO violation ratio above 5% for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): 100% of latency SLO evaluations violated their threshold over 5m for 10m.'
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: warning
+            exp_annotations:
+              summary: EPP slow SLO burn for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): burn rate is 100x over 6h, confirmed over 30m, for a 99% attainment target.'
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: critical
+            exp_annotations:
+              summary: EPP fast SLO burn for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): burn rate is 100x over 1h, confirmed over 5m, for a 99% attainment target.'
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: warning
+            exp_annotations:
+              summary: EPP slow SLO burn for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): burn rate is 100x over 6h, confirmed over 30m, for a 99% attainment target.'
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: warning
+            exp_annotations:
+              summary: EPP SLO violation ratio above 5% for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): 100% of latency SLO evaluations violated their threshold over 5m for 10m.'
+  - name: slow_burn_below_fast_threshold
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+6x480
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: warning
+            exp_annotations:
+              summary: EPP slow SLO burn for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): burn rate is 10x over 6h, confirmed over 30m, for a 99% attainment target.'
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: warning
+            exp_annotations:
+              summary: EPP SLO violation ratio above 5% for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): 10% of latency SLO evaluations violated their threshold over 5m for 10m.'
+  - name: short_window_alone_does_not_confirm_burn
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x360 60+60x10
+    promql_expr_test:
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 6h5m
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 1
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h5m
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h5m
+        exp_alerts: []
+  - name: recovery_requires_current_short_window_burn
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x360 21600+0x60
+    promql_expr_test:
+      - expr: epp:slo_burn_rate_fast:ratio > bool 14.4
+        eval_time: 6h6m
+        exp_samples:
+          - labels: '{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target", type="ttft"}'
+            value: 1
+      - expr: epp:slo_violation_rate:ratio5m
+        eval_time: 6h6m
+        exp_samples:
+          - labels: epp:slo_violation_rate:ratio5m{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target",
+              type="ttft"}
+            value: 0
+      - expr: epp:slo_burn_rate_slow:ratio > bool 6
+        eval_time: 6h31m
+        exp_samples:
+          - labels: '{cluster="c1", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer", target_model_name="target", type="ttft"}'
+            value: 1
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h6m
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h31m
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h31m
+        exp_alerts: []
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h31m
+        exp_alerts: []
+  - name: raw_ratio_at_threshold_is_not_high
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+60x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+3x480
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 6h
+        exp_alerts: []
+  - name: slow_burn_at_threshold
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+300x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+18x480
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+      - alertname: EPPSLOBurnRateSlow
+        eval_time: 6h
+        exp_alerts: []
+  - name: fast_burn_at_threshold
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+1500x480
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+216x480
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 6h
+        exp_alerts: []
+  - name: low_volume_has_no_implicit_request_floor
+    interval: 1m
+    input_series:
+      - series: llm_d_epp_request_slo_evaluated_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x59 1+0x10
+      - series: llm_d_epp_request_slo_violation_total{cluster="c1", instance="new", job="router", model_name="model", namespace="a", plugin_name="predictor", plugin_type="predicted-latency-producer",
+          target_model_name="target", type="ttft"}
+        values: 0+0x59 1+0x10
+    alert_rule_test:
+      - alertname: EPPSLOBurnRateFast
+        eval_time: 1h2m
+        exp_alerts:
+          - exp_labels:
+              cluster: c1
+              namespace: a
+              job: router
+              plugin_name: predictor
+              plugin_type: predicted-latency-producer
+              model_name: model
+              target_model_name: target
+              type: ttft
+              severity: critical
+            exp_annotations:
+              summary: EPP fast SLO burn for model (ttft)
+              description: 'Router a/router, plugin predictor, model model targeting target (ttft): burn rate is 100x over 1h, confirmed over 5m, for a 99% attainment target.'
+      - alertname: EPPSLOViolationRatioHigh
+        eval_time: 1h2m
+        exp_alerts: []
