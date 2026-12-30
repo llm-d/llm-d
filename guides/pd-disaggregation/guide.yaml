@@ -109,8 +109,15 @@ support:
         - {name: rdma-sriov, label: "RDMA (SR-IOV)", engines: [vllm]}
       engines: {vllm: community, sglang: community}
     "ascend/910b3":
-      label: Huawei Ascend
-      notes: "910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric"
+      label: Huawei Ascend 910B3
+      notes: "ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · same-node 1P+1D (TP=2 per role) · vLLM host networking/Mooncake; SGLang native Ascend/MemFabric"
+      model: Qwen3-32B
+      providers:
+        - {name: base, label: "Kubernetes (base)"}
+      engines: {vllm: community, sglang: community}
+    "ascend/910c":
+      label: Huawei Ascend 910C
+      notes: "Atlas A3 · ARM64 · same-node 1P+1D · TP=2 per role · vLLM/Mooncake or SGLang/MemFabric"
       model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -137,7 +144,7 @@ env:
     # Extra router values for accelerators that need them (set by deploy.accelerator_values).
     ACCELERATOR_VALUES: {default: ""}
 
-    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, "ascend/910b3", npu]}
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", iluvatar, metax, hygon, biren, mthreads, "ascend/910b3", "ascend/910c", npu]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang]}
     # The overlay is modelserver/<ACCELERATOR_TYPE>/<MODEL_SERVER>/<INFRA_PROVIDER>/.
     # The leaf selects the platform and, where an accelerator offers multiple
@@ -167,7 +174,7 @@ prerequisites:
   # controller from the GKE cluster preparation). skip_in ci:
   # the nightly clusters already run LWS, and a second release would collide.
   lws:
-    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", iluvatar, metax, hygon, biren, mthreads, "ascend/910b3", npu]}
+    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", iluvatar, metax, hygon, biren, mthreads, "ascend/910b3", "ascend/910c", npu]}
       skip_in: [ci]
       run: |
         # helm upgrade never updates CRDs, so apply the chart's CRDs first (see LWS
@@ -304,6 +311,10 @@ deploy:
     ascend:
       - when: {ACCELERATOR_TYPE: ["ascend/910b3"]}
         skip_in: [ci]
+        run: |
+          kubectl apply -n ${NAMESPACE} \
+            -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/
+      - when: {ACCELERATOR_TYPE: ["ascend/910c"]}
         run: |
           kubectl apply -n ${NAMESPACE} \
             -k ${REPO_ROOT}/guides/${GUIDE_NAME}/modelserver/${ACCELERATOR_TYPE}/${MODEL_SERVER}/${INFRA_PROVIDER}/

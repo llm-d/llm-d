@@ -1,0 +1,113 @@
+apiVersion: disaggregatedset.x-k8s.io/v1
+kind: DisaggregatedSet
+metadata:
+  name: pd-disagg
+spec:
+  roles:
+    - name: prefill
+      spec:
+        rolloutStrategy:
+          type: RollingUpdate
+          rollingUpdateConfiguration:
+            maxSurge: 0
+            maxUnavailable: 1
+        leaderWorkerTemplate:
+          workerTemplate:
+            spec:
+              nodeSelector:
+                kubernetes.io/arch: arm64
+                kubernetes.io/os: linux
+              containers:
+                - name: modelserver
+                  command: null
+                  args:
+                    - python3
+                    - -m
+                    - vllm.entrypoints.openai.api_server
+                    - --model
+                    - Qwen/Qwen3-32B
+                    - --served-model-name
+                    - Qwen3-32B
+                    - --host=0.0.0.0
+                    - --port=8000
+                    - --tensor-parallel-size=2
+                    - --max-model-len=4096
+                    - --max-num-batched-tokens=4096
+                    - --max-num-seqs=8
+                    - --gpu-memory-utilization=0.85
+                    - --enforce-eager
+                    - --kv-transfer-config
+                    - '{"kv_connector":"MooncakeConnectorV1","kv_role":"kv_producer","kv_port":30000,"kv_connector_extra_config":{"prefill":{"dp_size":1,"tp_size":2},"decode":{"dp_size":1,"tp_size":2}}}'
+                  env:
+                    - name: HF_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: llm-d-hf-token
+                          key: HF_TOKEN
+                          optional: true
+                    - name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE
+                      value: "120"
+                    - name: VLLM_HOST_IP
+                      valueFrom: &pod-ip
+                        fieldRef:
+                          fieldPath: status.podIP
+                    - name: HCCL_IF_IP
+                      valueFrom: *pod-ip
+                    - name: HCCL_SOCKET_IFNAME
+                      value: eth0
+                    - name: GLOO_SOCKET_IFNAME
+                      value: eth0
+                  ports:
+                    - name: kv-handshake
+                      containerPort: 30000
+                      protocol: TCP
+                    - name: kv-handshake-r1
+                      containerPort: 30001
+                      protocol: TCP
+                    - containerPort: 5600
+                      $patch: delete
+                  resources:
+                    # One whole A3 card exposes both dies to the two TP ranks.
+                    requests:
+                      cpu: "4"
+                      memory: 48Gi
+                      huawei.com/Ascend910C: "1"
+                    limits:
+                      cpu: "16"
+                      memory: 96Gi
+                      huawei.com/Ascend910C: "1"
+                  startupProbe:
+                    periodSeconds: 15
+                    timeoutSeconds: 5
+                    failureThreshold: 120
+                  livenessProbe:
+                    periodSeconds: 30
+                    timeoutSeconds: 30
+                    failureThreshold: 10
+                  readinessProbe:
+                    periodSeconds: 15
+                    timeoutSeconds: 15
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                  volumeMounts:
+                    - name: shm
+                      mountPath: /dev/shm
+                    - name: ascend-driver
+                      mountPath: /usr/local/Ascend/driver
+                      readOnly: true
+                    - name: hccn-conf
+                      mountPath: /etc/hccn.conf
+                      readOnly: true
+              volumes:
+                - name: shm
+                  emptyDir:
+                    medium: Memory
+                    sizeLimit: 16Gi
+                - name: ascend-driver
+                  hostPath:
+                    path: /usr/local/Ascend/driver
+                    type: Directory
+                - name: hccn-conf
+                  hostPath:
+                    path: /etc/hccn.conf
+                    type: File

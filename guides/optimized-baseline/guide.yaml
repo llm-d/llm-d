@@ -127,8 +127,15 @@ support:
         - {name: base, label: "Kubernetes (base)"}
       engines: {sglang: community}
     "ascend/910b3":
-      label: Huawei Ascend
-      notes: "910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 1 replica × TP=2"
+      label: Huawei Ascend 910B3
+      notes: "ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 1 replica × TP=2"
+      model: Qwen3-32B
+      providers:
+        - {name: base, label: "Kubernetes (base)"}
+      engines: {vllm: community}
+    "ascend/910c":
+      label: Huawei Ascend 910C
+      notes: "Atlas A3 · ARM64 · 1 replica · TP=2 · one dual-die card"
       model: Qwen3-32B
       providers:
         - {name: base, label: "Kubernetes (base)"}
@@ -146,7 +153,7 @@ env:
     MONITORING: {default: "false", values: ["false", "true"]}
     MONITORING_VALUES: {default: ""}
 
-    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, sim, iluvatar, metax, biren, enflame, mthreads, hygon, "ascend/910b3"]}
+    ACCELERATOR_TYPE: {default: gpu, values: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, sim, iluvatar, metax, biren, enflame, mthreads, hygon, "ascend/910b3", "ascend/910c"]}
     MODEL_SERVER: {default: vllm, values: [vllm, sglang, trtllm, atom]}
     # gke: GKE overlays (ACCELERATOR_TYPE=gpu, tpu/*, cpu); amd-ci: AMD CI overlay (ACCELERATOR_TYPE=amd)
     INFRA_PROVIDER: {default: base, values: [base, gke, amd-ci]}
@@ -170,7 +177,7 @@ prerequisites:
   namespace:
     - run: kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -f -
   secrets:
-    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, iluvatar, metax, biren, enflame, mthreads, hygon, "ascend/910b3"]}
+    - when: {ACCELERATOR_TYPE: [gpu, amd, xpu, "tpu/v5p", "tpu/v6", "tpu/v7", "tpu/v7-dynamic-slice", npu, cpu, iluvatar, metax, biren, enflame, mthreads, hygon, "ascend/910b3", "ascend/910c"]}
       skip_in: [ci]
       run: |
         kubectl create secret generic llm-d-hf-token \

@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 4200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        kubernetes.io/os: linux
+      containers:
+        - name: modelserver
+          command: null
+          args:
+            - python3
+            - -m
+            - vllm.entrypoints.openai.api_server
+            - --model
+            - Qwen/Qwen3-32B
+            - --served-model-name
+            - Qwen3-32B
+            - --host=0.0.0.0
+            - --port=8000
+            - --tensor-parallel-size=2
+            - --max-model-len=4096
+            - --gpu-memory-utilization=0.85
+            - --enforce-eager
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+                  optional: true
+            - name: HCCL_SOCKET_IFNAME
+              value: eth0
+            - name: GLOO_SOCKET_IFNAME
+              value: eth0
+          resources:
+            # One whole A3 card exposes both dies to the two TP ranks.
+            requests:
+              cpu: "4"
+              memory: 48Gi
+              huawei.com/Ascend910C: "1"
+            limits:
+              cpu: "16"
+              memory: 96Gi
+              huawei.com/Ascend910C: "1"
+          startupProbe:
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 120
+          livenessProbe:
+            periodSeconds: 30
+            timeoutSeconds: 30
+            failureThreshold: 10
+          readinessProbe:
+            periodSeconds: 15
+            timeoutSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+            - name: ascend-driver
+              mountPath: /usr/local/Ascend/driver
+              readOnly: true
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
+        - name: ascend-driver
+          hostPath:
+            path: /usr/local/Ascend/driver
+            type: Directory
