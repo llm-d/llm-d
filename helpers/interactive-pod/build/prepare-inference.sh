@@ -26,23 +26,25 @@ logv() { (( VERBOSE )) && printf '[verbose] %s\n' "$*" >&2; }
 
 # Parse flags: short (-v, -h) and a few long ones via the '-' catch
 # Add new short options to the optstring, and new long options in the inner case.
+# Reset OPTIND so repeated sourcing in the same shell re-parses options.
+OPTIND=1
 while getopts ':vh-:' opt; do
   case "$opt" in
     v) VERBOSE=1 ;;
-    h) usage; exit 0 ;;
+    h) usage; return 0 2>/dev/null || exit 0 ;;
     -)
       case "${OPTARG}" in
         verbose) VERBOSE=1 ;;
-        help) usage; exit 0 ;;
+        help) usage; return 0 2>/dev/null || exit 0 ;;
         *)
           printf 'Unknown option --%s\n' "${OPTARG}" >&2
-          usage; exit 2
+          usage; return 2 2>/dev/null || exit 2
           ;;
       esac
       ;;
     \?)
       printf 'Unknown option -%s\n' "$OPTARG" >&2
-      usage; exit 2
+      usage; return 2 2>/dev/null || exit 2
       ;;
   esac
 done
@@ -62,12 +64,12 @@ GATEWAY_SERVICE=$(kubectl get services -n "${NAMESPACE}" --no-headers | grep "in
 
 if [[ -z "${GATEWAY_OBJECT}" ]]; then
     echo "Error, could not find the Gateway"
-    exit 1
+    return 1 2>/dev/null || exit 1
 fi
 
 if [[ -z "${GATEWAY_SERVICE}" ]]; then
     echo "Error, could not find the Gateway service"
-    exit 1
+    return 1 2>/dev/null || exit 1
 fi
 
 GATEWAY_NAME=$(echo "${GATEWAY_OBJECT}" | awk '{print $1}')
@@ -80,13 +82,13 @@ MODELS_ENDPOINT_CURL_STATUS=$?
 
 if [[ "${MODELS_ENDPOINT_CURL_STATUS}" != 0 ]]; then
     echo "vLLM server is not up!"
-    exit 1
+    return 1 2>/dev/null || exit 1
 
 else
     MODEL_NAME=$(echo "${MODELS_ENDPOINT_CURL}" | jq -r '.data[0].id // empty' )
     if [[ -z "${MODEL_NAME}" || "${MODEL_NAME}" == "null"  ]]; then
         echo "Could not discover model name from vLLM server"
-        exit 1
+        return 1 2>/dev/null || exit 1
     fi
 fi
 
