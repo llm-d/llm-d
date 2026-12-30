@@ -198,14 +198,36 @@ kubectl apply -n ${NAMESPACE} \
 
 ### 3. (Optional) Enable Monitoring
 
+<!-- tabs:start group=monitoring -->
+<details open>
+<summary><b>OSS Prometheus / OpenShift</b></summary>
+
 On the NVIDIA GPU deployment each DP rank is available at `podIP:port`, where the ports are named `rank0`-`rank7`, and this guide ships a monitoring overlay that scrapes each rank's port. The overlay selects the DeepSeek-R1-0528 pods only; the AMD and Intel XPU overlays expose a single `modelserver` port and are not covered by it:
 
-<!-- guide:deploy.monitoring start -->
+<!-- guide:deploy.monitoring.standard start -->
 ```bash
 # only when MONITORING=true:
 kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/monitoring
 ```
-<!-- guide:deploy.monitoring end -->
+<!-- guide:deploy.monitoring.standard end -->
+
+</details>
+<details>
+<summary><b>GKE (Managed Prometheus)</b></summary>
+
+To collect the routing sidecar's metrics (`llm_d_disagg_sidecar_*`) from the decode pods, apply its `PodMonitoring` (see [Scrape Disaggregation Sidecar Metrics](../../docs/operations/observability/metrics.md#step-4-scrape-disaggregation-sidecar-metrics)):
+
+<!-- guide:deploy.monitoring.gke start -->
+<!-- llm-d-cicd:skip start -->
+```bash
+# only when MONITORING=true and INFRA_PROVIDER=gke:
+kubectl apply -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml
+```
+<!-- llm-d-cicd:skip end -->
+<!-- guide:deploy.monitoring.gke end -->
+
+</details>
+<!-- tabs:end -->
 
 ## Verification
 
@@ -353,6 +375,9 @@ kubectl delete -n ${NAMESPACE} -k ${REPO_ROOT}/guides/${GUIDE_NAME}/monitoring -
 ```
 <!-- llm-d-cicd:skip start -->
 ```bash
+# only when MONITORING=true and INFRA_PROVIDER=gke:
+kubectl delete -n ${NAMESPACE} -f ${REPO_ROOT}/guides/recipes/modelserver/components/monitoring-pd/gmp-podmonitoring.yaml --ignore-not-found=true
+
 kubectl delete namespace ${NAMESPACE}
 ```
 <!-- llm-d-cicd:skip end -->
