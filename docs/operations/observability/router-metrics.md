@@ -127,7 +127,7 @@ The `llm_d_epp_kv_cache_events_*` metrics are always recorded. The index admissi
 | `llm_d_epp_kv_cache_index_lookup_hits_total` | Contiguous prefix blocks matched by the best pod per lookup | Quantifies cache block reuse across routing decisions |
 | `llm_d_epp_kv_cache_index_max_pod_hit_count_total` | Longest contiguous per-pod prefix chain observed per lookup | Identifies maximum prefix match depth available in the cluster |
 | `llm_d_epp_kv_cache_index_lookup_latency_seconds` | KV-cache index lookup and walk latency distribution | Measures latency overhead of prefix tree lookups during request scheduling |
-| `llm_d_epp_kv_cache_index_truncated_entries_total` | Pods dropped by the per-key pod cap (`podCacheSize`) | A rising count means some blocks are held by more pods than the index keeps per key |
+| `llm_d_epp_kv_cache_index_truncated_entries_total` | Pod and tier entries dropped by the per-key cap (`podCacheSize`) | A pod that holds a block on two tiers takes two entries, so a rising count can mean a dropped tier even when the number of pods fits |
 | `llm_d_epp_kv_cache_index_clear_duration_seconds` | Duration of index `Clear` calls, each dropping one pod's entries | Measures the cost of removing a pod or resetting its entries |
 | `llm_d_epp_kv_cache_index_resident_keys` | Request keys resident in the index, refreshed at the end of each mutating call | Tracks index growth for capacity sizing |
 | `llm_d_epp_kv_cache_index_resident_bytes` | Estimated bytes held by the index's structures, from its key, entry-slot and engine-mapping counts | Sizes router memory for the index; an estimate, not measured heap |
