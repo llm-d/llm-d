@@ -120,10 +120,10 @@ In llm-d's disaggregated serving design, all D instances are connected to all P 
 
 Prefill instance crashes are a critical failure mode, since D instances will attempt to pull KVs from no longer running P instances without performing any liveness checks. Since every D worker is connected to every P worker, it is critical to handle such an error on the D worker.
 
-vLLM handles Prefill instance failure by building on top of NIXL's error handling functionality. When a READ is attempted and fails, NIXL returns an error code such as `NIXL_ERR_BACKEND`. vLLM catches this error and handles it according to the [`kv_load_failure_policy`](https://docs.vllm.ai/en/stable/features/nixl_connector_usage/?h=nixl#kv-load-failure-policy):
+When a NIXL read fails (for example, with `NIXL_ERR_BACKEND`), vLLM applies [`kv_load_failure_policy`](https://docs.vllm.ai/en/v0.35.0/api/vllm/config/kv_transfer/#vllm.config.kv_transfer.KVTransferConfig.kv_load_failure_policy). The same policy applies when vLLM [declines a read after the KV lease expires](https://docs.vllm.ai/en/v0.35.0/design/nixl_kv_cache_lease/#stale-read-protection). Set this field at the top level of `--kv-transfer-config` on the decode worker.
 
-- **fail (default, recommended)**: Immediately fail the request with an error when KV load fails. This prevents performance degradation by avoiding recomputation of prefill work on the decode instance.
-- **recompute**: Recompute failed blocks locally on the decode instance. This may cause performance jitter on decode instances as the scheduled prefill will delay and interfere with other decodes. Furthermore, decode instances configured with low-latency optimizations (such as DeepEP LL for Wide EP deployments) may suffer significant slowdowns.
+- **`fail`** is the vLLM default. It returns an error to the client and avoids extra prefill work on the decode worker.
+- **`recompute`** lets the request continue by recomputing missing KV blocks on the decode worker. This extra prefill work can delay other requests, especially in Wide EP deployments optimized for low-latency decode with DeepEP LL.
 
 ```mermaid
 sequenceDiagram

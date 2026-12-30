@@ -14,8 +14,7 @@ patches:
 # LMCacheConnectorV1 crashes at engine startup on vLLM v0.34.0: the CUDA image
 # installs lmcache 0.5.8 (requirements/kv_connectors.txt pins only >= 0.5.6),
 # which removed lmcache.integration.vllm.vllm_v1_adapter, the module the
-# built-in connector imports. Overridden from the release component's v0.34.0
-# to the last image built with a compatible lmcache, until the fix for
+# built-in connector imports. Keep the compatible image pin until the fix for
 # https://github.com/vllm-project/vllm/issues/69358 ships in a release image.
 images:
   - name: docker.io/vllm/vllm-openai

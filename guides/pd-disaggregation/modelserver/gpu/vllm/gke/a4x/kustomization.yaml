@@ -90,7 +90,7 @@ patches:
                           - --tool-call-parser=openai
                           - --reasoning-parser=openai_gptoss
                           - --kv-transfer-config
-                          - '{"kv_connector":"NixlConnector", "kv_role":"kv_both", "kv_buffer_device":"cuda"}'
+                          - '{"kv_connector":"NixlConnector", "kv_role":"kv_both", "kv_load_failure_policy":"recompute", "kv_buffer_device":"cuda"}'
                           - --no-disable-hybrid-kv-cache-manager
                           - --port=8200
                           - --shutdown-timeout=45
