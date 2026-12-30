@@ -491,9 +491,9 @@ dataLayer:
 
 ## High Availability
 
-To deploy the EndpointPicker in a high-availability (HA) active-passive configuration, set `replicas` to be greater than one. In such a setup, only one "leader" replica will be active and ready to process traffic at any given time. If the leader pod fails, another pod will be elected as the new leader, ensuring service continuity.
+More than one EndpointPicker replica requires `router.epp.haMode`. With `router.epp.haMode: leader-elected`, only one "leader" replica is active and ready to process traffic at any given time. If the leader pod fails, another pod is elected as the new leader, ensuring service continuity.
 
-To enable HA, ensure that the number of replicas in the EPP Deployment is greater than 1.
+[Router High Availability](../../operations/components/router-high-availability.md) covers the other modes.
 
 ## Monitoring
 

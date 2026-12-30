@@ -55,6 +55,7 @@ This guide includes configurations for the following accelerator and model serve
 | Enflame GCU | `enflame` | `Qwen/Qwen3-32B` | 🟡 community | — | — | — | S60 · 2 replicas × TP=4 (8 GCUs, one replica per 4 GCUs) |
 | Moore Threads GPU | `mthreads` | `Qwen/Qwen3-32B` | 🟡 community | 🟡 community | — | — | MTT S5000 · vLLM Qwen3-32B TP=8 (1 replica); SGLang colocated DeepSeek-V4-Flash (no PD) |
 | Hygon HCU | `hygon` | `Qwen3-32B` | — | 🟡 community | — | — | Hygon HCU · SGLang colocated, loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 2 replicas × TP=4 (8 HCUs), `hygon.com/hcunum: 4` per pod · requires HAMi (`hami-scheduler`) · not covered by the default H100 calibration |
+| Huawei Ascend | `ascend/910b3` | `Qwen3-32B` | 🟡 community | — | — | — | 910B3 ARM64 · reference setup with HAMi · loads `Qwen/Qwen3-32B` and serves it as `Qwen3-32B` · 1 replica × TP=2 |
 
 ✅ validated: covered by a nightly E2E workflow · 🟡 community: maintained by the hardware vendor or community, not covered by nightly E2E · ❌ not supported: tracked in the linked issue · — no configuration.
 <!-- guide:support end -->
@@ -84,6 +85,11 @@ must be the matching 1.9.2401 build.
 The Biren overlay serves `Qwen/Qwen3-32B` with vLLM on BR166M. Download the image as described in [Biren GPU](../../docs/getting-started/accelerators.md#biren-gpu) before deploying. Set `ACCELERATOR_TYPE=biren` and `MODEL_SERVER=vllm`.
 
 The Hygon overlay serves `Qwen3-32B` with SGLang on Hygon HCU. Download the image as described in [Hygon HCU](../../docs/getting-started/accelerators.md#hygon-hcu). Set `ACCELERATOR_TYPE=hygon` and `MODEL_SERVER=sglang`.
+
+The Huawei Ascend overlay serves `Qwen3-32B` (loading `Qwen/Qwen3-32B`) with vLLM
+using one `TP=2` replica requesting two whole NPUs (`huawei.com/Ascend910B3`) on one
+node (see the [model patch](./modelserver/ascend/910b3/vllm/base/patch-vllm.yaml)). Set
+`ACCELERATOR_TYPE=ascend/910b3`, `MODEL_SERVER=vllm`, and `MODEL=Qwen3-32B`.
 
 ## Prerequisites
 
@@ -131,7 +137,7 @@ export GUIDE_NAME=optimized-baseline
 export NAMESPACE=llm-d-optimized-baseline
 export MONITORING=false # options: false, true
 export MONITORING_VALUES=
-export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, npu, cpu, sim, iluvatar, metax, biren, enflame, mthreads, hygon
+export ACCELERATOR_TYPE=gpu # options: gpu, amd, xpu, tpu/v5p, tpu/v6, tpu/v7, tpu/v7-dynamic-slice, npu, cpu, sim, iluvatar, metax, biren, enflame, mthreads, hygon, ascend/910b3
 export MODEL_SERVER=vllm # options: vllm, sglang, trtllm, atom
 export INFRA_PROVIDER=base # options: base, gke, amd-ci
 export TPU_SLICE_TOPOLOGY=2x2x1 # options: 2x2x1, 2x2x2
@@ -161,8 +167,8 @@ kubectl create namespace ${NAMESPACE} --dry-run=client -o yaml | kubectl apply -
 
 <!-- guide:prerequisites.secrets start -->
 <!-- variants:start -->
-<details open data-when="ACCELERATOR_TYPE=gpu,amd,xpu,tpu/v5p,tpu/v6,tpu/v7,tpu/v7-dynamic-slice,npu,cpu,iluvatar,metax,biren,enflame,mthreads,hygon">
-<summary><b>NVIDIA GPU / AMD GPU / Intel XPU / Google TPU v5p / Google TPU v6e / Google TPU v7 / Google TPU v7 (dynamic slicing) / Rebellions NPU / CPU / Iluvatar GPU / MetaX GPU / Biren GPU / Enflame GCU / Moore Threads GPU / Hygon HCU</b></summary>
+<details open data-when="ACCELERATOR_TYPE=gpu,amd,xpu,tpu/v5p,tpu/v6,tpu/v7,tpu/v7-dynamic-slice,npu,cpu,iluvatar,metax,biren,enflame,mthreads,hygon,ascend/910b3">
+<summary><b>NVIDIA GPU / AMD GPU / Intel XPU / Google TPU v5p / Google TPU v6e / Google TPU v7 / Google TPU v7 (dynamic slicing) / Rebellions NPU / CPU / Iluvatar GPU / MetaX GPU / Biren GPU / Enflame GCU / Moore Threads GPU / Hygon HCU / Huawei Ascend</b></summary>
 
 <!-- llm-d-cicd:skip start -->
 ```bash
@@ -317,6 +323,7 @@ helm install ${GUIDE_NAME} \
   ${MONITORING_VALUES} \
   -f ${ROUTER_VALUES} \
   ${ACCELERATOR_VALUES:-} \
+  --set router.proxy=null \
   --set provider.name=${GW_PROVIDER_NAME} \
   --set httpRoute.create=true \
   --set httpRoute.inferenceGatewayName=llm-d-inference-gateway \
@@ -330,6 +337,8 @@ helm install ${GUIDE_NAME} \
 ### 2. Deploy the Model Server
 
 For model sources, caching, and startup optimization, see the [Model Loading and Startup Acceleration operations guide](../../docs/operations/startup/model-loading-and-startup.md).
+
+To enable vLLM distributed tracing, use the opt-in overlays described in [Trace Requests](../../docs/operations/observability/tracing.md#vllm-deployment-overlays).
 
 The NVIDIA GPU, AMD, CPU, Intel XPU, TPU v5p/v6/v7 (including dynamic-slice), MetaX, and Moore Threads vLLM overlays drain in-flight requests during rollouts and scale-down: `--shutdown-timeout=45`, plus a 15s `preStop` sleep and a 75s termination grace period from the [`graceful-shutdown` component](../recipes/modelserver/components/graceful-shutdown/kustomization.yaml) (120s on MetaX and Moore Threads). The Iluvatar, Biren, Enflame, and Rebellions NPU overlays do not drain yet. To tune these, see [Graceful Shutdown & Request Draining](../../docs/operations/lifecycle/graceful-shutdown.md).
 
