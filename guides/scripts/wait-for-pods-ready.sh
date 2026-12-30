@@ -8,6 +8,8 @@ LABEL=""
 NAMESPACE=""
 TIMEOUT=600
 INTERVAL=5
+# A finished pod never becomes Ready. An evicted pod stays in the list as Failed next to its replacement.
+UNFINISHED='status.phase!=Failed,status.phase!=Succeeded'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,8 +30,8 @@ while true; do
   echo "--- Checking pods (elapsed: ${elapsed}s, timeout: ${TIMEOUT}s) ---"
   kubectl get pods -l "${LABEL}" -n "${NAMESPACE}"
 
-  total=$(kubectl get pods -l "${LABEL}" -n "${NAMESPACE}" --no-headers 2>/dev/null | wc -l | tr -d '[:space:]')
-  ready=$(kubectl get pods -l "${LABEL}" -n "${NAMESPACE}" -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null | grep -c "True" || true)
+  total=$(kubectl get pods -l "${LABEL}" -n "${NAMESPACE}" --field-selector="${UNFINISHED}" --no-headers 2>/dev/null | wc -l | tr -d '[:space:]')
+  ready=$(kubectl get pods -l "${LABEL}" -n "${NAMESPACE}" --field-selector="${UNFINISHED}" -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null | grep -c "True" || true)
   ready=$(echo "${ready}" | tr -d '[:space:]')
 
   echo "----> Ready: ${ready}/${total}"

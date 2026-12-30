@@ -235,7 +235,7 @@ For Wide Expert Parallelism, map GPUs to specific HCAs for optimal topology:
 
 #### Hygon HCU
 
-Hygon BW1000 nodes reach the RoCE fabric through Mellanox HCAs. The [P/D disaggregation `hygon` overlay](../../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) moves KV cache with the Mooncake Transfer Engine (SGLang `--disaggregation-transfer-backend mooncake`), which needs:
+Hygon HCU nodes reach the RoCE fabric through Mellanox HCAs. The [P/D disaggregation `hygon` overlay](../../../guides/pd-disaggregation/README.md#2-deploy-the-model-server) moves KV cache with the Mooncake Transfer Engine (SGLang `--disaggregation-transfer-backend mooncake`), which needs:
 
 - An RDMA device plugin exposing `rdma/hca_shared_devices_a` (edit the resource name in the overlay patches if yours differs). It mounts the HCA devices into the pod. Each pod requests one.
 - `IPC_LOCK`, `SYS_RESOURCE`, and `SYS_ADMIN` capabilities so Mooncake can pin memory.

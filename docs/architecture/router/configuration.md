@@ -26,8 +26,6 @@ dataLayer:
 > [!IMPORTANT]
 > While the configuration syntax looks like a Kubernetes Custom Resource, it is **not** a Kubernetes CRD. The configuration is not reconciled by a controller and is only read on startup. Updating the configuration requires a restart of the EPP.
 
-Use `apiVersion: llm-d.ai/v1` for new configurations. The router still accepts `llm-d.ai/v1alpha1`, but reports it as deprecated at startup and plans to remove support in a later release. When migrating, move `dataLayer.discovery.pluginRef` to `dataLayer.discovery.endpoints.pluginRef`. Rename `dataLayer.crossReplicaSyncerPluginRef` to `dataLayer.crossReplica.syncerPluginRef`, `dataLayer.crossReplicaSyncInterval` to `dataLayer.crossReplica.syncInterval`, and `dataLayer.crossReplicaPublishTimeout` to `dataLayer.crossReplica.publishTimeout`.
-
 - **Metadata**: The first two lines of the configuration are constant (`apiVersion` and `kind`) and must appear as is.
 - **Plugins**: Defines the set of plugins that will be instantiated and their parameters.
 - **Feature Gates**: Enables or disables specific experimental or optional features (such as Flow Control).
@@ -493,9 +491,9 @@ dataLayer:
 
 ## High Availability
 
-To deploy the EndpointPicker in a high-availability (HA) active-passive configuration, set `replicas` to be greater than one. In such a setup, only one "leader" replica will be active and ready to process traffic at any given time. If the leader pod fails, another pod will be elected as the new leader, ensuring service continuity.
+More than one EndpointPicker replica requires `router.epp.haMode`. With `router.epp.haMode: leader-elected`, only one "leader" replica is active and ready to process traffic at any given time. If the leader pod fails, another pod is elected as the new leader, ensuring service continuity.
 
-To enable HA, ensure that the number of replicas in the EPP Deployment is greater than 1.
+[Router High Availability](../../operations/components/router-high-availability.md) covers the other modes.
 
 ## Monitoring
 

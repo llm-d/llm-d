@@ -51,7 +51,6 @@ Options:
   -v, --verbose                 Verbose mode
   -h, --help                    Show help
 EOF
-  exit 0
 }
 
 NAMESPACE="llm-d"
@@ -84,8 +83,8 @@ while [[ $# -gt 0 ]]; do
     --down-timeout)    DOWN_TIMEOUT="$2"; shift 2 ;;
     --require-queue-size) REQUIRE_QUEUE_SIZE=true; shift ;;
     -v|--verbose)      VERBOSE=true; shift ;;
-    -h|--help)         show_help ;;
-    *) echo "Unknown option: $1"; show_help ;;
+    -h|--help)         show_help; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; show_help >&2; exit 1 ;;
   esac
 done
 

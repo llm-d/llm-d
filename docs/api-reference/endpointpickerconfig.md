@@ -5,9 +5,6 @@
 **Group:** `llm-d.ai`
 **Version:** `v1`
 
-> [!NOTE]
-> `llm-d.ai/v1alpha1` is still accepted but deprecated; the EPP converts it to `v1` at startup and logs a deprecation warning. See [Configuration](../architecture/router/configuration.md) for the field migration.
-
 ---
 
 **Required** marks fields the EPP rejects a configuration without. The Go API types also annotate `plugins` and `schedulingProfiles` as required, but the loader accepts a configuration without them and supplies defaults.
