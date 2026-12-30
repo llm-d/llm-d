@@ -11,7 +11,7 @@ Choose this path over [token-aware autoscaling](../keda-epp-token-aware/README.m
 
 The design and its evaluation come from [llm-d-autoscaling's `uncached-concurrency` scenario](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/config/scenarios/staging/pd-disaggregation/uncached-concurrency.yaml); see [References](#references). For the KEDA + EPP architecture, see [KEDA with EPP Metrics](../../../docs/architecture/autoscaling/keda-epp.md).
 
-**Status: experimental.** The metrics, formulas and behavior blocks of the `ScaledObject`s in this guide are the scenario's, which was evaluated in simulation and on one GPU stack: DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0, llm-d-router v1.0.0, OpenShift Custom Metrics Autoscaler 2.19.0. Only the label selectors, the replica bounds and `fallback.replicas` differ. On the pd-disaggregation guide's `ocp` overlay (gpt-oss-120b on H100, the same Custom Metrics Autoscaler) every trigger resolves and each role's HPA adds a replica under load, but the constants are not recalibrated for that stack.
+**Status: experimental.** The metrics, formulas and behavior blocks of the `ScaledObject`s in this guide are the scenario's, which was evaluated in simulation and on one GPU stack: DeepSeek-V2-Lite, one H100 per pod, vLLM v0.31.0, llm-d-router v1.0.0, OpenShift Custom Metrics Autoscaler 2.19.0. The decode request-rate guard uses response classifications to exclude HTTP 400/404 refusals; the GPU evaluation does not validate this signal or its response delay. The label selectors, replica bounds and `fallback.replicas` are deployment-specific. On the pd-disaggregation guide's `ocp` overlay (gpt-oss-120b on H100, the same Custom Metrics Autoscaler) every trigger resolves and each role's HPA adds a replica under load, but the constants are not recalibrated for that stack.
 
 **Reference environment:** the [pd-disaggregation guide](../../pd-disaggregation/README.md) on NVIDIA GPUs with vLLM (gpt-oss-120b, 1 prefill pod at TP=1 and 1 decode pod at TP=4), or the [coord-disaggregation guide](../../coord-disaggregation/README.md)'s PD-only deployment (single EPP), on generic Kubernetes with the bundled kube-prometheus-stack (`k8s` overlay) or OpenShift with Thanos Querier (`ocp` overlay).
 
@@ -76,7 +76,7 @@ The pool is sized in **requests in progress on decode**, at 510 per pod, and nev
 | Trigger | PromQL | What it counts | Unit | Role |
 | --- | --- | --- | --- | --- |
 | `conc` | `sum(vllm:num_requests_running{…}) + sum(vllm:num_requests_waiting{…})` | Requests in a decode pod's batch, plus those waiting, including requests deferred for a KV transfer. A request enters when the routing sidecar sends its decode leg and leaves at its last token | requests | driver |
-| `lam` | `sum(rate(llm_d_epp_request_total{…}[1m])) + (sum(rate(llm_d_epp_request_error_total{…, error_code="ServiceUnavailable"}[1m])) or vector(0))` | Requests the router scheduled, plus those it rejected for lack of endpoints. One scheduling covers both P/D legs | requests/s | offered-demand guard |
+| `lam` | `sum(rate(llm_d_epp_scaling_request_total{…, classification=~"retained\|capacity\|unknown"}[1m])) + (sum(rate(llm_d_epp_request_error_total{…, error_code="ServiceUnavailable"}[1m])) or vector(0))` | Dispatched requests excluding confirmed HTTP 400/404 refusals, plus router `ServiceUnavailable` errors. HTTP 429/503 and unresolved dispatched requests retain demand | requests/s | offered-demand guard |
 | `gen` | `sum(rate(vllm:generation_tokens_total{…}[5m])) or vector(0)` | Output tokens decode produced | tokens/s | mean output length, numerator |
 | `ok` | `sum(rate(vllm:request_success_total{…}[5m])) or vector(0)` | Requests decode finished, any finish reason | requests/s | mean output length, denominator |
 | `pods` | `count(count by (pod) (vllm:num_requests_running{…})) or vector(0)` | Decode pods exporting metrics | pods | multiplier for the two per-pod guards |
@@ -86,7 +86,7 @@ The pool is sized in **requests in progress on decode**, at 510 per pod, and nev
 What each term sizes:
 
 - **`conc / 510`** sizes decode to the requests it holds, 510 per pod. By Little's law `conc = λ × W`, where `W` is a request's decode residency, so it follows output length with no per-mix capacity constant. It sees only what prefill has passed on: while prefill is short it lags demand.
-- **The offered-demand term** is the router's request rate × the mean output length (`gen / ok`), in output tokens/s, over one pod's output tokens/s at its knee (`8.4 × 2133 = 17,917`). It reads arrivals at the router, so it scales decode before prefill catches up. Before the first completion in a 5-minute window, `ok > 0 ?` substitutes the prior mean length 2133.
+- **The offered-demand term** is the router's request rate × the mean output length (`gen / ok`), in output tokens/s, over one pod's output tokens/s at its knee (`8.4 × 2133 = 17,917`). It reads HTTP response classifications at the router. Headers for non-streaming requests can arrive after generation; unresolved dispatched requests count at stream termination. Keep the concurrency, KV and ITL guards to cover work before classification. Before the first completion in a 5-minute window, `ok > 0 ?` substitutes the prior mean length 2133.
 - **`pods × kv / 0.8`** is the total KV in use over 0.8 of a pod: long contexts can fill a pod's KV cache before it holds 510 requests, and `conc` then stops rising.
 - **`pods × itl / 0.05`** adds pods in proportion to the ITL p90 over the 50 ms SLO; ITL above its SLO means decode is short.
 
@@ -114,7 +114,9 @@ Each prefill scale event costs prefix recomputes: a new prefill pod starts with 
 
 The guards and the mean-length inputs (`gen`, `ok`, `pods`, `kv`, `itl`) default to 0, which removes them from the `max()` without stopping the drivers.
 
-`llm_d_epp_prefix_prompt_tokens` and `llm_d_epp_request_total` appear only with the first request after each EPP start. Until then both ScaledObjects error and fallback holds the current size. This is expected; send one request to clear it.
+The router initializes all `llm_d_epp_scaling_request_total` classifications to zero. Idle and refused-only traffic therefore yield zero decode demand after two scrapes. A missing metric remains a scaler error. Verify that every selected EPP replica exports the metric: aggregation can conceal unsupported replicas during a mixed-version rollout. The prefill `llm_d_epp_prefix_prompt_tokens` series appears only with the first request after each EPP start; send one request to initialize it.
+
+The classification excludes the demonstrated HTTP 400/404 refusals only. Other statuses retain demand conservatively, including HTTP 429 that may represent a quota. Opaque, unsupported and gRPC responses count as `unknown` at termination. Failures inside an HTTP 200 stream remain counted. Prefill failures forwarded by the sidecar retain the same status policy; this signal cannot identify which role lacks capacity. Prefill prompt-token accounting is independent.
 
 ### Open- vs closed-loop load
 
@@ -144,7 +146,7 @@ The triggers mean what [How it works](#how-it-works) describes, with these diffe
 | | pd-disaggregation | coord-disaggregation | Why |
 | --- | --- | --- | --- |
 | Decode constants | 1.3 × the knee (`510`, `8.4`) | 0.7 × the knee (`62`, `0.919`) | On the Coordinator stack, in simulation, the 1.3 × rule left decode short and 0.7 × matched or beat `coordinator-kv`, the KV-based configuration evaluated on the same stack: the calibration rule mattered more than the choice of signals |
-| `lam` | router scheduling calls, plus 503s | minus the prefill-role scheduling calls | The Coordinator calls the router once per phase, so it schedules each prefill-routed request twice and `llm_d_epp_request_total` reads (1 + prefill share) × the client rate, between 1 × and 2 × as the mix changes. `decode-prefix-producer` records one `llm_d_epp_prefix_prompt_tokens` observation per prefill-role call, so the difference is the client rate |
+| `lam` | Classified demand plus router `ServiceUnavailable` errors | Subtract prefill-role calls from the same demand signal | The Coordinator schedules prefill-routed requests twice. Subtract one `llm_d_epp_prefix_prompt_tokens_count` observation from `decode-prefix-producer` per prefill call. Direct decode requests have no prefill call, so the classification filter alone excludes HTTP 400/404 refusals. |
 | Prefill formula | `max(…, comp)` floor | no floor | Prefill holds a request's KV until decode pulls it. While decode is saturated prefill stalls, and when decode recovers prefill drains its queue at several times the arrival rate: the floor reads that drain as demand |
 | Floors | 1 prefill, 1 decode | 1 prefill, 2 decode | On the reference stack the losses below the pool's capacity were openings on one decode pod |
 | Behavior | prefill: 15 min window up, 60 min down; decode: +4 pods or +100 % per 15 s | prefill: 1 pod per 180 s up; decode: up to 4 pods per 60 s; both down after 5 min, 1 pod per 5 min | The windows of `coordinator-kv`, the KV-based configuration evaluated on the same stack, so that prefill follows load within a cold start rather than after 15 minutes |
@@ -173,19 +175,20 @@ Two defaults of the coord-disaggregation guide changed after the evaluation:
 
 ## Prerequisites
 
+**Both topologies require the [router change for #3249](https://github.com/llm-d/llm-d/issues/3249).** Before enabling scaling, verify that every selected EPP replica exports `llm_d_epp_scaling_request_total` with `retained`, `capacity`, `refused` and `unknown` classifications and `llm_d_epp_prefix_prompt_tokens` with the `endpoint_role` label.
+
 1. **KEDA and a monitoring stack with Prometheus over HTTPS.** See [autoscaling prerequisites](../README.md#prerequisites) and the [Prometheus Setup Guide](../../../docs/operations/observability/setup.md). On OpenShift, the Custom Metrics Autoscaler; it must support `fallback.behavior` and `scalingModifiers` (the reference stack ran 2.19.0).
 
 2. **For `TOPOLOGY=pd-disaggregation`: the [pd-disaggregation guide](../../pd-disaggregation/README.md) deployed with `MONITORING=true`.** The EPP triggers (`offered`, `lam`) need the router's ServiceMonitor, and the vLLM triggers need the model servers' PodMonitors (`recipes/modelserver/components/monitoring-pd`); without them the drivers error and fallback holds the pool. The guide also needs:
-   - **llm-d-router v1.0.0 or later**, which emits `llm_d_epp_prefix_prompt_tokens` with its `endpoint_role` label. The default `ROUTER_EPP_VERSION`, `main`, qualifies.
    - **`approx-prefix-cache-producer`** in the router config, which the pd-disaggregation router values register. Its `maxPrefixTokensToMatch` caps the blocks it hashes for matching, not the prompt length it records.
-   - **Flow control off**, as in the pd-disaggregation router values. `llm_d_epp_request_total` counts a request when it is scheduled, so with flow control on `lam` would miss the requests queued in the router.
+   - **Flow control off**, as in the pd-disaggregation router values. The classification counter covers dispatched requests, so `lam` does not include requests still queued in the router. The `ServiceUnavailable` term preserves the guide's existing pre-dispatch failure behavior; it does not identify GPU saturation exclusively.
    - **vLLM v0.31.0 or later**, the guide's image, which emits every vLLM series read here.
 
 3. **For `TOPOLOGY=coord-disaggregation`: the [coord-disaggregation guide](../../coord-disaggregation/README.md), single-EPP topology, deployed PD-only** (the PD-only note in its Installation Instructions), with these differences:
    - **Skip the PD-only note's step 2** (encode replicas 0). LWS rejects encode 0 while prefill and decode are `Static`; Deploy step 1 below sets encode to 0 together with `External` scaling, which LWS accepts.
    - **Monitoring on** (the guide's step 5): the router installed with `-f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml`, which the EPP triggers need, and the model-server PodMonitors (`kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/coord-disaggregation/modelserver/monitoring`), which the vLLM triggers need. Without them the drivers error and fallback holds the pools. On OpenShift, user-workload monitoring must be enabled so that Thanos Querier serves them; GKE Managed Prometheus is not covered by either overlay.
    - **A working PD-only deployment before you start:** after the PD-only note's steps 1 and 3, send one short request (the coord-disaggregation guide's Verification step) and check it succeeds, so that Deploy starts from a known-good state.
-   - **llm-d-router v1.0.0 or later** and flow control off, as for the pd-disaggregation guide. The guide's EPP, `main`, and its router values qualify.
+   - **Flow control off**, as in the Coordinator router values.
 
 4. **Both DisaggregatedSet roles handed to KEDA**, which requires a single slice: Deploy step 1.
 
@@ -284,7 +287,7 @@ The `ocp` overlay points every trigger at Thanos Querier with `authModes: bearer
 
 ## Verify
 
-Send at least one request through the router first (the pd-disaggregation guide's Verify step): until then the EPP series do not exist and both ScaledObjects report fallback.
+Send at least one request through the router first (the pd-disaggregation guide's Verify step): this initializes the prefill EPP series. The decode classification counter initializes independently.
 
 For `TOPOLOGY=coord-disaggregation`, send at least one request whose prompt exceeds `nonCachedTokens` (8,192 tokens), so that it goes to prefill: until then the prefill triggers' series do not exist and the prefill ScaledObject reports fallback. The coord-disaggregation guide's Verification step only sends a short prompt, which decode serves alone. From the same `curl-debug` shell that step opens, send one long prompt:
 
@@ -385,7 +388,7 @@ kubectl get disaggregatedset pd-disagg-coord -n ${NAMESPACE} -o json \
 
 ## Troubleshooting
 
-- **A ScaledObject stays in fallback with an idle router.** The EPP series appear with the first request after each EPP start; see [Failure semantics](#failure-semantics).
+- **A ScaledObject stays in fallback with an idle router.** The prefill EPP series appears with the first request; decode requires the classification metric on every router replica. See [Failure semantics](#failure-semantics).
 - **A vLLM trigger fails to resolve.** Check that the PodMonitors exist (`kubectl get podmonitor -n ${NAMESPACE}`) and that each role's series carries the `job` the query pins: `count by (job) (vllm:num_requests_running{namespace="llm-d-pd-disaggregation"})` should return `llm-d-pd-disaggregation/prefill` and `llm-d-pd-disaggregation/decode`, one each.
 - **`offered` fails to resolve with traffic flowing.** Check the EPP job and producer: `count by (job, plugin_name, endpoint_role) (llm_d_epp_prefix_prompt_tokens_count{namespace="llm-d-pd-disaggregation"})` should return one series with `endpoint_role="prefill"`.
 - **coord-disaggregation: the prefill ScaledObject stays in fallback with traffic flowing.** Only requests whose uncached prompt suffix reaches `nonCachedTokens` go to prefill; send a long prompt (see [Verify](#verify)). Then check the EPP job and producer: `count by (job, plugin_name, endpoint_role) (llm_d_epp_prefix_prompt_tokens_count{namespace="llm-d-coord-disaggregation"})` should return a series with `job="coord-disaggregation-epp"`, `plugin_name="decode-prefix-producer"` and `endpoint_role="prefill"`.
@@ -438,3 +441,14 @@ Keep the decode concurrency and completions constants at the same factor of the 
 - Metrics: [Router (EPP) Metrics](../../../docs/operations/observability/router-metrics.md), [Model Server Metrics](../../../docs/operations/observability/model-server-metrics.md), and vLLM's [`loggers.py` at v0.31.0](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/v1/metrics/loggers.py) for `vllm:prompt_tokens_by_source_total` and `vllm:request_success_total`.
 - The coord-disaggregation variant: its scenario, step 1 analysis and GPU evaluation in [llm-d-autoscaling#1658](https://github.com/llm-d/llm-d-autoscaling/pull/1658), and the simulation comparison with `coordinator-kv` in [llm-d-autoscaling#1656](https://github.com/llm-d/llm-d-autoscaling/pull/1656) (both in review); `coordinator-kv`'s [step 5 GPU evaluation](https://github.com/llm-d/llm-d-autoscaling/blob/main/benchmark/protocol/verdicts/coord-disaggregation/coordinator-kv-step5.md), whose prefill knee the prefill divisor uses.
 - [Autoscaling DisaggregatedSet roles](../../../docs/operations/disaggregation/disaggregatedset.md#autoscaling-roles).
+
+## Prometheus regression tests
+
+Run the CPU-only query tests with Prometheus `promtool` on PATH:
+
+<!-- llm-d-cicd:skip -->
+```bash
+python3 guides/workload-autoscaling/keda-epp-uncached-concurrency/tests/test_decode_demand.py
+```
+
+The tests evaluate both manifests’ `lam` queries with the other guards set to zero. They cover refusals and capacity failures in both topologies, prefill subtraction in the Coordinator, and delayed responses, counter resets and missing telemetry in PD.

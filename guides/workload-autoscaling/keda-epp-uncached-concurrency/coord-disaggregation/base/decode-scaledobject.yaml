@@ -67,20 +67,18 @@ spec:
         unsafeSsl: "false"
       authenticationRef:
         name: prometheus-auth
-    # Client requests/s at the router, flow control off. Under the Coordinator the
-    # EPP schedules each prefill-routed request twice (its prefill step, then its
-    # decode leg), so llm_d_epp_request_total reads (1 + prefill share) x the
-    # client rate. Subtracting the prefill-role scheduling calls (the prefix
-    # producer records one per call) gives the client rate; the 503s shed for lack
-    # of endpoints are added back.
+    # Exclude confirmed 400/404 refusals. The Coordinator schedules both
+    # phases for prefill-routed requests, so subtract the extra prefill call.
+    # Keep ServiceUnavailable failures that occur before dispatch.
     - type: prometheus
       name: lam
       metricType: AverageValue
       metadata:
         serverAddress: "https://llmd-kube-prometheus-stack-prometheus.llm-d-monitoring.svc.cluster.local:9090"
         query: |
-          sum(rate(llm_d_epp_request_total{namespace="llm-d-coord-disaggregation",
-                                           job="coord-disaggregation-epp"}[1m]))
+          sum(rate(llm_d_epp_scaling_request_total{namespace="llm-d-coord-disaggregation",
+                                                   job="coord-disaggregation-epp",
+                                                   classification=~"retained|capacity|unknown"}[1m]))
           - (sum(rate(llm_d_epp_prefix_prompt_tokens_count{namespace="llm-d-coord-disaggregation",
                                                            job="coord-disaggregation-epp",
                                                            endpoint_role="prefill",
