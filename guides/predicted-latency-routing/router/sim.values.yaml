@@ -1,0 +1,34 @@
+## Kind-sized latency predictor. Layer after
+## guides/recipes/router/features/sim.values.yaml.
+##
+## Chart defaults request 2 CPU / 4 GiB for training and 8 CPU / 4 GiB for
+## prediction, with 28 uvicorn workers. Those requests do not schedule on a
+## Kind node. Sidecar mode still runs both servers in the EPP pod.
+router:
+  latencyPredictor:
+    trainingServer:
+      resources:
+        requests:
+          cpu: "200m"
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      livenessProbe:
+        initialDelaySeconds: 5
+      readinessProbe:
+        initialDelaySeconds: 5
+    predictionServers:
+      resources:
+        requests:
+          cpu: "100m"
+          memory: 256Mi
+        limits:
+          cpu: "500m"
+          memory: 512Mi
+      livenessProbe:
+        initialDelaySeconds: 5
+      readinessProbe:
+        initialDelaySeconds: 5
+      config:
+        UVICORN_WORKERS: "1"

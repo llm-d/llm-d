@@ -32,6 +32,7 @@ TRACING_GUIDES = ["optimized-baseline", "precise-prefix-cache-routing"]
 EXPECTED_INCOMPATIBLE = {
     "optimized-baseline": {
         Path("gpu/vllm/ocp"),  # Shell launcher for the node-local model cache.
+        Path("ascend/910b3/vllm/base"),  # Shell launcher sources the Ascend toolkit.
         Path("biren/vllm/base"),  # Vendor entrypoint wraps vllm serve.
         Path("iluvatar/vllm/base"),  # Shell launcher configures the accelerator.
         # Simulator image serves simulated requests rather than running vllm serve.
@@ -43,12 +44,16 @@ EXPECTED_INCOMPATIBLE = {
     },
     "precise-prefix-cache-routing": {
         Path("gpu/vllm/ocp"),  # Shell launcher for the node-local model cache.
+        # Simulator image serves simulated requests rather than running vllm serve.
+        Path("sim/vllm/base"),
+        Path("sim/vllm/gke"),
         # Tokenizer-pool overlays carry no ``llm-d.ai/role=decode`` label, so
         # the component leaves them unchanged.
         Path("amd/vllm/tokenizer"),
         Path("cpu/vllm/tokenizer"),
         Path("gpu/vllm/tokenizer"),
         Path("npu/vllm/tokenizer"),
+        Path("sim/vllm/tokenizer"),
         Path("tpu/v5p/vllm/tokenizer"),
         Path("tpu/v6/vllm/tokenizer"),
         Path("tpu/v7/vllm/tokenizer"),

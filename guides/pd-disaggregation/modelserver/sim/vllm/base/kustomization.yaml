@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - prefill-deployment.yaml
+  - decode-deployment.yaml
+
+namePrefix: pd-disaggregation-sim-vllm-
+
+components:
+  - ../../../../../recipes/modelserver/components/images/sim-vllm/release
+  - ../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
+
+labels:
+  - pairs:
+      llm-d.ai/guide: pd-disaggregation
+      llm-d.ai/model: Qwen3-32B
+      llm-d.ai/accelerator-variant: sim
+      llm-d.ai/accelerator-vendor: sim
+    includeSelectors: true
+    includeTemplates: true
