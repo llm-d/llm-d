@@ -1,17 +1,16 @@
-# Pub/Sub backend + self-hosted Prometheus + Grafana — team × tier with
-# saturation back-off, one model behind one InferencePool.
+# Values for Multi-Tenant Async Processing using the `response-feedback` worker
+# pool gate (GCP Pub/Sub backend), one model behind one InferencePool.
 #
-#  - SATURATION: the worker pool's gate is scoped to the InferencePool (POOL_NAME).
-#  - TEAM quota (redis-quota, classifying): reserved vs overflow.
-#  - TIER: per-topic label; tier-priority merge policy orders the lanes.
+# Replace: PROJECT_ID.
 #
-# Replace: PROJECT_ID, POOL_NAME, PROM_URL, SAT_CAP
-# (concurrent requests at which the pool is considered saturated).
-# PROM_URL is the base URL the gates read PromQL from — the in-cluster
-# kube-prometheus-stack Prometheus if you followed the guide's Observability
-# section. Get it wrong and the gates fall back to a budget of 1 (wide open), so
-# the demo runs clean and proves nothing: verify it after the upgrade.
-# vLLM is scraped by manifests/monitoring/prometheus-vllm-podmonitor.yaml.
+#  - Worker Pool Gate: `response-feedback` (zero required gate_params, no Prometheus)
+#    Paces per-(classification, tier) concurrency directly from live llm-d-router
+#    HTTP responses (x-llm-d-flow-queue-duration-ms, 429 evictions and Retry-After,
+#    and 502/503/504). Runs on workers for gcp-pubsub and forwards response feedback.
+#  - TEAM quota (redis-quota, classifying): within quota -> reserved, over ->
+#    overflow.
+#  - Merge Policy: tier-priority with lane_objectives mapping to InferenceObjectives
+#    and x-llm-d-inference-fairness-id stamped from the team attribute.
 #
 # The router (llm-d-router-epp) and Redis are addressed by Service name: llm-d-async
 # runs in their namespace.
@@ -23,9 +22,6 @@
 ap:
 
   transport: "gcp-pubsub"
-
-  prometheusURL: "PROM_URL"
-  prometheusCacheTTL: "5s"
 
   requestMergePolicyConfig:
     type: "tier-priority"
@@ -72,33 +68,18 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
+      # Pure overflow (no reserved quota): unclassified messages default to overflow-batch (-10, evictable).
       - subscriber_id: "projects/PROJECT_ID/subscriptions/team-batch-requests-sub"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
         labels: {tier: "batch"}
-        gate_type: "redis-quota"
-        gate_params:
-          address: "redis:6379"
-          attribute: "team"
-          mode: "concurrency"
-          gating_mode: "classifying"
-          limit: "1"
-          prefix: "quota:"
 
-  # SAT_CAP is the divisor: the concurrent-request count at which the pool counts as
-  # saturated. prometheus-query closes the gate at budget <= 0 and clamp() floors the
-  # budget at 0, so the gate closes only once SAT_CAP requests are running. A worker
-  # evaluates the gate while holding a message it has not dispatched yet, so at most
-  # `workers - 1` of this pool's requests are running at that moment: driven by async
-  # load alone, SAT_CAP must stay BELOW `workers` or the gate can never close.
+  # Response-feedback worker pool gate (zero required params, no Prometheus).
   workerPools:
     - id: "teams"
       workers: 16
-      gate_type: "wait-on-refuse"
-      gate_params:
-        gate: |
-          {"gate_type":"prometheus-query","gate_params":{"query":"clamp(1 - sum(vllm:num_requests_running{inference_pool=\"POOL_NAME\"})/SAT_CAP, 0, 1)","fallback":"1"}}
+      gate_type: "response-feedback"
 
   resources:
     requests:
@@ -111,12 +92,11 @@ ap:
   metrics:
     enabled: true
   podMonitor:
-    enabled: true
-    interval: "15s"
+    enabled: false
   modelServerMonitor:
     enabled: false
   prometheusRule:
-    enabled: true
+    enabled: false
   grafana:
     dashboards:
-      enabled: true
+      enabled: false

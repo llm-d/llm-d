@@ -1,16 +1,15 @@
-# Redis SortedSet backend + Prometheus — team × tier with saturation back-off
-# (Scenario C), one model behind one InferencePool.
+# Values for Multi-Tenant Async Processing using the `response-feedback` worker
+# pool gate (Redis SortedSet backend), one model behind one InferencePool.
 #
-#  - SATURATION: the worker pool's wait-on-refuse(prometheus-query) gate reads
-#    vLLM running requests for the InferencePool (POOL_NAME) and parks the pool's
-#    workers once SAT_CAP requests are running.
+#  - Worker Pool Gate: `response-feedback` (zero required gate_params, no Prometheus)
+#    Paces per-(classification, tier) concurrency directly from live llm-d-router
+#    HTTP responses (x-llm-d-flow-queue-duration-ms, 429 evictions and Retry-After,
+#    and 502/503/504). On redis-sortedset, evaluates before claiming messages from
+#    Redis so refused work stays pending with zero lease/requeue churn.
 #  - TEAM quota (redis-quota, classifying): within quota -> reserved, over ->
 #    overflow.
-#  - TIER: per-queue label; the tier-priority merge policy orders the
-#    reserved/overflow × tier lanes and stamps x-llm-d-inference-objective.
-#
-# Replace: POOL_NAME (InferencePool name), PROM_URL,
-# SAT_CAP (concurrent requests at which the pool is considered saturated).
+#  - Merge Policy: tier-priority with lane_objectives mapping to InferenceObjectives
+#    and x-llm-d-inference-fairness-id stamped from the team attribute.
 #
 # The router (llm-d-router-epp) and Redis are addressed by Service name: llm-d-async
 # runs in their namespace.
@@ -22,9 +21,6 @@
 ap:
 
   transport: "redis-sortedset"
-
-  prometheusURL: "PROM_URL"
-  prometheusCacheTTL: "5s"
 
   requestMergePolicyConfig:
     type: "tier-priority"
@@ -58,7 +54,8 @@ ap:
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
         result_ttl_seconds: 3600
-        labels: {tier: "interactive"}
+        labels:
+          tier: "interactive"
         gate_type: "redis-quota"
         gate_params:
           address: "redis:6379"
@@ -72,7 +69,8 @@ ap:
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
         result_ttl_seconds: 3600
-        labels: {tier: "async"}
+        labels:
+          tier: "async"
         gate_type: "redis-quota"
         gate_params:
           address: "redis:6379"
@@ -81,33 +79,20 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
+      # Pure overflow (no reserved quota): unclassified messages default to overflow-batch (-10, evictable).
       - queue_name: "team-batch"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
         result_ttl_seconds: 3600
-        labels: {tier: "batch"}
-        gate_type: "redis-quota"
-        gate_params:
-          address: "redis:6379"
-          attribute: "team"
-          mode: "concurrency"
-          gating_mode: "classifying"
-          limit: "1"
-          prefix: "quota:"
+        labels:
+          tier: "batch"
 
-  # The pool parks on its InferencePool's saturation.
-  #
-  # SAT_CAP is the divisor: the concurrent-request count at which the pool counts as
-  # saturated. prometheus-query closes the gate at budget <= 0 and clamp() floors the
-  # budget at 0, so the gate closes only once SAT_CAP requests are running.
+  # Response-feedback worker pool gate (pre-claim on redis-sortedset, zero required params).
   workerPools:
     - id: "teams"
       workers: 16
-      gate_type: "wait-on-refuse"
-      gate_params:
-        gate: |
-          {"gate_type":"prometheus-query","gate_params":{"query":"clamp(1 - sum(vllm:num_requests_running{inference_pool=\"POOL_NAME\"})/SAT_CAP, 0, 1)","fallback":"1"}}
+      gate_type: "response-feedback"
 
   resources:
     requests:
@@ -120,12 +105,11 @@ ap:
   metrics:
     enabled: true
   podMonitor:
-    enabled: true
-    interval: "15s"
+    enabled: false
   modelServerMonitor:
     enabled: false
   prometheusRule:
-    enabled: true
+    enabled: false
   grafana:
     dashboards:
-      enabled: true
+      enabled: false

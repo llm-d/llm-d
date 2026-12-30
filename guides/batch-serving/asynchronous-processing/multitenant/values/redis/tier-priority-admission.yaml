@@ -1,17 +1,20 @@
 # Values for Multi-Tenant Async Processing using tier-priority-admission
-# worker pool gate with prometheus-saturation, one model behind one InferencePool.
-#
-# Replace placeholders: POOL_NAME, PROM_URL
+# worker pool gate backed by response-feedback (no Prometheus), one model behind
+# one InferencePool.
 #
 #  - Worker Pool Gate: tier-priority-admission
-#    Uses an inner saturation gate (prometheus-saturation) querying
-#    flow_control_pool_saturation for the pool.
-#    When saturated:
+#    Uses an inner response-feedback gate driven by live llm-d-router HTTP
+#    responses (no Prometheus required).
+#    When a band's response-feedback window is saturated:
 #      - reserved traffic parks cleanly in memory (ActionWait)
 #      - interactive overflow is dropped immediately (429)
 #      - async & batch overflow traffic is refused (ActionRefuse, returns to queue)
 #    When not saturated:
 #      - all traffic continues freely (ActionContinue)
+#    Note: wrapping response-feedback in tier-priority-admission evaluates on
+#    workers after claiming from Redis (disabling pre-claim admission). Prefer
+#    values/redis/response-feedback.yaml unless you specifically need fast-429
+#    drops on overflow:interactive or in-memory ActionWait for reserved traffic.
 #  - Merge Policy: tier-priority with lane_objectives mapping to InferenceObjectives
 #
 # The router (llm-d-router-epp) and Redis are addressed by Service name: llm-d-async
@@ -24,9 +27,6 @@
 ap:
 
   transport: "redis-sortedset"
-
-  prometheusURL: "PROM_URL"
-  prometheusCacheTTL: "5s"
 
   requestMergePolicyConfig:
     type: "tier-priority"
@@ -83,29 +83,22 @@ ap:
           gating_mode: "classifying"
           limit: "2"
           prefix: "quota:"
+      # Pure overflow (no reserved quota): unclassified messages default to overflow-batch (-10, evictable).
       - queue_name: "team-batch"
         worker_pool_id: "teams"
         request_path_url: "/v1/completions"
         igw_base_url: "http://llm-d-router-epp:80"
         result_ttl_seconds: 3600
         labels: {tier: "batch"}
-        gate_type: "redis-quota"
-        gate_params:
-          address: "redis:6379"
-          attribute: "team"
-          mode: "concurrency"
-          gating_mode: "classifying"
-          limit: "1"
-          prefix: "quota:"
 
-  # Worker pools with tier-priority-admission gate backed by prometheus-saturation
+  # Worker pools with tier-priority-admission gate backed by response-feedback
   workerPools:
     - id: "teams"
       workers: 16
       gate_type: "tier-priority-admission"
       gate_params:
-        saturation_gate: "prometheus-saturation"
-        saturation_gate_params: '{"pool":"POOL_NAME","threshold":"0.8"}'
+        saturation_gate: "response-feedback"
+        saturation_gate_params: '{}'
         tier_label: "tier"
 
   resources:
@@ -119,12 +112,11 @@ ap:
   metrics:
     enabled: true
   podMonitor:
-    enabled: true
-    interval: "15s"
+    enabled: false
   modelServerMonitor:
     enabled: false
   prometheusRule:
-    enabled: true
+    enabled: false
   grafana:
     dashboards:
-      enabled: true
+      enabled: false
