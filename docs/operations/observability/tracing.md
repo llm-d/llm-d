@@ -181,7 +181,7 @@ All listed overlays were rendered offline with Kustomize. The last column record
 | Optimized Baseline | `npu`, `metax`, `mthreads`, `enflame` | `base` | Startup with tracing unverified |
 
 The component configures the `modelserver` container of a vLLM `Deployment` that executes `vllm serve` directly.
-OpenShift GPU (`gpu/vllm/ocp`), Biren, and Iluvatar use wrapper launchers; the simulator overlays (`sim/vllm/base` and `sim/vllm/gke`) run a simulated server rather than vLLM; and the TPU dynamic-slice overlays use LeaderWorkerSets instead of a Deployment.
+OpenShift GPU (`gpu/vllm/ocp`), Huawei Ascend, Biren, and Iluvatar use wrapper launchers; the simulator overlays (`sim/vllm/base` and `sim/vllm/gke`) run a simulated server rather than vLLM; and the TPU dynamic-slice overlays use LeaderWorkerSets instead of a Deployment.
 These configurations are not handled by the component and require separate configuration (see [Other Workloads and Serving Engines](#other-workloads-and-serving-engines)).
 The Precise Prefix-Cache Routing tokenizer-pool overlays (`*/vllm/tokenizer`) carry no `llm-d.ai/role=decode` label, so the component leaves them unchanged.
 DisaggregatedSets, routing proxies, and other serving engines are likewise out of scope.

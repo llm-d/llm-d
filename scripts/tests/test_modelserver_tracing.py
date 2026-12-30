@@ -32,6 +32,7 @@ TRACING_GUIDES = ["optimized-baseline", "precise-prefix-cache-routing"]
 EXPECTED_INCOMPATIBLE = {
     "optimized-baseline": {
         Path("gpu/vllm/ocp"),  # Shell launcher for the node-local model cache.
+        Path("ascend/910b3/vllm/base"),  # Shell launcher sources the Ascend toolkit.
         Path("biren/vllm/base"),  # Vendor entrypoint wraps vllm serve.
         Path("iluvatar/vllm/base"),  # Shell launcher configures the accelerator.
         # Simulator image serves simulated requests rather than running vllm serve.
