@@ -2,7 +2,7 @@
 
 # DigitalOcean P/D Disaggregation Monitoring Setup
 # This script sets up Prometheus + Grafana monitoring for DigitalOcean DOKS
-# It properly configures ServiceMonitors to collect metrics from the EPP component
+# It configures a ServiceMonitor for the EPP and PodMonitors for the prefill and decode model servers
 
 set -euo pipefail
 
@@ -132,6 +132,12 @@ prometheus:
       matchLabels:
         release: prometheus
 
+    # PodMonitor selector - allows discovery of the prefill/decode PodMonitors
+    podMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelector:
+      matchLabels:
+        release: prometheus
+
 ## Configure alertmanager
 alertmanager:
   alertmanagerSpec:
@@ -196,9 +202,9 @@ EOF
     print_success "Prometheus Stack installed successfully"
 }
 
-# Create P/D ServiceMonitors
-create_pd_servicemonitors() {
-    print_status "Creating P/D Disaggregation ServiceMonitors..."
+# Create P/D ServiceMonitor and PodMonitors
+create_pd_monitors() {
+    print_status "Creating P/D Disaggregation ServiceMonitor and PodMonitors..."
 
     # Create ServiceMonitor for EPP component with authentication
     cat <<EOF | kubectl apply -f -
@@ -224,7 +230,7 @@ spec:
     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
 ---
 apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
+kind: PodMonitor
 metadata:
   name: llm-d-pd-prefill-metrics
   namespace: llm-d-monitoring
@@ -237,14 +243,14 @@ spec:
   namespaceSelector:
     matchNames:
     - llm-d-pd-disaggregation
-  endpoints:
-  - port: metrics
+  podMetricsEndpoints:
+  - port: modelserver
     path: /metrics
     interval: 30s
     scrapeTimeout: 10s
 ---
 apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
+kind: PodMonitor
 metadata:
   name: llm-d-pd-decode-metrics
   namespace: llm-d-monitoring
@@ -257,14 +263,14 @@ spec:
   namespaceSelector:
     matchNames:
     - llm-d-pd-disaggregation
-  endpoints:
-  - port: metrics
+  podMetricsEndpoints:
+  - port: modelserver
     path: /metrics
     interval: 30s
     scrapeTimeout: 10s
 EOF
 
-    print_success "P/D Disaggregation ServiceMonitors created successfully"
+    print_success "P/D Disaggregation ServiceMonitor and PodMonitors created successfully"
 }
 
 # Import Inference Gateway Dashboard
@@ -302,7 +308,7 @@ install_monitoring() {
     setup_helm_repos
     create_namespace
     install_prometheus_stack
-    create_pd_servicemonitors
+    create_pd_monitors
     import_inference_gateway_dashboard
 
     echo ""
@@ -334,8 +340,8 @@ uninstall_monitoring() {
         print_success "Prometheus stack uninstalled"
     fi
 
-    # Remove ServiceMonitors
-    kubectl delete servicemonitors -n ${NAMESPACE} --all --ignore-not-found=true
+    # Remove ServiceMonitors and PodMonitors
+    kubectl delete servicemonitors,podmonitors -n ${NAMESPACE} --all --ignore-not-found=true
 
     # Remove namespace
     kubectl delete namespace ${NAMESPACE} --ignore-not-found=true
