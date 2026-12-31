@@ -585,6 +585,7 @@ The `llm-d-kv-cache-index` Grafana dashboard charts these metrics, split by rout
 
 When the model servers also offload KV blocks with vLLM's `OffloadingConnector` (see the [tiered prefix cache guide](../tiered-prefix-cache/README.md)), the connector's events add the blocks it stores in its CPU and storage tiers to the index under their tier. Set `self_describing_kv_events: true` in the connector's `kv_connector_extra_config` so those events carry their tokens and parent hash (see the [P2P KV cache sharing guide](../p2p-kv-cache-sharing/README.md#best-practices)).
 The router's predicted share then counts prefixes the chosen pod holds in any tier, while `vllm:prefix_cache_hits_total` counts GPU hits only. Compare the router's share with the share of prompt tokens the model servers took from either cache instead: `vllm:prompt_tokens_by_source_total` for the `local_cache_hit` and `external_kv_transfer` sources, divided by its sum over all three sources.
+With [P2P KV cache sharing](../p2p-kv-cache-sharing/README.md), `external_kv_transfer` also counts the tokens a pod pulled from a peer. The router's share covers only what the chosen pod holds itself, so expect a higher share on the model servers there.
 
 One offloaded prefix moves through these metrics, defined in [Model Server Metrics](../../docs/operations/observability/model-server-metrics.md#vllm-kv-offloading-metrics) and [Router Metrics](../../docs/operations/observability/router-metrics.md#prefix--multimodal-cache):
 
