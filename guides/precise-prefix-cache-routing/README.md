@@ -524,7 +524,7 @@ If the requests are spread evenly and hit rates stay near zero, the router is no
 
 ## How It Works
 
-1. **Model server pods publish KV-cache events** — each pod (vLLM or SGLang) runs with `--kv-events-config '{...,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@<model>"}'` and `KV_EVENTS_ENDPOINT=tcp://*:5556`, binding its own ZMQ socket. On every KV block allocation/eviction, the server emits a ZMQ message. Every vLLM overlay additionally binds a ZMQ ROUTER socket on port 5559 (`KV_EVENTS_REPLAY_ENDPOINT`) and retains the last 10,000 event batches in an in-memory replay buffer for index recovery; SGLang has no replay buffer.
+1. **Model server pods publish KV-cache events** — each pod (vLLM or SGLang) runs with `--kv-events-config '{...,"publisher":"zmq","endpoint":"$(KV_EVENTS_ENDPOINT)","topic":"kv@<model>"}'` and `KV_EVENTS_ENDPOINT=tcp://*:5556`, binding its own ZMQ socket. On every KV block allocation/eviction, the server emits a ZMQ message. Every vLLM overlay additionally binds a ZMQ ROUTER socket on port 5559 (`KV_EVENTS_REPLAY_ENDPOINT`) and retains the last 10,000 event batches in an in-memory replay buffer for index recovery; the SGLang overlays serve no replay endpoint.
 2. **Router subscribes per pod** — pod discovery (`kvEventsConfig.discoverPods: true`) registers the `precise-prefix-cache-producer` as an extractor on the data-layer `endpoint-notification-source`, so each router replica installs a ZMQ subscriber per model server pod independently.
    The router identifies each pod by the endpoint it dialed, so the topic names only the model and every replica runs with the same arguments. Routers older than v1.1.0 need the pod in the topic (`kv@$(POD_IP):$(POD_PORT)@<model>`, see llm-d/llm-d-router#4250). See [Index recovery](#index-recovery) for how a router that starts against warm model servers rebuilds the index.
 3. **Router indexes only prefix-shaped cache groups** — vLLM tags each event with its cache group. The router indexes stores from full-attention groups (`full_attention`, `mla_attention`, `sink_full_attention`) whose hashes cover a contiguous token span, and skips groups such as sliding-window attention whose blocks do not form a prefix.
@@ -546,7 +546,7 @@ After a router restart, expect the router logs to show `Requesting proactive rep
 
 On a fleet whose shared prefixes are older than the replay window, the index can therefore stay partial until those prefixes are evicted, not just until live traffic arrives. The model servers keep their caches throughout: recovery never requires restarting vLLM.
 
-SGLang has no replay buffer, so its values leave `replaySocketPort` unset. With no buffer at all, a restarted router indexes each pod from live events only: everything the pod cached before the router started, and every block later built on it, stays out of the index until the pod evicts it.
+The SGLang overlays serve no replay endpoint, so the SGLang values leave `replaySocketPort` unset. A restarted router indexes each SGLang pod from live events only: everything the pod cached before the router started, and every block later built on it, stays out of the index until the pod evicts it. The experimental [snapshot option](#optional-configuration) lets the router load those blocks.
 
 ## Optional Configuration
 
@@ -559,6 +559,9 @@ The settings below are commented out in [`router/precise-prefix-cache-routing.va
 - **Warm the index from a vLLM snapshot (experimental)** with `podDiscoveryConfig.snapshotSocketPort`. A subscriber that joins mid-stream, sees its engine restart, or misses events loads the pod's KV-event snapshot in place of a full replay, so a late-starting router covers each pod's whole cache, not
   just its replay window. The export briefly stalls the engine, for a time that grows with the cache size. This requires vLLM's KV-event snapshot support ([vllm-project/vllm#57789](https://github.com/vllm-project/vllm/pull/57789)), which is not in a vLLM release yet. Upgrade the router before setting
   `snapshot_endpoint` on vLLM: older routers cannot decode the event batches of an engine with snapshots enabled.
+- **Warm the index from an SGLang snapshot (experimental)** with `podDiscoveryConfig.snapshotSocketPort` in [`router/precise-prefix-cache-routing.sglang.values.yaml`](router/precise-prefix-cache-routing.sglang.values.yaml). A subscriber that connects to a pod, sees its engine restart, or misses events loads the pod's KV-event snapshot, so a late-starting router covers each pod's whole cache instead of starting empty.
+  The export briefly slows the engine and holds up the pod's live events, for a time that grows with the cache size. This requires SGLang's KV-event snapshot support ([sgl-project/sglang#54706](https://github.com/sgl-project/sglang/pull/54706)), which is not in an SGLang release yet, and a router with llm-d/llm-d-router#4993, which v1.1.0 does not have.
+  Set `"snapshot_endpoint":"tcp://*:<port>"` in SGLang's `--kv-events-config` to the same port. Until both sides support snapshots, the router indexes the pod from live events only. Routers older than v1.0.0 cannot decode the event batches of an engine with snapshots enabled, so upgrade those first.
 
 ## Observability
 

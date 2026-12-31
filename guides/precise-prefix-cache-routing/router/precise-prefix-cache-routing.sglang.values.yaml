@@ -40,8 +40,13 @@ router:
                 discoverPods: true
                 podDiscoveryConfig:
                   socketPort: 5556
-                  # No replaySocketPort: SGLang has no replay buffer, and a
-                  # failed replay dial clears the pod's index entries.
+                  # No replaySocketPort: the SGLang overlays serve no replay
+                  # endpoint.
+                  # EXPERIMENTAL: warm the index from an SGLang KV-event snapshot.
+                  # Requires sgl-project/sglang#54706 (unreleased), a router with
+                  # llm-d/llm-d-router#4993 (not in v1.1.0), and the same port in
+                  # `snapshot_endpoint` on SGLang.
+                  # snapshotSocketPort: <port>
           - type: inflight-load-producer
             parameters:
               prefixMatchInfoProducerName: precise-prefix-cache-producer
