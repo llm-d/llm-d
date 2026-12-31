@@ -81,7 +81,9 @@ In the Router Fairness IDs dashboard, a row is whatever sets the fairness ID: a 
 
 The Router Fairness ID Requests dashboard opens from a fairness ID in the Router Fairness IDs dashboard. It reads the Tempo data source (uid `tempo`) that `install-prometheus-grafana.sh` adds when Tempo runs next to Jaeger (see [Trace Requests](./tracing.md)), so it needs router (EPP) tracing, and model server tracing for the vLLM parts of each bar. Its table was tested with Grafana 12.1 and shows an error with Grafana 11.1, which `install-prometheus-grafana.sh` can install when the cluster runs a Prometheus operator older than v0.77 or of unknown version; the boxes and bars work with both.
 
-In the Router Fairness ID Requests dashboard, a row is one request, and one turn when the fairness ID is a session ID. Without a vLLM span, the time after router scheduling, and after the sidecar's prefill when the P/D sidecar runs it before decode, is one grey part of the bar. The Cache affinity column is the decision of the prefix-cache-affinity filter, the only filter that records one, and shows `-` when that filter is not configured. TTFT (router), the token columns and the cached tokens come from the `llm_d.epp.ttft_ms` and `gen_ai.usage.*` attributes of the router's request span.
+In the Router Fairness ID Requests dashboard, a row is one request, and one turn when the fairness ID is a session ID. Without a vLLM span, the time after router scheduling, and after the sidecar's prefill when the P/D sidecar runs it before decode, is one grey part of the bar.
+
+The Cache affinity column is the decision of the prefix-cache-affinity filter, the only filter that records one; it is not shown when no request in the time range has a decision. TTFT (router), the token columns and the cached tokens come from the `llm_d.epp.ttft_ms` and `gen_ai.usage.*` attributes of the router's request span.
 
 The boxes at the top of the Router Fairness ID Requests dashboard compare the router's request count in the time range with the traced requests. The router counts only the requests it routed, so the comparison leaves out the requests it rejected. Traces are missing when sampling dropped them, and a search returns at most 1000 traces, so a shorter time range shows all of them.
 
@@ -89,7 +91,7 @@ The dashboard does not support the coordinator, where the router handles one req
 
 The Status column is `ok` when the router recorded no error, and otherwise shows the router's error. The router records no error for a request the client cancelled after routing or a response stream cut off before its end. A client that leaves while its request is queued gets the error `ServiceUnavailable`, and an error status on the response from the model server or the gateway gets `ModelServerError` or `ModelServerClientError`.
 
-With the P/D sidecar, Pod is the decode pod, the Prefill pod and Prefill cache affinity columns come from the router's profile named `prefill`, and the sidecar's prefill is its own part of the bar when the sidecar runs it before decode.
+With the P/D sidecar, Pod is the decode pod, the Prefill pod and Prefill cache affinity columns come from the router's profile named `prefill`, the sidecar's prefill is its own part of the bar when the sidecar runs it before decode, and the decode pod's vLLM queue part also includes the wait for the KV cache from the prefill pod.
 
 The Single Model Overview dashboard reads one deployment: its `namespace` variable picks the namespace that holds the router (EPP) and the vLLM pods, and every panel is limited to it. With several EPPs in that namespace, as in the three-EPP layout of the [coordinator guide](../../../guides/coord-disaggregation/README.md), the **EPP scrape job** variable picks which ones the router panels read. The `cluster` variable only matters when the datasource holds several clusters under a `cluster` label.
 
