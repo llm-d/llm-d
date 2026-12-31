@@ -103,6 +103,7 @@ When flow control is enabled (`flowControl` feature gate), these additional metr
 | `llm_d_epp_prefix_best_predicted_cached_tokens` | Highest prefix prediction among endpoints the scheduler selected from | Locates shortfall in scoring and picking against reachable reuse |
 | `llm_d_epp_prefix_best_available_cached_tokens` | Highest prefix prediction among candidate endpoints before filtering | Identifies cache reuse lost due to load shedding or filtering |
 | `llm_d_epp_prefix_prompt_tokens` | Prompt tokens the prefix predictions were measured against | Normalizes prefix cache predictions to compute predicted hit ratios |
+| `llm_d_epp_prefix_gpu_miss_tokens_total` | Prompt tokens the chosen endpoint does not hold in GPU memory, by where the index holds them: `filtered`, `not_picked`, `lower_tier`, `peer_lower_tier`, `uncached` (precise prefix-cache producer only) | Separates misses caused by filtering and picking from prefixes held only in a lower KV tier and from uncached tokens |
 | `llm_d_epp_prefix_mm_predicted_cached_tokens` | Multimodal prompt tokens predicted to hit the chosen endpoint's prefix cache | Evaluates multimodal prefix cache prediction efficiency |
 | `llm_d_epp_prefix_mm_prompt_tokens` | Multimodal prompt tokens the multimodal prediction was measured against | Normalizes multimodal prefix cache predictions to compute multimodal hit ratios |
 | `llm_d_epp_token_producer_render_duration_seconds` | Duration of token-producer render calls by backend and result | Tracks latency of prompt tokenization and rendering via vLLM backend |
