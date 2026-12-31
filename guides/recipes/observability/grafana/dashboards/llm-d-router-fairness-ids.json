@@ -207,6 +207,15 @@
                     }
                   }
                 ]
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Requests of this fairness ID",
+                    "url": "/d/llm-d-router-fairness-id-requests?var-fairness_id=${__value.raw}&${__url_time_range}&${DS_PROMETHEUS:queryparam}&${namespace:queryparam}"
+                  }
+                ]
               }
             ]
           },
