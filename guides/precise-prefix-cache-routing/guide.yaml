@@ -138,10 +138,12 @@ deploy:
         run: export MONITORING_VALUES="-f ${REPO_ROOT}/guides/recipes/router/features/monitoring-gke.values.yaml"
 
   # The Rebellions NPU model server serves one data-parallel rank per port and
-  # reuses prefixes in 512-token sub-blocks, so the router lists the ports,
-  # indexes at that unit and moves the replay socket past the four event sockets
-  # (router/npu.rbln.values.yaml). No nightly covers this accelerator; skip_in:
-  # [ci] keeps the README-parsing nightlies from harvesting the export.
+  # reuses prefixes in 512-token sub-blocks. The router uses the live event ports
+  # and indexes at that unit. The NPU modelserver overlay puts its replay endpoint
+  # at 5560, above the four live event ports; the router does not use that endpoint
+  # (modelserver/npu/vllm/base/patch-vllm.yaml, router/npu.rbln.values.yaml).
+  # No nightly covers this accelerator; skip_in: [ci] keeps the README-parsing
+  # nightlies from harvesting the export.
   accelerator_values:
     - when: {ACCELERATOR_TYPE: [npu]}
       skip_in: [ci]

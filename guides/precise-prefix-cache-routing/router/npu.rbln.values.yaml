@@ -75,8 +75,9 @@ router:
                   # Subscribe only to pool members that publish KV events, e.g.
                   # prefill pods in a P/D pool. Empty (default) matches every pod.
                   # podLabelSelector: "llm-d.ai/role=prefill"
-                  # EXPERIMENTAL: warm the index from a vLLM KV-event snapshot
-                  # instead of a full replay. Requires vllm-project/vllm#57789
+                  # EXPERIMENTAL: warm the index from a vLLM KV-event snapshot.
+                  # The router keeps no replay client, so without this a restarted
+                  # replica indexes from live events only. Requires vllm-project/vllm#57789
                   # (unreleased); upgrade the router before setting
                   # `snapshot_endpoint` on vLLM, or the router cannot decode
                   # the engine's event batches.

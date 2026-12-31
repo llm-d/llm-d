@@ -14,9 +14,14 @@
 ## local to each EPP process, so active-active HA (replicas: 2) would halve the
 ## per-endpoint load each replica sees and mis-gate the affinity filter. Keep
 ## replicas: 1 while this routing config is in use. (The precise KV index is not
-## HA-safe either: a replica that starts after the pods have warmed misses the
-## prefixes cached before its replay window, so active-active HA also needs a
-## complete index at start, which today means the experimental snapshot option.)
+## HA-safe either: by default, a late replica misses pre-existing cached blocks,
+## because the router keeps no replay client and indexes from live events only.
+## Covering those blocks needs the experimental snapshot path switched on at both
+## ends, podDiscoveryConfig.snapshotSocketPort on the router and
+## snapshot_endpoint on the engine, with a vLLM build that has #57789, which the
+## version this guide pins does not. Neither switch is on by default, and even
+## with both a snapshot can leave gaps: it is bounded in size, and records that
+## cannot be rebuilt stay out.)
 
 router:
   epp:
@@ -104,8 +109,9 @@ router:
                   # Subscribe only to pool members that publish KV events, e.g.
                   # prefill pods in a P/D pool. Empty (default) matches every pod.
                   # podLabelSelector: "llm-d.ai/role=prefill"
-                  # EXPERIMENTAL: warm the index from a vLLM KV-event snapshot
-                  # instead of a full replay. Requires vllm-project/vllm#57789
+                  # EXPERIMENTAL: warm the index from a vLLM KV-event snapshot.
+                  # The router keeps no replay client, so without this a restarted
+                  # replica indexes from live events only. Requires vllm-project/vllm#57789
                   # (unreleased); upgrade the router before setting
                   # `snapshot_endpoint` on vLLM, or the router cannot decode
                   # the engine's event batches.
