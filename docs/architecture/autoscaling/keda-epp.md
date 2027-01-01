@@ -161,7 +161,7 @@ for the full comparison and each detector's tuning knobs.
 
 ### Flow Control On vs. Off
 
-The keda-epp guide's default path (`inflight`) scales without EPP flow control; the
+The keda-epp guide's default path (`inflight`) scales with or without EPP flow control; the
 `queue` and `saturation` signals require it. Flow control changes *where* unmet
 demand accumulates, which changes what each trigger can see:
 
@@ -178,8 +178,10 @@ demand accumulates, which changes what each trigger can see:
   The `16` is a scaling threshold, not a per-endpoint admission ceiling; flow control
   does not cap concurrency per replica. Exercise the path at a concurrency high enough
   to actually saturate a replica, since moderate load is dispatched with the queue at
-  zero.
-- **Flow control off (the guide's default `inflight` path).** The queue and
+  zero. The in-flight-load signals count a request once it is dispatched, so they
+  leave out the requests in the queue. Set their target below the load at which a
+  replica saturates.
+- **Flow control off (`featureGates: ["flowControl=false"]`).** The queue and
   saturation signals (`llm_d_epp_flow_control_queue_size` and
   `llm_d_epp_flow_control_pool_saturation`) are emitted *only* when the `flowControl`
   feature gate is on; with it off those series are not produced and the queue and

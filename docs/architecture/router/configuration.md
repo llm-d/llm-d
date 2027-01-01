@@ -145,12 +145,12 @@ The `featureGates` section enables or disables optional or experimental features
 
 ```yaml
 featureGates:
-- flowControl
+- flowControl=false
 ```
 
 **Supported Feature Gates:**
 
-- `flowControl`: Enables the Admission and Flow Control layer. This must be enabled to use the `flowControl` configuration section. Disabled by default.
+- `flowControl`: Runs the Admission and Flow Control layer. Enabled by default; disable it with `flowControl=false`. Without it, `saturationDetector` is the only field of the `flowControl` configuration section that takes effect.
 - `haPopulateNonLeaderDatastore`: Runs the datastore reconcilers on non-leader replicas, so a request that reaches a standby replica is routed instead of being rejected with HTTP 503. Non-leaders still report not ready. Enabled by default; disable it with `haPopulateNonLeaderDatastore=false`.
 
 #### Removing a Feature Gate
@@ -250,7 +250,7 @@ See [Flow Control](flow-control.md) for more architectural details on how the EP
 
 The `flowControl` section configures the EPP's Flow Control layer, which acts as a pool defense mechanism by buffering requests before they reach backend model servers. Flow Control implements a 3-tier dispatch hierarchy: **Priority → Fairness → Ordering**. For a visual breakdown of how this looks in practice, see the [Queuing Topology diagram in the Flow Control reference](flow-control.md#queuing-topology--the-3-tier-dispatch).
 
-When flow control is enabled (via the `flowControl` feature gate), incoming requests are queued in memory and dispatched according to configured priority bands, fairness policies, and ordering policies. When the pool is saturated (as determined by the [saturation detector](#saturation-detector)), requests are held in the queue until capacity frees up.
+Unless flow control is disabled with the `flowControl` feature gate, incoming requests are queued in memory and dispatched according to configured priority bands, fairness policies, and ordering policies. When the pool is saturated (as determined by the [saturation detector](#saturation-detector)), requests are held in the queue until capacity frees up.
 
 The following example demonstrates a complete `EndpointPickerConfig` with flow control enabled, showing how to configure the `featureGates`, `plugins`, and `flowControl` sections (including the nested `saturationDetector`) to work together.
 
@@ -269,7 +269,7 @@ plugins:
 # ... other plugins ...
 
 flowControl:
-  maxBytes: 0 # Default: unlimited
+  maxBytes: 0 # Default: half of --request-body-memory-limit
   maxRequests: 0 # Default: unlimited
   defaultRequestTTL: "60s" # Default: 60s. "0s" disables the queue-wait bound
   noEndpointRequestTTL: "60s" # Default: follows defaultRequestTTL, or 60s if neither is set
@@ -279,8 +279,8 @@ flowControl:
     pluginRef: utilization-detector # Default
 
   defaultPriorityBand:
-    maxBytes: "1G" # Default
-    maxRequests: 5000 # Default
+    maxBytes: 0 # Default: an equal share of the global maxBytes
+    maxRequests: 0 # Default: the live request capacity of the pool, or 5000 if none is reported
     orderingPolicyRef: fcfs-ordering-policy # Default
     fairnessPolicyRef: global-strict-fairness-policy # Default
 
@@ -299,7 +299,7 @@ flowControl:
 
 #### Global Fields
 
-- `maxBytes`: Global capacity limit across all priority levels. Supports Kubernetes resource quantity format (e.g., `10Gi`, `512Mi`) or plain integers (bytes). If `0` or omitted, no global limit is enforced (unlimited).
+- `maxBytes`: Global capacity limit across all priority levels. Supports Kubernetes resource quantity format (e.g., `10Gi`, `512Mi`) or plain integers (bytes). If `0` or omitted, it is half of the EPP's `--request-body-memory-limit` flag. Queued request bodies count against that flag too, so raise both to queue more bytes.
 - `maxRequests`: Optional global maximum request count limit. If `0` or omitted, no global limit is enforced (unlimited).
 - `defaultRequestTTL`: Queue-wait budget while the candidate pool has endpoints. A request still queued after this long is rejected with HTTP 429 (`rejected-ttl-expired`) instead of being served late. If omitted, it defaults to `60s`. A client or gateway deadline that fires sooner removes the request first. An explicit `"0s"` disables this bound, so queued requests wait until the client disconnects or the EPP shuts down; unless `noEndpointRequestTTL` is set, this also applies while the pool has no endpoints.
 - `noEndpointRequestTTL`: Queue-wait budget while the candidate pool has no endpoints (for example, scaled to zero or still starting), replacing `defaultRequestTTL` for as long as the pool is empty. A request that exhausts it is rejected with HTTP 503 (`rejected-no-endpoints`). If omitted, it follows `defaultRequestTTL`, and defaults to `60s` when neither is set. An explicit `"0s"` disables this bound while the pool is empty.
@@ -319,8 +319,8 @@ flowControl:
 These fields apply to both `defaultPriorityBand` and entries in `priorityBands`:
 
 - `priority`: (Required for `priorityBands` entries) Integer priority level; higher values mean higher priority.
-- `maxBytes`: Aggregate byte limit for the band. Default: `1G` (1,000,000,000 bytes). A value of `0` is treated as unset and receives the default.
-- `maxRequests`: Queued request limit for the band. Default: `5000`. A value of `0` is treated as unset and receives the default.
+- `maxBytes`: Aggregate byte limit for the band. If `0` or omitted, the band gets an equal share: the global `maxBytes` divided by the number of bands. If you raise it for one band, lower it for another by the same amount. When the limits of all bands add up to more than the global `maxBytes`, a full band can cause an HTTP 429 in a higher one.
+- `maxRequests`: Queued request limit for the band. If `0` or omitted, it follows the live request capacity of the pool that the saturation detector reports, or is `5000` when no capacity is reported.
 - `defaultRequestTTL`: Replaces the global `defaultRequestTTL` for this band while the pool has endpoints. If omitted, the global value is used; `"0s"` disables the bound for this band. `noEndpointRequestTTL` is not band-scoped.
 - `maxBytesPerFlow`: Limit on the total queued bytes of each flow in this band. Omitted or `0` disables the limit, unlike `maxBytes`, where `0` receives the default.
 - `maxRequestsPerFlow`: Limit on the queued request count of each flow in this band. Omitted or `0` disables the limit, unlike `maxRequests`, where `0` receives the default.

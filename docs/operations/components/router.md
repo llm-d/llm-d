@@ -41,7 +41,7 @@ router:
 #### Memory Allocation
 
 - **Inflight Concurrency**: Memory footprint scales directly with concurrent inflight requests and output decode length.
-- **Flow Control Queues**: When flow control is enabled, saturated requests (including request bodies) are buffered in EPP memory up to per-band limits (`priorityBands[].maxRequests`, default `5000`; `maxBytes`, default `1G`). Set a global `flowControl.maxBytes` cap below the container memory limit and budget for active priority bands on top of inflight-request memory.
+- **Flow Control Queues**: When flow control is enabled, requests to a saturated pool are buffered in EPP memory with their bodies. The global `flowControl.maxBytes` caps the queued bytes of all priority bands together, so budget for it on top of inflight-request memory. See [Global Fields](../../architecture/router/configuration.md#global-fields) and [Priority Band Fields](../../architecture/router/configuration.md#priority-band-fields) for the defaults.
 - **Sizing Guidelines**:
   - At 50 to 100 requests/second with 1k output tokens, EPP requires **4 to 6 GiB** of memory.
   - For long-output generation (e.g., 5k+ output tokens), memory footprint can exceed **20 GiB** due to concurrent request state accumulation.

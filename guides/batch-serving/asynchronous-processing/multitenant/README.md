@@ -95,7 +95,7 @@ When llm-d Router is deployed with Flow Control enabled (`featureGates: [flowCon
 
 #### With Flow Control OFF (Baseline Router with Saturation Detection)
 
-When llm-d Router operates in standard baseline mode (without the `flowControl` feature gate):
+When llm-d Router operates in baseline mode (`featureGates: ["flowControl=false"]`):
 
 - **Pass-Through Scheduling:** The router does not maintain priority band queues or tenant fairness buffers.
 - **Immediate Rejection of Sheddable Requests:** When the pool is saturated, **"sheddable" requests (those with negative priority, `priority < 0`: `overflow-async` and `overflow-batch`) are immediately rejected with HTTP 429 (Too Many Requests)**. All other requests pass directly to the model servers and are scheduled via baseline routing plugins (such as `prefix-cache-scorer` and `queue-scorer`).
