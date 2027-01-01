@@ -17,6 +17,23 @@ components:
   - ../../../../../recipes/modelserver/components/graceful-shutdown
   - ../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist
 
+patches:
+  - patch: |-
+      apiVersion: disaggregatedset.x-k8s.io/v1
+      kind: DisaggregatedSet
+      metadata:
+        name: wide-ep-amd-vllm-dsv3
+      spec:
+        roles:
+          - name: decode
+            spec:
+              leaderWorkerTemplate:
+                workerTemplate:
+                  spec:
+                    initContainers:
+                      - name: wait-peer-dns
+                      - name: routing-proxy
+
 labels:
   - pairs:
       llm-d.ai/model: DeepSeek-V3

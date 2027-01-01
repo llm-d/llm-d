@@ -17,6 +17,12 @@ spec:
               nodeSelector:
                 cloud.google.com/gke-tpu-topology: "2x2x1"
                 cloud.google.com/gke-tpu-accelerator: "tpu7x"
+              initContainers:
+                - name: routing-proxy
+                  env:
+                    - name: INFERENCE_POOL
+                      value: qwen3-5-397b
+                      valueFrom: null
               containers:
                 - name: modelserver
                   command: ["/bin/bash", "-c"]
