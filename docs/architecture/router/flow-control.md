@@ -3,7 +3,7 @@
 The Flow Control layer within the EPP is a critical mechanism for pool defense and multi-tenancy. It protects the pool of model servers from overload by shifting intelligent queuing to the gateway, enforcing strict priority and tenant-aware fairness.
 
 > [!IMPORTANT]
-> EPP Flow Control is currently behind the `flowControl` feature gate. You must explicitly enable it in your [EndpointPickerConfig](configuration.md) to use these capabilities.
+> EPP Flow Control is enabled by default. To turn it off, set `featureGates: ["flowControl=false"]` in your [EndpointPickerConfig](configuration.md). In llm-d-router v1.1 and earlier it is off by default, and `featureGates: ["flowControl"]` turns it on.
 
 ## The LLM Queuing Problem
 
@@ -420,8 +420,8 @@ The Flow Control layer behavior is customizable via several extension points imp
 
 The behavior of the saturation detector depends on whether flow control is enabled:
 
-* **Flow Control enabled**: When the pool is saturated, request dispatch is paused and incoming requests are buffered in the flow control memory queues (respecting priority and fairness policies) until backend capacity frees up. The Saturation Detector acts as the gatekeeper for these centralized queues; see the [Dispatch Lifecycle section](#the-dispatch-lifecycle) for details.
-* **Flow Control disabled** (default): When the pool is saturated, "sheddable" requests (those with negative priority) are immediately rejected with HTTP 429 (Too Many Requests). All other requests pass directly to the model servers.
+* **Flow Control enabled** (default): When the pool is saturated, request dispatch is paused and incoming requests are buffered in the flow control memory queues (respecting priority and fairness policies) until backend capacity frees up. The Saturation Detector acts as the gatekeeper for these centralized queues; see the [Dispatch Lifecycle section](#the-dispatch-lifecycle) for details.
+* **Flow Control disabled**: When the pool is saturated, "sheddable" requests (those with negative priority) are immediately rejected with HTTP 429 (Too Many Requests). All other requests pass directly to the model servers.
 
 Available plugins:
 

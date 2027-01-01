@@ -145,12 +145,12 @@ The `featureGates` section enables or disables optional or experimental features
 
 ```yaml
 featureGates:
-- flowControl
+- flowControl=false
 ```
 
 **Supported Feature Gates:**
 
-- `flowControl`: Enables the Admission and Flow Control layer. This must be enabled to use the `flowControl` configuration section. Disabled by default.
+- `flowControl`: Runs the Admission and Flow Control layer. Enabled by default; disable it with `flowControl=false`. Without it, `saturationDetector` is the only field of the `flowControl` configuration section that takes effect.
 - `haPopulateNonLeaderDatastore`: Runs the datastore reconcilers on non-leader replicas, so a request that reaches a standby replica is routed instead of being rejected with HTTP 503. Non-leaders still report not ready. Enabled by default; disable it with `haPopulateNonLeaderDatastore=false`.
 
 #### Removing a Feature Gate
@@ -250,7 +250,7 @@ See [Flow Control](flow-control.md) for more architectural details on how the EP
 
 The `flowControl` section configures the EPP's Flow Control layer, which acts as a pool defense mechanism by buffering requests before they reach backend model servers. Flow Control implements a 3-tier dispatch hierarchy: **Priority → Fairness → Ordering**. For a visual breakdown of how this looks in practice, see the [Queuing Topology diagram in the Flow Control reference](flow-control.md#queuing-topology--the-3-tier-dispatch).
 
-When flow control is enabled (via the `flowControl` feature gate), incoming requests are queued in memory and dispatched according to configured priority bands, fairness policies, and ordering policies. When the pool is saturated (as determined by the [saturation detector](#saturation-detector)), requests are held in the queue until capacity frees up.
+Unless flow control is disabled with the `flowControl` feature gate, incoming requests are queued in memory and dispatched according to configured priority bands, fairness policies, and ordering policies. When the pool is saturated (as determined by the [saturation detector](#saturation-detector)), requests are held in the queue until capacity frees up.
 
 The following example demonstrates a complete `EndpointPickerConfig` with flow control enabled, showing how to configure the `featureGates`, `plugins`, and `flowControl` sections (including the nested `saturationDetector`) to work together.
 

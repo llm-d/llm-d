@@ -178,14 +178,14 @@ Two defaults of the coord-disaggregation guide changed after the evaluation:
 2. **For `TOPOLOGY=pd-disaggregation`: the [pd-disaggregation guide](../../pd-disaggregation/README.md) deployed with `MONITORING=true`.** The EPP triggers (`offered`, `lam`) need the router's ServiceMonitor, and the vLLM triggers need the model servers' PodMonitors (`recipes/modelserver/components/monitoring-pd`); without them the drivers error and fallback holds the pool. The guide also needs:
    - **llm-d-router v1.0.0 or later**, which emits `llm_d_epp_prefix_prompt_tokens` with its `endpoint_role` label. The default `ROUTER_EPP_VERSION`, `main`, qualifies.
    - **`approx-prefix-cache-producer`** in the router config, which the pd-disaggregation router values register. Its `maxPrefixTokensToMatch` caps the blocks it hashes for matching, not the prompt length it records.
-   - **Flow control off**, as in the pd-disaggregation router values. `llm_d_epp_request_total` counts a request when it is scheduled, so with flow control on `lam` would miss the requests queued in the router.
+   - **Flow control off.** The EPP enables it by default, so add `--set-string router.epp.flags.feature-gates=flowControl=false` to the guide's `helm install` command. `llm_d_epp_request_total` counts a request when it is scheduled, so with flow control on `lam` would miss the requests queued in the router.
    - **vLLM v0.31.0 or later**, the guide's image, which emits every vLLM series read here.
 
 3. **For `TOPOLOGY=coord-disaggregation`: the [coord-disaggregation guide](../../coord-disaggregation/README.md), single-EPP topology, deployed PD-only** (the PD-only note in its Installation Instructions), with these differences:
    - **Skip the PD-only note's step 2** (encode replicas 0). LWS rejects encode 0 while prefill and decode are `Static`; Deploy step 1 below sets encode to 0 together with `External` scaling, which LWS accepts.
    - **Monitoring on** (the guide's step 5): the router installed with `-f ${REPO_ROOT}/guides/recipes/router/features/monitoring.values.yaml`, which the EPP triggers need, and the model-server PodMonitors (`kubectl apply -n ${NAMESPACE} -k ${REPO_ROOT}/guides/coord-disaggregation/modelserver/monitoring`), which the vLLM triggers need. Without them the drivers error and fallback holds the pools. On OpenShift, user-workload monitoring must be enabled so that Thanos Querier serves them; GKE Managed Prometheus is not covered by either overlay.
    - **A working PD-only deployment before you start:** after the PD-only note's steps 1 and 3, send one short request (the coord-disaggregation guide's Verification step) and check it succeeds, so that Deploy starts from a known-good state.
-   - **llm-d-router v1.0.0 or later** and flow control off, as for the pd-disaggregation guide. The guide's EPP, `main`, and its router values qualify.
+   - **llm-d-router v1.0.0 or later** and flow control off, as for the pd-disaggregation guide. The guide's EPP, `main`, qualifies, and its `helm install` command needs the same `--set-string` flag.
 
 4. **Both DisaggregatedSet roles handed to KEDA**, which requires a single slice: Deploy step 1.
 

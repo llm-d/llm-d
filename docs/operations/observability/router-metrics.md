@@ -66,7 +66,7 @@ Reference for the Prometheus metrics exported by the llm-d Router deployment com
 
 ## Flow Control
 
-When flow control is enabled (`flowControl` feature gate), these additional metrics are exposed:
+These metrics are exposed unless flow control is disabled with `featureGates: ["flowControl=false"]`:
 
 | Metric | What it measures | Why it matters |
 | -------- | ----------------- | ---------------- |

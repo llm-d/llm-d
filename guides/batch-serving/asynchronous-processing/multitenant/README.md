@@ -80,7 +80,7 @@ Downstream priority is propagated via lane objective stamping (**`x-llm-d-infere
 
 #### With Flow Control ON (llm-d Router)
 
-When llm-d Router is deployed with Flow Control enabled (`featureGates: [flowControl]` in the router values under `values/router/`):
+When llm-d Router is deployed with Flow Control enabled (the default, and listed as `featureGates: [flowControl]` in the router values under `values/router/`):
 
 - **Centralized Priority Bands:** When model server capacity saturates (detected in real time via `concurrency-detector` or `utilization-detector`), requests are held in memory across priority bands matching the `InferenceObjective` priority (100, 60, 30, 10, -5, -10).
 - **Strict Band Dispatch:** llm-d router drains highest-priority bands first: all `reserved` bands (100, 60, 30) dispatch before any `overflow` band (10, -5, -10) is admitted.
@@ -95,7 +95,7 @@ When llm-d Router is deployed with Flow Control enabled (`featureGates: [flowCon
 
 #### With Flow Control OFF (Baseline Router with Saturation Detection)
 
-When llm-d Router operates in standard baseline mode (without the `flowControl` feature gate):
+When llm-d Router operates in baseline mode (`featureGates: ["flowControl=false"]`):
 
 - **Pass-Through Scheduling:** The router does not maintain priority band queues or tenant fairness buffers.
 - **Immediate Rejection of Sheddable Requests:** When the pool is saturated, **"sheddable" requests (those with negative priority, `priority < 0`: `overflow-async` and `overflow-batch`) are immediately rejected with HTTP 429 (Too Many Requests)**. All other requests pass directly to the model servers and are scheduled via baseline routing plugins (such as `prefix-cache-scorer` and `queue-scorer`).

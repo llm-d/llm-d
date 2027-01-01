@@ -114,7 +114,7 @@ vllm serve ... --max-num-seqs <N_active_or_N_peak>
 ```
 
 **Gateway (EPP)**
-Configure the `EndpointPickerConfig` with the correct schema. You must enable the `flowControl` feature gate and reference your saturation detector plugin:
+Configure the `EndpointPickerConfig` with the correct schema and reference your saturation detector plugin. The `flowControl` feature gate is enabled by default, so listing it is optional:
 
 ```yaml
 apiVersion: llm-d.ai/v1

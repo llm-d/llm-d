@@ -127,7 +127,7 @@ For KV transfer between the prefill and decode roles, use the NIXL queries in [P
 
 ### Flow Control
 
-Requires the `flowControl` feature gate enabled on the EPP.
+Requires flow control, which the EPP enables by default (`flowControl` feature gate).
 
 | Metric Need | PromQL Query |
 | ----------- | ------------ |
