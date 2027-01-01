@@ -22,7 +22,7 @@ spec:
                 --block-size 64 \
                 --tensor-parallel-size=4 \
                 --gpu-memory-utilization 0.85 \
-                --max-num-seq 128 \
+                --max-num-seqs 128 \
                 --uvicorn-log-level warning \
                 --shutdown-timeout=45
           env:

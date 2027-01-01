@@ -26,7 +26,7 @@ spec:
                 --gpu-memory-utilization 0.90 \
                 --block-size 64 \
                 --tensor-parallel-size=1 \
-                --max-num-seq 128 \
+                --max-num-seqs 128 \
                 --max-model-len 20480 \
                 --uvicorn-log-level warning \
                 --kv-transfer-config \

@@ -13,7 +13,7 @@ spec:
             - "Qwen/Qwen3-32B"
             - "--tensor-parallel-size"
             - "2"
-            - "--max-num-seq"
+            - "--max-num-seqs"
             - "1024"
             - "--kv-transfer-config"
             - '{"kv_connector":"LMCacheConnectorV1","kv_role":"kv_both"}'
