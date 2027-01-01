@@ -16,7 +16,7 @@ spec:
             - "--gpu-memory-utilization=0.85"
             - "--kv-transfer-config"
             - '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":107374182400,"block_size":256,"secondary_tiers":[{"type":"fs","root_dir":"/mnt/files-storage","n_read_threads":16,"n_write_threads":16}]}}'
-            - "--max-num-seq=128"
+            - "--max-num-seqs=128"
             - "--uvicorn-log-level=warning"
             - "--shutdown-timeout=45"
           env:
