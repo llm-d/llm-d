@@ -178,7 +178,7 @@ Two defaults of the coord-disaggregation guide changed after the evaluation:
 2. **For `TOPOLOGY=pd-disaggregation`: the [pd-disaggregation guide](../../pd-disaggregation/README.md) deployed with `MONITORING=true`.** The EPP triggers (`offered`, `lam`) need the router's ServiceMonitor, and the vLLM triggers need the model servers' PodMonitors (`recipes/modelserver/components/monitoring-pd`); without them the drivers error and fallback holds the pool. The guide also needs:
    - **llm-d-router v1.0.0 or later**, which emits `llm_d_epp_prefix_prompt_tokens` with its `endpoint_role` label. The default `ROUTER_EPP_VERSION`, `main`, qualifies.
    - **`approx-prefix-cache-producer`** in the router config, which the pd-disaggregation router values register. Its `maxPrefixTokensToMatch` caps the blocks it hashes for matching, not the prompt length it records.
-   - **Flow control off.** The EPP enables it by default, so add `--set-string router.epp.flags.feature-gates=flowControl=false` to the guide's `helm install` command. `llm_d_epp_request_total` counts a request when it is scheduled, so with flow control on `lam` would miss the requests queued in the router.
+   - **Flow control off.** Add `--set-string router.epp.flags.feature-gates=flowControl=false` to the guide's `helm install` command. `llm_d_epp_request_total` counts a request when it is scheduled, so with flow control on `lam` would miss the requests queued in the router.
    - **vLLM v0.31.0 or later**, the guide's image, which emits every vLLM series read here.
 
 3. **For `TOPOLOGY=coord-disaggregation`: the [coord-disaggregation guide](../../coord-disaggregation/README.md), single-EPP topology, deployed PD-only** (the PD-only note in its Installation Instructions), with these differences:

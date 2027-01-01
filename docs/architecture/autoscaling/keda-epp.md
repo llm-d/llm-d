@@ -165,7 +165,7 @@ The keda-epp guide's default path (`inflight`) scales with or without EPP flow c
 `queue` and `saturation` signals require it. Flow control changes *where* unmet
 demand accumulates, which changes what each trigger can see:
 
-- **Flow control on (EPP's default).** Flow control is work-conserving: it
+- **Flow control on (the `queue` and `saturation` signals).** Flow control is work-conserving: it
   dispatches whenever the pool has spare capacity and pauses dispatch only once pool
   saturation reaches the band ceiling (full saturation under the default policy),
   buffering further requests in its priority queues. Which trigger drives scale-up

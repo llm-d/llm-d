@@ -80,7 +80,7 @@ Downstream priority is propagated via lane objective stamping (**`x-llm-d-infere
 
 #### With Flow Control ON (llm-d Router)
 
-When llm-d Router is deployed with Flow Control enabled (the default, and listed as `featureGates: [flowControl]` in the router values under `values/router/`):
+When llm-d Router is deployed with Flow Control enabled (`featureGates: [flowControl]` in the router values under `values/router/`):
 
 - **Centralized Priority Bands:** When model server capacity saturates (detected in real time via `concurrency-detector` or `utilization-detector`), requests are held in memory across priority bands matching the `InferenceObjective` priority (100, 60, 30, 10, -5, -10).
 - **Strict Band Dispatch:** llm-d router drains highest-priority bands first: all `reserved` bands (100, 60, 30) dispatch before any `overflow` band (10, -5, -10) is admitted.
