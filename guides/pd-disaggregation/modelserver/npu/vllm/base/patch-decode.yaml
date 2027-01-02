@@ -41,6 +41,8 @@ spec:
                     - --kv-connector=nixlv2
                     - --zap-log-level=1
                     - --secure-proxy=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/pd-disaggregation
                   ports:
                     - containerPort: 8000
                       name: sidecar

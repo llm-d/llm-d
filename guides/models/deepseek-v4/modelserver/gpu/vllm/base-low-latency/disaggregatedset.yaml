@@ -284,6 +284,8 @@ spec:
                   - --kv-connector=nixlv2
                   - --zap-log-level=1
                   - --secure-serving=false
+                  - --enable-ssrf-protection=true
+                  - --inference-pool=$(POD_NAMESPACE)/deepseek-v4
                   - --enable-prefiller-sampling
                 imagePullPolicy: Always
                 ports:

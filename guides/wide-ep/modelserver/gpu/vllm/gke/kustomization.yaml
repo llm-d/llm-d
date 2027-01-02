@@ -10,14 +10,7 @@ resources:
 # DisaggregatedSet, so the equivalent env vars are set in the patch below.
 components:
   - ../../../../../recipes/modelserver/components/gke-rdma
-
-# The schema teaches kustomize the DisaggregatedSet merge keys so the
-# strategic merge patch below matches roles, containers, volumes, and env
-# entries by name instead of array index. The common role spec is written
-# once under the prefill role (&gke-common) and merged into the decode role
-# (<<: *gke-common), which overrides only the affinity block.
-openapi:
-  path: disaggregatedset-schema.json
+  - ../../../../../recipes/modelserver/components/disaggregatedset-schema
 
 patches:
   - patch: |-

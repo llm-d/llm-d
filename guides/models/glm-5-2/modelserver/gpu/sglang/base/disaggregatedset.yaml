@@ -352,6 +352,8 @@ spec:
                     - --kv-connector=sglang
                     - --zap-log-level=1
                     - --secure-proxy=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/glm-5-2
                     - --enable-prefiller-sampling
                   env:
                     # Injected as bootstrap_port on both P/D legs. Must be the

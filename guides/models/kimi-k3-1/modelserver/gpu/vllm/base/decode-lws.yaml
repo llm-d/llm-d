@@ -41,6 +41,8 @@ spec:
       spec:
         enableServiceLinks: false
         hostIPC: true
+        serviceAccountName: kimi-k3-1
+        automountServiceAccountToken: false
         terminationGracePeriodSeconds: 75
         nodeSelector:
           kubernetes.io/arch: arm64
@@ -64,8 +66,14 @@ spec:
               - --kv-connector=nixlv2
               - --zap-log-level=1
               - --secure-serving=false
+              - --enable-ssrf-protection=true
+              - --inference-pool=$(POD_NAMESPACE)/kimi-k3-1
               - --max-idle-conns-per-host=1024
             env:
+              - name: POD_NAMESPACE
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.namespace
               - name: OTEL_SDK_DISABLED
                 value: "true"
               - name: GOGC
@@ -95,6 +103,10 @@ spec:
             securityContext:
               allowPrivilegeEscalation: false
               runAsNonRoot: true
+            volumeMounts:
+              - name: sidecar-sa-token
+                mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                readOnly: true
         containers:
           - name: vllm
             image: REPLACE_MODEL_SERVER_IMAGE
@@ -302,6 +314,22 @@ spec:
                 name: mooncake-config
                 readOnly: true
         volumes:
+          - name: sidecar-sa-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    path: token
+                    expirationSeconds: 3600
+                - configMap:
+                    name: kube-root-ca.crt
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+                - downwardAPI:
+                    items:
+                      - path: namespace
+                        fieldRef:
+                          fieldPath: metadata.namespace
           - name: dshm
             emptyDir:
               medium: Memory

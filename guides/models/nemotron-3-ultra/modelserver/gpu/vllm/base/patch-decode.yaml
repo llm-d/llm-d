@@ -17,6 +17,8 @@ spec:
                     - --kv-connector=nixlv2
                     - --zap-log-level=4
                     - --secure-serving=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/nemotron-3-ultra
                   env:
                     - name: OTEL_SDK_DISABLED
                       value: "true"

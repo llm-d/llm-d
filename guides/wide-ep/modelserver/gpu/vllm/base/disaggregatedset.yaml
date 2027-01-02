@@ -260,6 +260,8 @@ spec:
               - --kv-connector=nixlv2
               - --zap-log-level=1
               - --secure-serving=false
+              - --enable-ssrf-protection=true
+              - --inference-pool=$(POD_NAMESPACE)/wide-ep
               - --enable-prefiller-sampling
               image: REPLACE_ROUTING_SIDECAR_IMAGE
               imagePullPolicy: Always

@@ -18,3 +18,5 @@ spec:
                     - --mooncake-bootstrap-port=8998
                     - --zap-log-level=1
                     - --secure-proxy=false
+                    - --enable-ssrf-protection=true
+                    - --inference-pool=$(POD_NAMESPACE)/pd-disaggregation

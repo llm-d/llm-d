@@ -7,16 +7,11 @@ resources:
   - disaggregatedset.yaml
   - serviceAccount.yaml
 
-# The schema teaches kustomize the DisaggregatedSet merge keys, so strategic
-# merge patches anywhere in a build composing this base match roles,
-# containers, volumes, and env entries by name instead of array index.
-openapi:
-  path: disaggregatedset-schema.json
-
 components:
   - ../../../../../../recipes/modelserver/components/graceful-shutdown
   - ../../../../../../recipes/modelserver/components/images/gpu-vllm/release
   - ../../../../../../recipes/modelserver/components/images/routing-sidecar/nightly
+  - ../../../../../../recipes/modelserver/components/sidecar-ssrf-allowlist
 
 labels:
   - pairs:

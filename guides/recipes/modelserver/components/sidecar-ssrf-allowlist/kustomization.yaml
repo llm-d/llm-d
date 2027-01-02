@@ -10,9 +10,9 @@ kind: Component
 #     pods to the decode role's ServiceAccount.
 #
 # Each base or overlay still passes --enable-ssrf-protection=true and
-# --inference-pool=$(POD_NAMESPACE)/<pool> in routing-proxy args: strategic
-# merge patches replace the entire args list instead of appending, and child
-# overlays that override args (such as cks-mooncake) run after base components.
+# --inference-pool=$(POD_NAMESPACE)/<pool> in routing-proxy args:
+# strategic merge patches replace the entire args list instead of appending,
+# and child overlays that override args run after base components.
 components:
   - ../disaggregatedset-schema
 

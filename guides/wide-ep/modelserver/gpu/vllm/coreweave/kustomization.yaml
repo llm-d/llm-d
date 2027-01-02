@@ -3,11 +3,8 @@ kind: Kustomization
 resources:
   - ../base
 
-# The schema teaches kustomize the DisaggregatedSet merge keys so the
-# strategic merge patch below matches roles, containers, volumes, and env
-# entries by name instead of array index.
-openapi:
-  path: disaggregatedset-schema.json
+components:
+  - ../../../../../recipes/modelserver/components/disaggregatedset-schema
 
 # CoreWeave-specific configuration: provider hostPath cache volumes,
 # InfiniBand HCA selection, and RDMA device limits on both roles.
