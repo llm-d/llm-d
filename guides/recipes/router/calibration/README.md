@@ -74,6 +74,8 @@ kubectl rollout restart -n ${NAMESPACE} deployment/${GUIDE_NAME}-epp
 | --- | --- |
 | `calibrate.sh` | orchestration: runs the Job, extracts and prints the value |
 | `calibration-peak-throughput.yaml` | the measurement Job + its Python script (ConfigMap) |
+| `calibrate-decode.sh` | runs the decode Job and checks the Ready replica count |
+| `calibration-peak-decode.yaml` | decode measurement Job and Python script (ConfigMap) |
 
 ## Calibrating `minCachedTokenDelta`
 
@@ -113,3 +115,35 @@ endpoints — so the script talks to pod IPs (`ENGINE_PORT`, default `8200`).
 Prerequisites: the OffloadingConnector P2P tier on the pods,
 `PYTHONHASHSEED` pinned fleet-wide, and the same transport you will deploy
 on. Lengths must be multiples of the vLLM block size.
+
+## Calibrating `peakDecodeThroughput`
+
+Use a fixed decode pool and a streaming vLLM endpoint. Set `VLLM_ENDPOINT` to
+override EPP discovery. The Job sends random token-ID prompts (`ISL=256`)
+and requests long outputs (`OSL=1024`) with `ignore_eos`. Each stage runs an
+open-loop Poisson stream for `STAGE_SECONDS` (default 300). Set `RATES` in
+requests per second and `TPOT_TARGET` in seconds per output token.
+
+<!-- llm-d-cicd:skip start -->
+```bash
+GUIDE_NAME=pd-disaggregation NAMESPACE=llm-d-pd-disaggregation \
+MODEL_NAME=openai/gpt-oss-120b RATES=0.5,1,2,4 STAGE_SECONDS=300 TPOT_TARGET=0.1 \
+PEAK_PREFILL_THROUGHPUT=33821 WORKLOAD_ISL=5000 WORKLOAD_OSL=250 \
+./calibrate-decode.sh
+```
+<!-- llm-d-cicd:skip end -->
+
+The Job tries rates in ascending order and stops when p90 TPOT exceeds the target.
+If the lowest rate fails, it emits no capacity. Otherwise it reports the best
+passing throughput including drain time (`PEAK_DECODE_THROUGHPUT` in tokens/s
+per replica), `WINNING_RATE_RPS` and `MEASURED_P90_TPOT_MS`. If `SATURATED=false`,
+all rates passed. Raise the rates to test the limit.
+
+The script counts Ready pods matching `DECODE_SELECTOR` (default `llm-d.ai/role=decode`)
+and rejects a count change. Set `DECODE_REPLICAS` to bypass discovery and this check.
+Supply measured per-replica prefill throughput for `P_D_RATIO` (prefill replicas per
+decode replica) and `RECOMMENDED_P_D_RATIO`. Workload lengths default to probe lengths.
+
+```text
+P_D_RATIO = (WORKLOAD_ISL / PEAK_PREFILL_THROUGHPUT) / (WORKLOAD_OSL / PEAK_DECODE_THROUGHPUT)
+```
