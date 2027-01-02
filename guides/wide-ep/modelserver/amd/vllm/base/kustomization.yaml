@@ -25,6 +25,7 @@ patches:
         name: wide-ep-amd-vllm-dsv3
       spec:
         roles:
+          - name: prefill
           - name: decode
             spec:
               leaderWorkerTemplate:
