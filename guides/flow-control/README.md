@@ -623,6 +623,7 @@ kubectl rollout status deployment/${GUIDE_NAME}-epp -n ${NAMESPACE} --timeout=30
 >
 > * [router/flow-control-cascade-protection.values.yaml](./router/flow-control-cascade-protection.values.yaml) uses `approx-prefix-cache-producer` so it works directly with this guide's default model servers (no ZMQ KV-event configuration required). For ZMQ-backed exact KV-block tracking, apply the same `flowControl` section on top of the [Precise Prefix Cache Routing](../precise-prefix-cache-routing/README.md) guide.
 > * This profile uses `utilization-detector` (`queueDepthThreshold: 8`, `kvCacheUtilThreshold: 0.95`) with high-capacity buffering defaults (`maxBytes: "10Gi"` globally — below the `16Gi` EPP memory limit in `base.values.yaml` — `defaultRequestTTL: "0s"`, and generous per-band limits) so Flow Control bounds GPU queues without cache-blind drops. For production deployments, see [Tune Flow Control Concurrency](../../docs/operations/traffic/flow-control-tuning.md) to evaluate `concurrency-detector` (`concurrencyMode: hybrid`) and set `defaultRequestTTL` below your client timeout.
+> * If your model servers run with a queue cap (vLLM `--max-num-queued-reqs` together with `--max-num-seqs`, or SGLang `--max-queued-requests`), uncomment the `engine-capacity-extractor` plugin and the `allow-experimental-plugins` flag in the same file (Alpha). `prefix-cache-affinity-filter` then sends requests to another endpoint when the warm endpoint's queue is almost full, so the engine does not reject them.
 
 #### 2. Verify Cascade Mitigation Under Overload
 
