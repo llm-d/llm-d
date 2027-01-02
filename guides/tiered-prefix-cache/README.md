@@ -578,8 +578,10 @@ If the store counters stay at zero, the connector is not active: check that the 
 Keep the test model pod on the same Intel node across restarts:
 
 1. Prime a previously uncached long prefix through the router with temperature 0 and a fixed seed. Wait for positive `lmcache_mp_l1_write_chunks_total`; for `fs`, also wait for `lmcache_mp_l2_store_completed_objects_chunks_total`.
-2. Keep the cache server running and restart only vLLM to clear HBM. Repeat the request and require increases in `lmcache_mp_l1_read_chunks_total` and `vllm:external_prefix_cache_hits_total`, with identical output.
-3. For `fs`, restart both servers while preserving the PVC, then repeat the request. Require `lmcache_mp_l2_prefetch_load_completed_chunks_total` and external prefix hits to increase, with identical output.
+2. Keep the cache server running and restart only vLLM to clear HBM. Repeat the request and require increases in `lmcache_mp_l1_read_chunks_total` and `vllm:external_prefix_cache_hits_total`.
+3. For `fs`, restart both servers while preserving the PVC, then repeat the request. Require `lmcache_mp_l2_prefetch_load_completed_chunks_total` and external prefix hits to increase.
+
+Use the counter increases to verify reuse. For a separate check of the reply, put a fact with a number into the long prefix, end the same request with a question about that number, and allow enough tokens to finish the answer. Check the answer in step 1 and after each restart. Record any text difference and investigate wrong, empty or truncated replies. Even at temperature 0, reusing a prefix can change floating-point rounding, so a wording change alone does not establish a retrieval failure.
 
 The [offload-counter command](#3-verify-kv-cache-offloading) reads MP counters from cache-server port 8080. `MONITORING=true` also installs the [cache-server PodMonitor](./modelserver/xpu/vllm/lmcache-connector/monitoring/).
 
