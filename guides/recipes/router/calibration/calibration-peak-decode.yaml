@@ -1,0 +1,178 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: calibrate-decode-script
+data:
+  calibrate_decode.py: |
+    """Measure per-replica decode capacity under a p90 time-per-output-token SLO."""
+    from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+    import json
+    import math
+    import os
+    import random
+    import statistics
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+
+    env = os.environ
+    url = env["VLLM_ENDPOINT"].rstrip("/") + "/v1/completions"
+    replicas = int(env["DECODE_REPLICAS"])
+    rates = sorted(map(float, env["RATES"].split(",")))
+    duration = float(env.get("STAGE_SECONDS") or 300)
+    target = float(env["TPOT_TARGET"])
+    timeout = float(env.get("REQUEST_TIMEOUT", 300))
+    isl, osl = int(env["ISL"]), int(env["OSL"])
+    num_warmup = int(env.get("NUM_WARMUP", 2))
+    prefill = env.get("PEAK_PREFILL_THROUGHPUT")
+    prefill = float(prefill) if prefill else None
+    if prefill is not None and not (math.isfinite(prefill) and prefill > 0):
+        sys.exit("PEAK_PREFILL_THROUGHPUT must be finite and positive")
+    workload_isl = int(env.get("WORKLOAD_ISL", isl))
+    workload_osl = int(env.get("WORKLOAD_OSL", osl))
+    inputs = [replicas, duration, target, timeout, isl, osl, workload_isl, workload_osl, *rates]
+    if not all(math.isfinite(x) and x > 0 for x in inputs):
+        sys.exit("Replica count, durations, TPOT_TARGET, lengths and rates must be positive")
+    if osl < 2 or num_warmup < 0:
+        sys.exit("OSL must be at least 2 and NUM_WARMUP must be nonnegative")
+    if duration < osl * target:
+        print("WARNING: STAGE_SECONDS < OSL * TPOT_TARGET. Drain time may dilute throughput.", file=sys.stderr)
+    rng = random.Random(time.time_ns())
+
+    def measure():
+        body = json.dumps({
+            "model": env["MODEL_NAME"], "prompt": [rng.randint(100, 10000) for _ in range(isl)],
+            "max_tokens": osl, "ignore_eos": True, "skip_special_tokens": False, "temperature": 0,
+            "stream": True, "stream_options": {"include_usage": True},
+        }).encode()
+        req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+        completed = False
+        chunks, tokens = 0, None
+        try:
+            response = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"HTTP {exc.code}: {exc.read(500).decode(errors='replace')}") from exc
+        with response:
+            for line in response:
+                if not line.strip().startswith(b"data:"):
+                    continue
+                payload = line.strip()[5:].strip()
+                if payload == b"[DONE]":
+                    completed = True
+                    break
+                event = json.loads(payload)
+                if "error" in event:
+                    raise RuntimeError(f"completions stream failed: {event['error']}")
+                choices = event.get("choices") or []
+                # Keep draining after finish_reason for trailing usage or errors.
+                completed |= any(c.get("finish_reason") is not None for c in choices)
+                if choices and choices[0].get("text"):
+                    last = time.perf_counter()
+                    if not chunks:
+                        first = last
+                    chunks += 1
+                tokens = (event.get("usage") or {}).get("completion_tokens", tokens)
+        if not completed:
+            raise RuntimeError("completions stream ended before a finish_reason or [DONE]")
+        if not chunks:
+            raise RuntimeError("no streamed tokens received")
+        tokens = chunks if tokens is None else tokens
+        if tokens < 2:
+            raise RuntimeError("TPOT requires at least two tokens")
+        if chunks < 2:
+            raise RuntimeError("cannot measure TPOT from a single buffered chunk")
+        return tokens, (last - first) / (tokens - 1), time.perf_counter()
+
+    def stage(rate):
+        limit = 512
+        pending, samples = set(), []
+        start = arrival = time.perf_counter()
+        pool = ThreadPoolExecutor(max_workers=limit)
+        try:
+            while arrival < start + duration:
+                if len(pending) >= limit:
+                    sys.exit("Client concurrency limit reached. Reduce RATES.")
+                pending.add(pool.submit(measure))
+                arrival += rng.expovariate(rate)
+                # Arrivals follow the clock independently of completions. Drain the last batch.
+                delay = max(0, arrival - time.perf_counter()) if arrival < start + duration else None
+                done, pending = wait(pending, timeout=delay, return_when=FIRST_EXCEPTION)
+                samples.extend(f.result() for f in done)
+                if delay is not None:
+                    time.sleep(max(0, arrival - time.perf_counter()))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        counts, tpots, ends = zip(*samples)
+        output = sum(counts) / max(max(ends) - start, 1e-6)
+        q = statistics.quantiles(tpots, n=100, method="inclusive") if len(tpots) > 1 else tpots * 99
+        print(f"{rate:g} req/s: {len(samples)} requests, {output:.1f} tok/s, "
+              f"TPOT p50/p90/p99 (ms) {q[49]*1000:.2f}/{q[89]*1000:.2f}/{q[98]*1000:.2f}", flush=True)
+        return output, q[89], rate
+
+    for _ in range(num_warmup):
+        measure()
+    steps = []
+    for rate in rates:
+        steps.append(stage(rate))
+        if steps[-1][1] > target:
+            break
+    passing = [s for s in steps if s[1] <= target]
+    if not passing:
+        sys.exit(f"No step met TPOT_TARGET={target:g}s. Lowest p90 TPOT was {min(s[1] for s in steps):.6f}s")
+    best = max(passing, key=lambda s: s[0])
+    saturated = best is not max(steps, key=lambda s: s[0]) or any(
+        s[1] > target and s[2] > best[2] for s in steps)
+    if not saturated:
+        print("WARNING: decode never saturated. Raise RATES to find the knee.", file=sys.stderr)
+    decode = round(best[0] / replicas, 1)
+    if not decode:
+        sys.exit("Per-replica throughput rounds to zero. Check DECODE_REPLICAS.")
+    print(f"PEAK_DECODE_THROUGHPUT={decode:.1f}")
+    print(f"MEASURED_P90_TPOT_MS={best[1]*1000:.2f}")
+    print(f"WINNING_RATE_RPS={best[2]:g}")
+    print(f"SATURATED={str(saturated).lower()}")
+    if prefill:
+        ratio = (workload_isl / prefill) / (workload_osl / decode)
+        print(f"P_D_RATIO={ratio:.4f}")
+        sizing = f"{ratio:.3g} prefill : 1 decode" if ratio >= 1 else f"1 prefill : {1/ratio:.3g} decode"
+        print(f"RECOMMENDED_P_D_RATIO={sizing}")
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: calibrate-peak-decode
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: calibrate
+          image: python:3.11-slim
+          command: ["python3", "/scripts/calibrate_decode.py"]
+          env:
+            - {name: VLLM_ENDPOINT, value: "${VLLM_ENDPOINT}"}
+            - {name: MODEL_NAME, value: "${MODEL_NAME}"}
+            - {name: DECODE_REPLICAS, value: "${DECODE_REPLICAS}"}
+            - {name: RATES, value: "${RATES}"}
+            - {name: STAGE_SECONDS, value: "${STAGE_SECONDS}"}
+            - {name: TPOT_TARGET, value: "${TPOT_TARGET}"}
+            - {name: ISL, value: "${ISL}"}
+            - {name: OSL, value: "${OSL}"}
+            - {name: NUM_WARMUP, value: "${NUM_WARMUP}"}
+            - {name: REQUEST_TIMEOUT, value: "${REQUEST_TIMEOUT}"}
+            - {name: PEAK_PREFILL_THROUGHPUT, value: "${PEAK_PREFILL_THROUGHPUT}"}
+            - {name: WORKLOAD_ISL, value: "${WORKLOAD_ISL}"}
+            - {name: WORKLOAD_OSL, value: "${WORKLOAD_OSL}"}
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+          resources:
+            requests: {cpu: "500m", memory: "256Mi"}
+      volumes:
+        - name: script
+          configMap:
+            name: calibrate-decode-script
