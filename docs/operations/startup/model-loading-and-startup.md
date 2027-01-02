@@ -71,6 +71,29 @@ Use the [model-cache component](../../../guides/recipes/modelserver/components/m
 
    Check `modelserver` for `HF_HOME=/model-cache` and a `/model-cache` mount backed by `model-pvc`, without duplicate entries. Keep the remote model ID; follow your guide to deploy, then verify cache write access and [inference](../../../guides/optimized-baseline/README.md#verification).
 
+### OCI Model Artifacts with llmman-csi
+
+[llmman-csi](https://github.com/llmmanorg/llmman/blob/v0.1.1043/docs/kubernetes.md) is a CSI node driver that mounts a [ModelPack](https://github.com/modelpack/model-spec) OCI artifact as a read-only model directory. Each node pulls the artifact once, and every pod on the node that references it shares the files.
+
+1. **Install the driver** once per cluster, from the chart in its release tag:
+
+   ```bash
+   git clone --depth 1 --branch v0.1.1043 https://github.com/llmmanorg/llmman.git /tmp/llmman
+   helm upgrade --install llmman-csi /tmp/llmman/deploy/helm/llmman-csi \
+     --namespace llmman-csi --create-namespace \
+     --set image.tag=0.1.1043
+   ```
+
+   The driver runs privileged, so its namespace must allow privileged pods. For private registries, see [registry authentication](https://github.com/llmmanorg/llmman/blob/v0.1.1043/docs/kubernetes.md#registry-authentication).
+
+2. **Add the component to your overlay.** The [modelpack-csi component](../../../guides/recipes/modelserver/components/modelpack-csi/README.md) mounts the artifact at `/model`; its README shows a complete overlay.
+
+3. **Point the server at `/model`** instead of a Hub model ID, and set `--served-model-name` to the model name that clients and the router use. The server downloads nothing from the Hub, but its pod still cannot start while an inherited `HF_TOKEN` reference names a missing Secret; [remove the reference or mark it optional](#loading-from-hugging-face-hub).
+
+Pods stay in `ContainerCreating` during the first pull; `FailedMount` events with `DeadlineExceeded` are retries that join the same pull.
+
+Nothing prunes the node directory, `/var/lib/llmman-csi` by default: size the node disk for every model the node has served, or [remove models by hand](https://github.com/llmmanorg/llmman/blob/v0.1.1043/docs/kubernetes.md#storage).
+
 ### Self-Hosted Registry with MatrixHub
 
 [MatrixHub](https://github.com/matrixhub-ai/matrixhub) serves cached model weight files through a self-hosted, Hugging Face-compatible API. [Pre-cache the model](https://matrixhub.ai/docs/guides/mirror-from-huggingface/) and use its repository ID.

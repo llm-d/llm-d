@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Mount an OCI model artifact read-only at /model in the `modelserver` container, through
+# an inline volume of the model.csi.modelpack.org CSI driver (llmman-csi).
+#
+# The including overlay replaces REPLACE_MODEL_REFERENCE; see README.md. Deployments only:
+# kustomize has no merge schema for LeaderWorkerSet or DisaggregatedSet.
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: any
+      spec:
+        template:
+          spec:
+            containers:
+              - name: modelserver
+                volumeMounts:
+                  - name: modelpack-model
+                    mountPath: /model
+                    readOnly: true
+            volumes:
+              - name: modelpack-model
+                csi:
+                  driver: model.csi.modelpack.org
+                  readOnly: true
+                  volumeAttributes:
+                    model.csi.modelpack.org/reference: REPLACE_MODEL_REFERENCE
