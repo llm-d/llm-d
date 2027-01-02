@@ -42,6 +42,13 @@ router:
           #     minHitRatio: 0.60
           #     prefixMatchInfoProducerName: approx-prefix-cache-producer
           #     inFlightLoadProducerName: inflight-load-producer
+          # Recommended when the model servers run with a queue cap (Alpha): uncomment
+          # the plugin below so prefix-cache-affinity-filter stops sending requests to
+          # a warm endpoint whose queue is almost full. It takes the cap from the
+          # engine flags in the pod spec (vLLM --max-num-queued-reqs with
+          # --max-num-seqs, SGLang --max-queued-requests).
+          # Requires allow-experimental-plugins: true above.
+          # - type: engine-capacity-extractor
           - type: prefix-cache-affinity-filter
             parameters:
               prefixMatchInfoProducerName: approx-prefix-cache-producer
